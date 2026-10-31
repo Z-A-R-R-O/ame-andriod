@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -30,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,7 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.veyminore.ame.core.GatewayState
 import com.veyminore.ame.core.OfflineAssistantEngine
+import com.veyminore.ame.core.ZetroGatewayClient
 
 private data class ChatMessage(
     val id: Long,
@@ -97,6 +102,13 @@ private fun AmeScreen() {
     var status by remember { mutableStateOf("Ready") }
     var isListening by remember { mutableStateOf(false) }
     var ttsReady by remember { mutableStateOf(false) }
+    var gatewayState by remember { mutableStateOf(GatewayState.DISCONNECTED) }
+    var gatewayDetail by remember { mutableStateOf<String?>(null) }
+    var gatewayEndpoint by remember { mutableStateOf("wss://") }
+    var gatewayToken by remember { mutableStateOf("") }
+    var showConnectionSettings by remember { mutableStateOf(false) }
+    var pendingSource by remember { mutableStateOf("typed") }
+    var streamingMessageId by remember { mutableStateOf<Long?>(null) }
 
     val recognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -110,6 +122,83 @@ private fun AmeScreen() {
         TextToSpeech(context) { result ->
             ttsReady = result == TextToSpeech.SUCCESS
         }
+    }
+
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val gatewayClient = remember {
+        ZetroGatewayClient(
+            appVersion = BuildConfig.VERSION_NAME,
+            listener = object : ZetroGatewayClient.Listener {
+                override fun onStateChanged(state: GatewayState, detail: String?) {
+                    mainHandler.post {
+                        gatewayState = state
+                        gatewayDetail = detail
+                        status = detail ?: when (state) {
+                            GatewayState.DISCONNECTED -> "ZETRO disconnected"
+                            GatewayState.CONNECTING -> "Connecting to ZETRO…"
+                            GatewayState.AWAITING_SESSION -> "Waiting for ZETRO session…"
+                            GatewayState.CONNECTED -> "ZETRO connected"
+                            GatewayState.ERROR -> "ZETRO connection error"
+                        }
+                    }
+                }
+
+                override fun onSessionAccepted(conversationId: String) {
+                    mainHandler.post {
+                        gatewayState = GatewayState.CONNECTED
+                        status = "ZETRO connected"
+                    }
+                }
+
+                override fun onAssistantDelta(text: String) {
+                    mainHandler.post {
+                        val id = streamingMessageId ?: System.currentTimeMillis().also {
+                            streamingMessageId = it
+                            messages.add(ChatMessage(it, "", false))
+                        }
+                        val index = messages.indexOfFirst { it.id == id }
+                        if (index >= 0) {
+                            messages[index] = messages[index].copy(
+                                text = messages[index].text + text
+                            )
+                        }
+                        status = "ZETRO is responding…"
+                    }
+                }
+
+                override fun onAssistantComplete(text: String) {
+                    mainHandler.post {
+                        val id = streamingMessageId
+                        val index = if (id == null) -1 else messages.indexOfFirst { it.id == id }
+                        if (index >= 0) {
+                            messages[index] = messages[index].copy(text = text)
+                        } else {
+                            messages.add(ChatMessage(System.currentTimeMillis(), text, false))
+                        }
+                        streamingMessageId = null
+                        status = "Ready"
+                        if (ttsReady) {
+                            textToSpeech.speak(
+                                text,
+                                TextToSpeech.QUEUE_FLUSH,
+                                null,
+                                "ame-zetro-response"
+                            )
+                        }
+                    }
+                }
+
+                override fun onProtocolError(message: String) {
+                    mainHandler.post {
+                        status = "Gateway protocol error: $message"
+                    }
+                }
+            }
+        )
+    }
+
+    DisposableEffect(gatewayClient) {
+        onDispose { gatewayClient.close() }
     }
 
     fun startRecognition() {
@@ -198,6 +287,7 @@ private fun AmeScreen() {
 
                 if (spokenText.isNotBlank()) {
                     draft = spokenText
+                    pendingSource = "transcribed"
                     status = "Transcript ready"
                 } else {
                     status = "No speech detected. Try again."
@@ -229,6 +319,13 @@ private fun AmeScreen() {
         messages.add(ChatMessage(System.currentTimeMillis(), outgoing, true))
         draft = ""
 
+        val source = pendingSource
+        pendingSource = "typed"
+        if (gatewayClient.sendTurn(outgoing, source = source)) {
+            status = "Sent to ZETRO"
+            return
+        }
+
         val response = engine.respond(outgoing)
         messages.add(
             ChatMessage(
@@ -237,7 +334,7 @@ private fun AmeScreen() {
                 fromUser = false
             )
         )
-        status = if (response.isLocalFallback) "ZETRO disconnected" else "Ready"
+        status = "ZETRO disconnected"
 
         if (ttsReady) {
             textToSpeech.speak(
@@ -282,7 +379,12 @@ private fun AmeScreen() {
                     color = Color(0xFFE8EDE9)
                 ) {
                     Text(
-                        text = "ZETRO offline",
+                        text = when (gatewayState) {
+                            GatewayState.CONNECTED -> "ZETRO connected"
+                            GatewayState.CONNECTING, GatewayState.AWAITING_SESSION -> "Connecting…"
+                            GatewayState.ERROR -> "Connection error"
+                            GatewayState.DISCONNECTED -> "ZETRO offline"
+                        },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         color = Color(0xFF52645B),
                         fontSize = 12.sp,
@@ -295,9 +397,58 @@ private fun AmeScreen() {
 
             Text(
                 text = status,
-                color = if (isListening) Color(0xFF23483F) else Color(0xFF78817B),
+                color = if (isListening || gatewayState == GatewayState.CONNECTED) Color(0xFF23483F) else Color(0xFF78817B),
                 fontSize = 13.sp
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(onClick = { showConnectionSettings = !showConnectionSettings }) {
+                Text(if (showConnectionSettings) "Hide connection" else "Connect ZETRO")
+            }
+
+            if (showConnectionSettings) {
+                OutlinedTextField(
+                    value = gatewayEndpoint,
+                    onValueChange = { gatewayEndpoint = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Secure gateway URL (wss://)") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = gatewayToken,
+                    onValueChange = { gatewayToken = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Gateway token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            if (gatewayState == GatewayState.CONNECTED ||
+                                gatewayState == GatewayState.CONNECTING ||
+                                gatewayState == GatewayState.AWAITING_SESSION
+                            ) {
+                                gatewayClient.close()
+                            } else {
+                                gatewayClient.connect(gatewayEndpoint.trim(), gatewayToken)
+                                gatewayToken = ""
+                            }
+                        },
+                        enabled = gatewayState != GatewayState.CONNECTING &&
+                            gatewayState != GatewayState.AWAITING_SESSION
+                    ) {
+                        Text(
+                            if (gatewayState == GatewayState.CONNECTED) "Disconnect"
+                            else "Connect"
+                        )
+                    }
+                    if (gatewayDetail != null) {
+                        Text(gatewayDetail!!, fontSize = 11.sp, color = Color(0xFF78817B))
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -338,7 +489,10 @@ private fun AmeScreen() {
 
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    draft = it
+                    pendingSource = "typed"
+                },
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("Message AME…") },
                 shape = RoundedCornerShape(18.dp),
