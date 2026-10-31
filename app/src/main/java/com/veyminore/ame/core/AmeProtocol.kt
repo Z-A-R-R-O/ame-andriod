@@ -106,7 +106,9 @@ object AmeProtocol {
                 require(string("grantId", 160) != null, "Missing grantId")
                 require(string("expiresAt", 80) != null, "Missing grant expiry")
                 require(bool("requiresApproval"), "Missing requiresApproval flag")
-                val requiresApproval = event.payload.get("requiresApproval").asBoolean
+                val requiresApproval = event.payload.get("requiresApproval")
+                    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }
+                    ?.asBoolean == true
                 if (requiresApproval) {
                     require(string("approvalId", 160) != null, "Missing approvalId")
                     require(string("requestDigest", 256) != null, "Missing requestDigest")
