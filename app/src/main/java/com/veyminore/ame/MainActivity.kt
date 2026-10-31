@@ -294,7 +294,17 @@ private fun AmeScreen() {
                 }
             }
 
-            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partialText = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    .orEmpty()
+                if (partialText.isNotBlank()) {
+                    draft = partialText
+                    pendingSource = "transcribed"
+                    status = "Listening…"
+                }
+            }
 
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
