@@ -326,15 +326,30 @@ private fun AmeScreen() {
         val outgoing = draft.trim()
         if (outgoing.isEmpty()) return
 
-        messages.add(ChatMessage(System.currentTimeMillis(), outgoing, true))
-        draft = ""
+        if (gatewayState == GatewayState.CONNECTING ||
+            gatewayState == GatewayState.AWAITING_SESSION
+        ) {
+            status = "Wait for the ZETRO session to become ready"
+            return
+        }
 
         val source = pendingSource
-        pendingSource = "typed"
-        if (gatewayClient.sendTurn(outgoing, source = source)) {
+        if (gatewayState == GatewayState.CONNECTED) {
+            if (!gatewayClient.sendTurn(outgoing, source = source)) {
+                status = "Could not send this turn. Your draft is still here."
+                return
+            }
+
+            messages.add(ChatMessage(System.currentTimeMillis(), outgoing, true))
+            draft = ""
+            pendingSource = "typed"
             status = "Sent to ZETRO"
             return
         }
+
+        messages.add(ChatMessage(System.currentTimeMillis(), outgoing, true))
+        draft = ""
+        pendingSource = "typed"
 
         val response = engine.respond(outgoing)
         messages.add(
