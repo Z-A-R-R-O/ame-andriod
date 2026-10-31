@@ -93,6 +93,9 @@ object AmeProtocol {
             return item != null && item.isJsonPrimitive && item.asJsonPrimitive.isBoolean
         }
 
+        fun oneOf(name: String, allowed: Set<String>): Boolean =
+            string(name, 40)?.let { it in allowed } == true
+
         fun stringArray(name: String): Boolean {
             val item = value(name)
             if (item == null || !item.isJsonArray || item.asJsonArray.size() > 64) return false
@@ -136,7 +139,7 @@ object AmeProtocol {
             }
             "user.turn" -> {
                 require(string("text", 8_000) != null, "Missing user turn text")
-                require(string("source", 20) in setOf("typed", "transcribed"), "Invalid user turn source")
+                require(oneOf("source", setOf("typed", "transcribed")), "Invalid user turn source")
                 require(string("locale", 40) != null, "Missing user turn locale")
             }
             "assistant.delta" -> require(text("text", 8_000), "Invalid assistant delta text")
@@ -145,7 +148,7 @@ object AmeProtocol {
                 require(string("executionId", 160) != null, "Missing executionId")
                 require(capabilityId(), "Invalid capabilityId")
                 require(string("summary", 1_000) != null, "Missing capability summary")
-                require(string("risk", 20) in setOf("low", "medium", "high"), "Invalid capability risk")
+                require(oneOf("risk", setOf("low", "medium", "high")), "Invalid capability risk")
             }
             "approval.required" -> {
                 require(string("approvalId", 160) != null, "Missing approvalId")
@@ -158,7 +161,7 @@ object AmeProtocol {
             "approval.decided" -> {
                 require(string("approvalId", 160) != null, "Missing approvalId")
                 require(string("executionId", 160) != null, "Missing executionId")
-                require(string("decision", 20) in setOf("approved", "denied"), "Invalid approval decision")
+                require(oneOf("decision", setOf("approved", "denied")), "Invalid approval decision")
                 require(string("requestDigest", 256) != null, "Missing requestDigest")
             }
             "capability.execute" -> {
@@ -178,9 +181,9 @@ object AmeProtocol {
             }
             "capability.result" -> {
                 require(string("executionId", 160) != null, "Missing executionId")
-                require(string("state", 20) in setOf("completed", "failed", "cancelled", "unknown"), "Invalid action state")
-                require(string("effect", 20) in setOf("not_attempted", "executed", "failed", "unknown"), "Invalid effect state")
-                require(string("verification", 20) in setOf("not_requested", "verified", "unverified", "unknown"), "Invalid verification state")
+                require(oneOf("state", setOf("completed", "failed", "cancelled", "unknown")), "Invalid action state")
+                require(oneOf("effect", setOf("not_attempted", "executed", "failed", "unknown")), "Invalid effect state")
+                require(oneOf("verification", setOf("not_requested", "verified", "unverified", "unknown")), "Invalid verification state")
                 require(value("output") == null || objectField("output"), "Invalid result output")
                 if (value("error") != null) {
                     require(objectField("error"), "Invalid result error")
@@ -188,8 +191,8 @@ object AmeProtocol {
                     if (error != null && error.isJsonObject) {
                         val code = error.asJsonObject.get("code")
                         val message = error.asJsonObject.get("message")
-                        require(code != null && code.isJsonPrimitive && code.asString.isNotBlank() && code.asString.length <= 100, "Invalid result error code")
-                        require(message != null && message.isJsonPrimitive && message.asString.isNotBlank() && message.asString.length <= 1_000, "Invalid result error message")
+                        require(code != null && code.isJsonPrimitive && code.asJsonPrimitive.isString && code.asString.isNotBlank() && code.asString.length <= 100, "Invalid result error code")
+                        require(message != null && message.isJsonPrimitive && message.asJsonPrimitive.isString && message.asString.isNotBlank() && message.asString.length <= 1_000, "Invalid result error message")
                     }
                 }
             }
