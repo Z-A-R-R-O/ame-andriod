@@ -157,6 +157,11 @@ class ZetroGatewayClient(
     private fun receiveMessage(expectedSessionId: String, raw: String) {
         synchronized(this) {
             if (sessionId != expectedSessionId) return
+            if (raw.length > MAX_EVENT_CHARS) {
+                listener.onProtocolError("Gateway event exceeds the 64 KB client limit")
+                socket?.close(1009, "Event too large")
+                return
+            }
             val event = runCatching { gson.fromJson(raw, AmeEvent::class.java) }.getOrNull()
             if (event == null) {
                 listener.onProtocolError("Gateway returned an unreadable event")
@@ -214,5 +219,9 @@ class ZetroGatewayClient(
             return false
         }
         return target.send(gson.toJson(event))
+    }
+
+    private companion object {
+        const val MAX_EVENT_CHARS = 64 * 1024
     }
 }
