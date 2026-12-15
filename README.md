@@ -1,36 +1,24 @@
-# AME for Android
+# Ame for Android
 
-AME is a minimal Android voice assistant client designed to connect to ZETRO.
+**Personal intelligence. Always by your side.**
 
-**Priority:** working behavior first. Keep the interface simple; defer decorative polish.
+Ame is a native Android personal assistant built around the principle **ZARRO FIRST. ALWAYS. ZARRO FIRST.** It will reuse the proven OpenDroid agent foundation and improve voice, multilingual input, UI, standby responsiveness, privacy and performance.
 
-## Current alpha scope
+**Status:** specification and migration planning only. No OpenDroid code has been imported into this workspace yet. The selected upstream is [OpenDroid v1.0.9](https://github.com/JMAN730/opendroid/tree/v1.0.9); its documented capabilities are not Ame implementation claims.
 
-- Native Android application shell (Jetpack Compose).
-- Push-to-talk speech recognition, started only after the user taps the microphone.
-- Text input fallback.
-- Android Text-to-Speech output.
-- Explicit connection state and a backend boundary for ZETRO integration.
-- No always-on microphone, autonomous device actions, or hidden telemetry in the first alpha.
+## Documentation
 
-## Build
+- [Product vision and requirements](docs/01-product.md)
+- [Architecture and upstream migration](docs/02-architecture.md)
+- [Pulse, Flow, Lingua and Voice](docs/03-voice.md)
+- [Identity and UX design](docs/04-design.md)
+- [Performance and device qualification](docs/05-performance.md)
+- [Privacy and security](docs/06-security.md)
+- [Roadmap and engineering backlog](docs/07-roadmap.md)
+- [Build, verification and release](docs/08-release.md)
+- [Decisions and sources](docs/09-decisions.md)
+- [Previous Android alpha plan](docs/history/previous-alpha.md)
 
-Open the project in Android Studio with JDK 17 and Android SDK Platform 35 installed, or run:
+Start with [AGENTS.md](AGENTS.md) and AME-000. Do not implement speculative features before a reproducible upstream baseline. The older ZETRO integration remains a possible optional adapter, not a mandatory runtime dependency.
 
-```bash
-./gradlew assembleDebug
-./gradlew testDebugUnitTest
-```
-
-## Project status
-
-This repository is the AME Android application workspace. It is currently bootstrapping its own Android foundation.
-
-The selected upstream reference is [WakeHermesClaw / OpenClaw Assistant](https://github.com/yuga-hashimoto/openclaw-assistant). **This repository is not yet a fork and does not contain copied upstream source.** The upstream fork/import and license review remain separate steps. AME's ZETRO event contract is maintained in [ZETRO](https://github.com/Z-A-R-R-O/zetro).
-
-## Privacy baseline
-
-- Request microphone permission only after the user taps the mic.
-- Never record in the background in this alpha.
-- Do not store or transmit transcripts until a configured backend is connected and the user submits a turn.
-- Device capabilities require explicit implementation, Android permissions, and approval.
+No build commands are claimed to work in this repository until source import and CI qualification.
