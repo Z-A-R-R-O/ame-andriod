@@ -28,3 +28,6 @@ Non-goals: unrestricted access to all Android apps; bypassing lock screen, permi
 
 ## Release definition
 A private beta ships only with signed installable APK, provenance, no known critical security defect, reproducible CI, physical-device checks, explicit known limitations and rollback. User can always switch to manual text/push-to-talk.
+
+## Revision 2 — Beyond assistant
+Project Symbiosis is a second brain and virtual partner, with persistent personal/project knowledge, thought partnership and controlled proactive intelligence. [10](10-global-intelligence.md) defines global capabilities, [11](11-second-brain.md) the central memory/companion requirements, and [15](15-evaluation.md) delivery gates. Earlier P0/P1 foundation/voice scope remains; do not interpret expansion as mandatory alpha scope.

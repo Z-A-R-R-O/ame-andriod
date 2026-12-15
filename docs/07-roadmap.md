@@ -23,3 +23,17 @@ All milestones are PLANNED. IDs are proposed tracker keys, not existing GitHub i
 
 ## Definition of done (each milestone)
 Implementation + tests + documentation + privacy review + performance impact + rollback + reviewer approval. Each PR has one coherent scope, explicit status and reproducible evidence. Feature flags default off for unqualified capability. Track upstream compatibility. Any changes to user-facing scope or targets use an ADR.
+
+## Revision 2 — Symbiosis extension
+Existing AME-000 through 008 are retained; 008 is voice/private beta gate, not completion of the full vision. Introduce an independently signed private alpha at G1 after baseline and minimum safety/identity work, so user can test early. IDs below proposed, not created issues. All planned.
+
+| ID | Scope | Evidence |
+|---|---|---|
+| AME-009 Mind | Memory provenance, project scopes, knowledge retrieval, corrections/deletion, reflection | Second brain suite, cross-project isolation, offline recall |
+| AME-010 Atlas | Search/research, citations, freshness, PDF/image/file context | Research and files suite |
+| AME-011 Reach | Typed tool registry, scoped connectors, real Android integrations | Tool safety and per-adapter tests |
+| AME-012 Create | Editable drafts, export, optional media and isolated sandbox | Format checks, privacy/cost gates |
+| AME-013 Continuity | Opt-in routines, briefings, remote jobs only with real service, optional live vision | Cancel/revoke, durable receipts, active capture evidence |
+| AME-014 Symbiosis | Integrated second-brain beta, companion continuity and regression | G3/G4 as qualified; no unverified features |
+
+AME-007 Soul establishes minimum memory controls/personality and provider routing; 009 deepens knowledge architecture. Gate dependencies in [15-evaluation.md](15-evaluation.md) take precedence over numerical sequence. No work on 009+ before baseline; scope each PR individually.

@@ -41,3 +41,6 @@ Keep standby separate logically from heavy UI/agent/model initialization; evalua
 5. Existing [ame-upstream](https://github.com/Z-A-R-R-O/ame-upstream) is an older OpenClaw-based project with ZETRO work, not OpenDroid. Leave it untouched; optionally implement ZETRO through a versioned, opt-in backend interface with separate compatibility tests.
 
 Open questions: exact Gradle files/toolchain and dependency graph, source commit, voice engine implementation, assistant role feasibility, supported hardware hotword path, model licenses and runtime capacity. Verify before coding.
+
+## Revision 2 — Symbiosis architecture
+Add capability registry, context assembler, scoped memory/project index, model gateway, typed tool broker, source/citation store, artifact exporter and job coordinator around verified upstream agent. Local-first deterministic execution and wake independent of backend. Optional remote service only for durable jobs/managed keys; no dependency on it for local operation. See [11](11-second-brain.md), [13](13-models-tools-research.md). Map interfaces to real source after import.

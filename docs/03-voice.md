@@ -25,3 +25,6 @@ Spike candidates independently, check code/model licenses, APK size, ABI, latenc
 
 ## Acceptance
 Wake without network; capture immediate commands with no leading-word loss in ≥95% of scripted trials; 100 positive and 100 negative wake samples per phrase minimum, plus 8-hour background false-wake session. Initial target ≥95% intended wakes and ≤1 false wake per 8 h (tune on real device); no background audio egress. Barge-in stops speech within 250 ms p95 target. Validate long dictation, 30+ mixed-language utterances, numeric/contact fidelity, calls/Bluetooth, mic revoked, lock screen and offline. More metrics in 05-performance.md.
+
+## Revision 2 — Live companion
+Compare cascaded STT→LLM→TTS with qualified realtime audio APIs for interruption, natural turn-taking and first audio. Cloud audio only during explicit active session with indicator and budget; opt-in camera/screen separately. Fallback to cascaded/local voice or text. Hey Ame is default candidate; short Ame opt-in separately until false-wake gate met. Preserve continuity without keeping cloud microphone open.

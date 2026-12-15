@@ -17,3 +17,6 @@ Policy gate validates typed parameters, app/recipient, active authorization, ses
 
 ## Verification
 Test injection from UI/notifications/MCP, wrong contact, locked device, revoked permission, secure window, background audio egress, provider failure, duplicate send, cancellation mid-plan, token leakage, malicious model file, exported intents and restore/delete. No critical/high unresolved exploitable security findings for beta. Document incident process: stop affected feature, revoke keys, patch, notify affected users appropriately, release verified fix. Keep dependency SBOM and license inventory.
+
+## Revision 2 — Second brain safeguards
+Memory scope, provenance, correction, expiry, deletion and explicit sensitive-data consent per [11](11-second-brain.md). Scope project retrieval, connectors and remote jobs; no password/OTP semantic memory, ambient screen/audio history or emotional manipulation. Realtime audio/video is active-session only. [12](12-real-world-android.md) and [13](13-models-tools-research.md) add real adapter boundaries. Verify zero unauthorized external writes in adversarial suite.

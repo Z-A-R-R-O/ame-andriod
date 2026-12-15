@@ -21,3 +21,6 @@ Light: canvas #F5F4F0, surface #FFFFFF, ink #242424, muted #66645F, accent #7565
 | Onboarding | Explain benefits then request minimum permissions one at a time; skip allowed |
 
 Design states for every screen: loading, empty, offline, partial, permission denied, failure, cancellation and success. Keep real text and controls usable at 200% font scale, landscape and small screens; test TalkBack, contrast, dark/light, keyboard and safe insets. No decorative intro blocking startup. Branding and icon assets must be original or appropriately licensed.
+
+## Revision 2 — Experience
+See [14-experience.md](14-experience.md) for Today, Mind, Conversation, Activity and Studio, project resumption, sources, memory controls and live presence. UI tokens remain proposed; do not sacrifice speed or truthful state for decoration.

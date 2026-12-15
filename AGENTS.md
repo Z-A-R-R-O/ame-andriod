@@ -1,6 +1,6 @@
 # Ame engineering instructions
 
-Read README.md and docs/01-product.md through docs/09-decisions.md before modifying code. Work on one milestone at a time; use a dedicated branch and small reviewable commits. Keep main usable. No code import, dependency adoption, permission expansion or release outside the assigned task.
+Read README.md and docs/01-product.md through docs/15-evaluation.md before modifying code. Work on one milestone at a time; use a dedicated branch and small reviewable commits. Keep main usable. No code import, dependency adoption, permission expansion or release outside the assigned task.
 
 - Preserve upstream behavior through baseline tests and traceable provenance. Never claim a test passed without a log; distinguish emulator, physical device and mock tests.
 - Use native Kotlin/Compose and the upstream build toolchain unless an ADR justifies a change. Do not invent package paths before inspecting the imported tree.
@@ -12,3 +12,5 @@ Read README.md and docs/01-product.md through docs/09-decisions.md before modify
 - Update docs and the milestone status only after evidence is captured. If blocked, report exact errors and next steps; never fabricate completion.
 
 First task: AME-000 in docs/07-roadmap.md. No implementation is marked complete today.
+
+Project Symbiosis: second-brain continuity, project knowledge and owner-controlled memory are central. Never implement manipulative companionship, unconsented surveillance or fabricated memory. Treat all global capabilities as planned until qualified; use 15-evaluation.md gates. Do not build all phases in one PR. No speculative backend or provider dependency without owner review.

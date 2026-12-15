@@ -1,6 +1,8 @@
 # Ame for Android
 
-**Personal intelligence. Always by your side.**
+**One life. Two minds. A shared direction.**
+
+Project Symbiosis — beyond an assistant: a second brain, virtual partner and personal Android intelligence system.
 
 Ame is a native Android personal assistant built around the principle **ZARRO FIRST. ALWAYS. ZARRO FIRST.** It will reuse the proven OpenDroid agent foundation and improve voice, multilingual input, UI, standby responsiveness, privacy and performance.
 
@@ -17,6 +19,12 @@ Ame is a native Android personal assistant built around the principle **ZARRO FI
 - [Roadmap and engineering backlog](docs/07-roadmap.md)
 - [Build, verification and release](docs/08-release.md)
 - [Decisions and sources](docs/09-decisions.md)
+- [Global AI capabilities](docs/10-global-intelligence.md)
+- [Second brain and virtual partner](docs/11-second-brain.md)
+- [Real-world Android integrations](docs/12-real-world-android.md)
+- [Models, tools, research and creation](docs/13-models-tools-research.md)
+- [Companion experience](docs/14-experience.md)
+- [Evaluation and delivery gates](docs/15-evaluation.md)
 - [Previous Android alpha plan](docs/history/previous-alpha.md)
 
 Start with [AGENTS.md](AGENTS.md) and AME-000. Do not implement speculative features before a reproducible upstream baseline. The older ZETRO integration remains a possible optional adapter, not a mandatory runtime dependency.

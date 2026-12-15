@@ -21,3 +21,6 @@ Record model, device variant, OS, build SHA, settings, provider, battery state, 
 
 ## Optimization
 Lazy initialize Hilt dependencies and model runtime; unload after configurable idle timeout; no permanent CPU wake locks; use bounded ring buffer and cooperative cancellation. Benchmark process split instead of assuming lower RAM. Download models separately with hash, version, free-space check, cancel/pause and rollback. Use R8/resource shrinking only after regression tests; inspect native ABI and APK size. Respect Android/OEM restrictions; expose degraded mode rather than silently keeping mic active. Preserve agent reliability and privacy over speed.
+
+## Revision 2 — Runtime measurement
+Separate standby, model load, inference, network, tools and first audible output; benchmark time-to-first-token/audio and total task latency by route. Do not promise cloud latency or local large-model quality. Budget and unload heavy models separately; measure full-app PSS as well as listener. [15-evaluation.md](15-evaluation.md) adds quality and cost gates.

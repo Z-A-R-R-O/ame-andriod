@@ -14,3 +14,6 @@ CI: Kotlin unit, state machine, audio buffer, fake engines, policy, provider fal
 
 ## Rollback
 Disable unstable feature flags; retain prior signed APK and compatible data export. Do not downgrade database destructively; schema migration tests and recovery paths. If signing or provenance mismatch, stop release, retain private diagnostics and rebuild from verified input. Publish nothing unverified.
+
+## Revision 2 — Staged release
+G1 independently signed functional alpha; G2 voice beta; G3 intelligence/second-brain beta; G4 optional extended features. See [15](15-evaluation.md). Feature availability reflects actual qualification. Optional remote job service needs separate threat model, quotas, auth, deletion, monitoring and operating-cost approval. No public release or purchases without owner approval.
