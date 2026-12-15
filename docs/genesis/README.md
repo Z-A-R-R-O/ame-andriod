@@ -6,6 +6,8 @@ Status: **BLOCKED** at the original build gate. Source inspection and import are
 
 The root workflow `.github/workflows/ame-genesis-ci.yml` adapts the imported upstream Android CI to `upstream/opendroid/`. It defines separate debug/unit, lint, API 26/36 emulator and unsigned release compilation jobs. It checks the pinned source tree, prints runner and SDK preflight data, installs official SDK Platform 36 and Build Tools 36.0.0, and uploads available debug APK receipts and test reports. Actions are pinned to resolved commits, cache writes are disabled, and no release signing credentials are passed. This workflow is **configured, not yet a passing build**. Its run evidence and URLs must be added here after GitHub Actions executes.
 
+Initial hosted [push run 49640310880](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49640310880) failed its debug preflight. The Gradle setup action reported that `build-root-directory` is an unsupported input. Checkout also needed full history for the pinned source tree check. Commit `3325fdb` removes that input and fetches full history. Corrected [push run 49640454940](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49640454940) and [PR run 49640469500](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49640469500) were pending at the last check. Their build, test and emulator outcomes remain unverified.
+
 ## Provenance and import
 
 - Selected repository: `https://github.com/JMAN730/opendroid.git`, annotated tag `v1.0.9` (`11dd888d69e80e59a40a757af8ba07ddaa2c0fac`). Peeled source commit: `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`.
