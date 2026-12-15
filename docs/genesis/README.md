@@ -2,6 +2,10 @@
 
 Status: **BLOCKED** at the original build gate. Source inspection and import are complete. No Ame identity changes have been made.
 
+## Hosted CI recovery
+
+The root workflow `.github/workflows/ame-genesis-ci.yml` adapts the imported upstream Android CI to `upstream/opendroid/`. It defines separate debug/unit, lint, API 26/36 emulator and unsigned release compilation jobs. It checks the pinned source tree, prints runner and SDK preflight data, installs official SDK Platform 36 and Build Tools 36.0.0, and uploads available debug APK receipts and test reports. Actions are pinned to resolved commits, cache writes are disabled, and no release signing credentials are passed. This workflow is **configured, not yet a passing build**. Its run evidence and URLs must be added here after GitHub Actions executes.
+
 ## Provenance and import
 
 - Selected repository: `https://github.com/JMAN730/opendroid.git`, annotated tag `v1.0.9` (`11dd888d69e80e59a40a757af8ba07ddaa2c0fac`). Peeled source commit: `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`.
