@@ -1,0 +1,66 @@
+# AME-000 Genesis evidence
+
+Status: **BLOCKED** at the original build gate. Source inspection and import are complete. No Ame identity changes have been made.
+
+## Provenance and import
+
+- Selected repository: `https://github.com/JMAN730/opendroid.git`, annotated tag `v1.0.9` (`11dd888d69e80e59a40a757af8ba07ddaa2c0fac`). Peeled source commit: `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`.
+- Ame documentation commit `946d38f4095e78855cb5d973e5270243c5c80032` is merged in main commit `6c606d4`. The older OpenClaw repository was not imported.
+- Original source is under `upstream/opendroid/`. Import commit `0cab8799bc405a27b22650368a46fde3a1f05f2e` has the Ame main commit and exact upstream commit as its two parents, retaining upstream history. The import used `git merge -s ours --no-commit --allow-unrelated-histories FETCH_HEAD`, `git read-tree --prefix=upstream/opendroid/ -u FETCH_HEAD`, then `git commit` because `git subtree` was unavailable.
+- `upstream/opendroid/LICENSE` is Apache 2.0. No NOTICE file was found in the tracked upstream tree. Keep source notices and license on redistribution. Upstream assets and third-party model licenses need individual review before branded distribution.
+- Sync strategy: fetch the official upstream remote, resolve a reviewed immutable tag, inspect differences, and import the selected commit into the same prefix with a history-preserving merge. Record each upstream SHA and deviations. Do not take changes from the older OpenClaw project by accident.
+
+## Architecture and source audit
+
+Paths below are relative to `upstream/opendroid/app/src/main/java/com/opendroid/ai/`. These are source findings, not device qualification. RETAIN means preserve for baseline, with the listed review still required.
+
+| Subsystem and source | Observed implementation | Decision and limitation |
+|---|---|---|
+| Agent loop `core/agent/AgentLoop.kt` | Query submission, plan proposal and approval, execution, cancellation and state flow | RETAIN. Large coordinator needs parity and cancellation tests. |
+| Planning `core/agent/PlanManager.kt`, `ActionSequenceExecutor.kt` | Plan handling and action sequencing | RETAIN. Check replanning and side effect receipts on device. |
+| Intent `core/agent/IntentClassifier.kt` | Action detection and complexity scoring | ENHANCE. Heuristics require multilingual evaluation. |
+| Actions `actions/`, `core/agent/ActionSchema.kt`, `core/agent/ActionRisk.kt` | Typed actions and risk classification | INVESTIGATE. Audit every external side effect and approval path. |
+| Accessibility `accessibility/`, `OpenDroidAccessibilityService.kt` | App automation and screen node traversal | INVESTIGATE. Broad access and target drift carry high privacy and wrong-target risk. |
+| Vision `core/agent/VisionEngine.kt` | Screen understanding integration | INVESTIGATE. Verify secure window behavior and explicit capture consent. |
+| Providers `core/llm/LLMProviderFactory.kt`, `providers/` | Multiple cloud, LAN and local provider classes; configured fallback via `ProviderSelectionPolicy.kt` | RETAIN with contract tests. Provider capability and no-silent-cloud routing remain unverified. |
+| Local model `providers/LiteRTLMProvider.kt`, `ModelManager.kt` | LiteRT-LM path | INVESTIGATE. Device RAM, model license and offline behavior untested. |
+| Model downloads `ModelDownloadWorker.kt`, `ModelArtifactIntegrity.kt`, `OnDeviceModelRegistry.kt` | WorkManager downloads and size/hash verification against registry | RETAIN. Verify published hashes, storage failures and rollback. |
+| Memory `core/memory/`, `data/repository/MemoryRepository.kt` | Working, episodic, semantic and procedural classes | ENHANCE. Consent, correction and deletion propagation need proof. |
+| Database `data/db/OpenDroidDatabase.kt` | Room schema version 11 and explicit migrations | RETAIN. Run migration tests and inspect sensitive data at rest. |
+| Voice `core/voice/SpeechRecognitionEngine.kt`, `WakeWordDetector.kt`, `TextToSpeechEngine.kt` | Android SpeechRecognizer for speech and repeated recognition for the OpenDroid wake phrase; Android TTS output | REPLACE wake path in AME-001 after baseline. Current wake path is not proven local or low power. ENHANCE STT/TTS after device tests. |
+| Services `core/service/OpenDroidService.kt`, `BootReceiver.kt`, `OpenDroidNotificationListener.kt` | Foreground lifecycle, boot and notification hooks | INVESTIGATE. Android restrictions and user opt-in must be tested. |
+| Habits `core/routine/HabitRoutineEngine.kt`, `data/db/entities/HabitEventEntity.kt` | Habit/routine storage and engine | INVESTIGATE. Consent and retention need review. |
+| MCP `core/service/McpServer.kt`, `McpConnectionPool.kt` | MCP server and connection handling | INVESTIGATE. Endpoint authentication and tool scope need tests. |
+| Credentials `core/security/ProviderCredentialStore.kt`, `KeystoreSecretStorage.kt` | Keystore-backed provider storage path | RETAIN. Migration and backup behavior need tests. |
+| DI, UI, lifecycle `di/AppModule.kt`, `ui/`, `OpenDroidApp.kt`, `MainActivity.kt` | Hilt modules and Compose presentation | RETAIN through baseline. Redesign only after parity evidence. |
+
+Existing test sources cover agent, security, voice, database, provider and accessibility paths under `app/src/test` and `app/src/androidTest`. They have not run here. The manifest has no VoiceInteractionService declaration.
+
+## Dependencies, licenses and build inputs
+
+The wrapper pins Gradle 9.7.0 with a SHA-256 distribution checksum. Root build pins Android Gradle Plugin 9.3.1, Kotlin 2.4.0, KSP 2.3.10 and Hilt 2.60.1. The app targets JDK 21, compile/target SDK 36, minimum SDK 26, and version 1.0.9. This corrects the older documentation's SDK 35 assumption. Repositories are Google Maven, Maven Central and JitPack. Main dependencies include Compose, Room, WorkManager, DataStore, Hilt, OkHttp, Retrofit, Shizuku, ML Kit GenAI and LiteRT-LM. Test dependencies include JUnit, Robolectric, AndroidX test and MockWebServer. `app/build.gradle` declares no project NDK/CMake build or ABI filter. Transitive native libraries and license obligations remain unverified because resolution did not start. No model artifact was downloaded.
+
+## Security and permissions
+
+`app/src/main/AndroidManifest.xml` requests microphone, camera, contacts, SMS, phone, calendar, fine/background location, overlay, package visibility, notification access, Accessibility binding, usage stats, boot and foreground service permissions, plus Shizuku access. These require a feature-by-feature least privilege review before Ame release. The baseline import keeps upstream declarations intact. No production signing key was generated or used. External sending, Accessibility automation, notification ingestion and model/provider fallback are priority tests. The wake implementation delegates recognition to Android's SpeechRecognizer, so local-only wake behavior is **unverified**.
+
+## Build verification and artifact
+
+Command attempted from `/workspace/opendroid-source` on the untouched tagged source: `GRADLE_USER_HOME=/workspace/.gradle-opendroid ./gradlew assembleDebug testDebugUnitTest --no-daemon`. JDK is OpenJDK 21.0.13. The first attempt with default Gradle home failed because `/home/agent/.gradle` was unwritable. With the writable Gradle home, the wrapper failed before Gradle started with `java.net.UnknownHostException: services.gradle.org`. An escalated retry produced the same error. Android SDK command-line tools were not found on PATH. Therefore compilation, lint, unit tests, emulator smoke and APK metadata/checksum are **unrun**. No APK exists. The wrapper checksum was not bypassed.
+
+## Baseline regression matrix and performance
+
+| Gate | Evidence | Status |
+|---|---|---|
+| Source provenance | Exact peeled tag and history-preserving import | VERIFIED |
+| Debug build and APK | Wrapper download DNS failure | BLOCKED |
+| Unit and migration tests | Gradle did not start | BLOCKED, 0 executed |
+| Emulator startup, text, voice, provider and action smoke | No APK or emulator | BLOCKED, 0 executed |
+| Real provider and Galaxy S24 tests | No device/credentials in this task | PLANNED, 0 executed |
+| Security permission audit | Manifest and selected source paths inspected | PARTIALLY VERIFIED |
+
+No latency, RAM, battery, thermal, wake recall or false wake metrics were measured. Cloud build results would not qualify S24 power behavior. Proposed budgets remain in `docs/05-performance.md`.
+
+## Risks and AME-001 handoff
+
+Priority risks are broad Android permissions, cloud-capable SpeechRecognizer wake path, Accessibility side effects, provider fallback privacy, transitive/model licenses and unverified buildability. First resolve distribution/SDK access and run the original debug build, tests, lint and emulator smoke. Capture APK SHA-256 and package metadata. Then review permissions and plan AME-001 local wake work. Independent `com.zarro.ame` identity remains a separate reviewable change after the original baseline passes. AME-000 G0 remains **BLOCKED**.
