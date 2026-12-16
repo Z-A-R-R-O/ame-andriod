@@ -367,7 +367,9 @@ fun HomeScreen(
                 lastTranscript = ""
                 showVoiceSheet = false
                 onOpenChat()
-            }
+            },
+            continuousMode = config.continuousConversationEnabled,
+            onToggleContinuousMode = { enabled -> viewModel.toggleContinuousConversation(enabled) }
         )
     }
 }

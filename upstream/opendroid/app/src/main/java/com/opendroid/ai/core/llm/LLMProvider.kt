@@ -78,6 +78,7 @@ data class LLMRequest(
     val temperature: Float = 0.7f,
     val maxTokens: Int = 2000,
     val responseFormat: ResponseFormat = ResponseFormat.JSON,
+    val thinkingBudget: Int? = null,
     val tools: List<Tool>? = null,
     val retryPolicy: RetryPolicy = RetryPolicy.DEFAULT,
     /**

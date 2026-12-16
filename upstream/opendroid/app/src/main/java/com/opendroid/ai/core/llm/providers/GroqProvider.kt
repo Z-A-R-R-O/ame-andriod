@@ -25,7 +25,7 @@ class GroqProvider @Inject constructor(
 ) : LLMProvider {
 
     override val name: String = "Groq"
-    override val availableModels: List<String> = listOf("llama-3.3-70b-specdec", "llama3-70b-8192", "gemma2-9b-it", "mixtral-8x7b-32768")
+    override val availableModels: List<String> = listOf("llama-3.3-70b-specdec", "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "llama3-70b-8192", "gemma2-9b-it", "mixtral-8x7b-32768")
 
     private val gson = Gson()
     private val mediaType = "application/json; charset=utf-8".toMediaType()

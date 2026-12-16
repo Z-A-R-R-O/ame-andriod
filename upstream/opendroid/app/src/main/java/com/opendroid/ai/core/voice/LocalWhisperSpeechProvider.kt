@@ -76,12 +76,21 @@ class LocalWhisperSpeechProvider(
         }
         val status = modelManager.validateInstalledModel(options.selectedModelId)
         if (status !is SpeechModelAvailability.Installed) {
-            onError(unavailableReason(options))
-            return
+            val resolved = resolveTargetModelForSession(options)
+            if (resolved == null) {
+                onError(unavailableReason(options))
+                return
+            }
+        }
+        val effectiveModelId = resolveTargetModelForSession(options) ?: options.selectedModelId
+        val effectiveOptions = if (effectiveModelId != options.selectedModelId) {
+            options.copy(selectedModelId = effectiveModelId)
+        } else {
+            options
         }
 
         vadPort.configure(
-            minSilenceDurationSec = options.qualityProfile.endpointSilenceSeconds,
+            minSilenceDurationSec = effectiveOptions.qualityProfile.endpointSilenceSeconds,
             speechThreshold = SherpaSileroVad.DEFAULT_SPEECH_THRESHOLD
         )
         val vadInit = vadPort.initialize()
@@ -91,11 +100,11 @@ class LocalWhisperSpeechProvider(
         }
 
         val supportsEnglishStreaming =
-            options.languageCode.isBlank() || options.languageCode.equals("en", ignoreCase = true)
+            effectiveOptions.languageCode.isBlank() || effectiveOptions.languageCode.equals("en", ignoreCase = true)
         val wantStreamingCompanion = streamingAsr != null &&
             supportsEnglishStreaming &&
-            (options.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN || streamingAsr.isModelInstalled)
-        val denoiserReady = if (speechDenoiser != null && options.enableNeuralNoiseSuppression) {
+            (effectiveOptions.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN || streamingAsr.isModelInstalled)
+        val denoiserReady = if (speechDenoiser != null && effectiveOptions.enableNeuralNoiseSuppression) {
             speechDenoiser.prepare().isSuccess
         } else {
             false
@@ -108,7 +117,7 @@ class LocalWhisperSpeechProvider(
             stopInternalLocked(clearAudio = true)
             activeSessionId += 1L
             sessionId = activeSessionId
-            currentOptions = options
+            currentOptions = effectiveOptions
             isCapturing = true
             sawSpeech = false
             silentSamplesBeforeSpeech = 0
@@ -545,6 +554,49 @@ class LocalWhisperSpeechProvider(
     private fun clearBufferLocked() {
         pcmBuffer.fill(0f)
         pcmSize = 0
+    }
+
+    private fun resolveTargetModelForSession(options: SpeechRecognitionOptions): SpeechModelId? {
+        fun isInstalled(id: SpeechModelId): Boolean =
+            if (id == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+                streamingAsr?.isModelInstalled == true ||
+                    modelManager.validateInstalledModel(id) is SpeechModelAvailability.Installed
+            } else {
+                modelManager.validateInstalledModel(id) is SpeechModelAvailability.Installed
+            }
+
+        if (!options.enableIntelligentSpeechRouting) {
+            return options.selectedModelId.takeIf(::isInstalled)
+        }
+
+        val lang = options.languageCode.trim().lowercase()
+        val candidateOrder: List<SpeechModelId> = when {
+            lang == "en" && options.qualityProfile == SpeechRecognitionQualityProfile.FAST -> listOf(
+                SpeechModelId.ZIPFORMER_STREAMING_EN,
+                options.selectedModelId,
+                SpeechModelId.WHISPER_BASE_INT8,
+                SpeechModelId.WHISPER_TINY_INT8
+            )
+            lang in setOf("ta", "hi", "tl") && options.qualityProfile != SpeechRecognitionQualityProfile.ACCURATE -> listOf(
+                SpeechModelId.OMNILINGUAL_300M_INT8,
+                options.selectedModelId,
+                SpeechModelId.WHISPER_SMALL_INT8,
+                SpeechModelId.WHISPER_BASE_INT8
+            )
+            options.qualityProfile == SpeechRecognitionQualityProfile.ACCURATE -> listOf(
+                SpeechModelId.WHISPER_SMALL_INT8,
+                options.selectedModelId,
+                SpeechModelId.OMNILINGUAL_300M_INT8,
+                SpeechModelId.WHISPER_BASE_INT8
+            )
+            else -> listOf(
+                options.selectedModelId,
+                SpeechModelId.WHISPER_BASE_INT8,
+                SpeechModelId.OMNILINGUAL_300M_INT8,
+                SpeechModelId.WHISPER_TINY_INT8
+            )
+        }
+        return candidateOrder.distinct().firstOrNull(::isInstalled)
     }
 
     private fun stopInternalLocked(clearAudio: Boolean) {

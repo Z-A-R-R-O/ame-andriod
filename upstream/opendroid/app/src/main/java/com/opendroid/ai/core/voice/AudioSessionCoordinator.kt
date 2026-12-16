@@ -30,7 +30,18 @@ class AudioSessionCoordinator(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     private val amplitudeMonitor: AudioAmplitudeMonitor? = null,
-    private val pipelineTracer: VoicePipelineTracer? = null
+    private val pipelineTracer: VoicePipelineTracer? = null,
+    private val delayedTurnScheduler: (delayMs: Long, action: () -> Unit) -> Unit = { delayMs, action ->
+        val mainHandler = runCatching { android.os.Handler(android.os.Looper.getMainLooper()) }.getOrNull()
+        if (mainHandler != null) {
+            mainHandler.postDelayed(action, delayMs)
+        } else {
+            Thread({
+                runCatching { Thread.sleep(delayMs) }
+                action()
+            }, "AmeContinuousDelay").apply { isDaemon = true }.start()
+        }
+    }
 ) {
 
     private sealed class PostSpeechAction {
@@ -70,6 +81,9 @@ class AudioSessionCoordinator(
     // Serialized runtime bookkeeping guarded strictly by [executionLock].
     private var serviceActive = false
     private var wakeOptInEnabled = false
+    private var continuousModeEnabled = false
+    private var continuousConversationArmed = false
+    private var continuousTurnToken = 0L
     private var wakeGreetingText: String = DEFAULT_WAKE_GREETING
     private var emergencyStopped = false
     private var screenLocked = false
@@ -103,6 +117,8 @@ class AudioSessionCoordinator(
     private var serviceWakeErrorHandler: ((String) -> Unit)? = null
     private var serviceApprovalResultHandler: ((String, String) -> Unit)? = null
     private var serviceApprovalErrorHandler: ((String) -> Unit)? = null
+    private var continuousQueryHandler: ((String) -> Unit)? = null
+    private var continuousErrorHandler: ((String) -> Unit)? = null
 
     init {
         ttsEngine.onCompletionListener = { utteranceId ->
@@ -213,6 +229,19 @@ class AudioSessionCoordinator(
      */
     fun setWakeGreeting(greeting: String) = runSerialized {
         wakeGreetingText = greeting
+    }
+
+    /**
+     * Enables or disables half-duplex hands-free multi-turn conversation continuation.
+     * Mic re-arms only after TTS playback finishes, audio resources release, and echo settles.
+     */
+    fun setContinuousConversationEnabled(enabled: Boolean) = runSerialized {
+        continuousModeEnabled = enabled
+        if (!enabled) {
+            continuousConversationArmed = false
+            continuousTurnToken += 1L
+        }
+        publishSnapshotLocked()
     }
 
     /**
@@ -394,6 +423,11 @@ class AudioSessionCoordinator(
     ): Long? {
         var startedSessionId: Long? = null
         runSerialized {
+            continuousTurnToken += 1L
+            continuousQueryHandler = onResult
+            continuousErrorHandler = onError
+            continuousConversationArmed = continuousModeEnabled
+            runCatching { ttsEngine.warmUp() }
             startedSessionId = startSpeechSessionLocked(
                 mode = ListeningMode.VOICE_QUERY,
                 logicalOwner = LogicalAudioOwner.VOICE_QUERY,
@@ -406,7 +440,10 @@ class AudioSessionCoordinator(
                     settleAfterSpeechSessionLocked("voice_query_result", moveToThinking = true)
                     onResult(query)
                 },
-                onError = onError
+                onError = { err ->
+                    continuousConversationArmed = false
+                    onError(err)
+                }
             )
         }
         return startedSessionId
@@ -491,6 +528,8 @@ class AudioSessionCoordinator(
     fun stopSpeaking() = runSerialized {
         approvalListenGate.disarm()
         postSpeechAction = null
+        continuousConversationArmed = false
+        continuousTurnToken += 1L
         if (!ttsPlaybackActive && _state.value != AudioSessionState.SPEAKING) {
             ttsEngine.stop()
             ttsResourcesReleased = true
@@ -1045,6 +1084,62 @@ class AudioSessionCoordinator(
             )
         } else {
             settleIdleOrStandbyLocked("tts_completed")
+            scheduleContinuousFollowUpLocked()
+        }
+    }
+
+    private fun scheduleContinuousFollowUpLocked() {
+        val qHandler = continuousQueryHandler ?: serviceWakeQueryHandler
+        val eHandler = continuousErrorHandler ?: serviceWakeErrorHandler ?: {}
+        if (!continuousModeEnabled ||
+            !continuousConversationArmed ||
+            emergencyStopped ||
+            !ttsResourcesReleased ||
+            ttsPlaybackActive ||
+            !micPermissionChecker.hasRecordAudioPermission() ||
+            qHandler == null
+        ) {
+            return
+        }
+        continuousTurnToken += 1L
+        val token = continuousTurnToken
+        delayedTurnScheduler(POST_TTS_ECHO_GUARD_MS) {
+            runSerialized {
+                if (token != continuousTurnToken ||
+                    !continuousModeEnabled ||
+                    !continuousConversationArmed ||
+                    emergencyStopped ||
+                    ttsPlaybackActive ||
+                    !ttsResourcesReleased ||
+                    !micPermissionChecker.hasRecordAudioPermission() ||
+                    _state.value in setOf(
+                        AudioSessionState.SPEAKING,
+                        AudioSessionState.LISTENING,
+                        AudioSessionState.TRANSCRIBING,
+                        AudioSessionState.THINKING
+                    )
+                ) {
+                    return@runSerialized
+                }
+                pipelineTracer?.beginTurn(fromWake = false)
+                startSpeechSessionLocked(
+                    mode = ListeningMode.VOICE_QUERY,
+                    logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+                    priority = AudioPriority.VOICE_QUERY,
+                    clearEmergencyStop = false,
+                    approvalPlanId = null,
+                    approvalDeadlineMs = 0L,
+                    onPartialResult = {},
+                    onResult = { query ->
+                        settleAfterSpeechSessionLocked("continuous_voice_query_result", moveToThinking = true)
+                        qHandler(query)
+                    },
+                    onError = { err ->
+                        continuousConversationArmed = false
+                        eHandler(err)
+                    }
+                )
+            }
         }
     }
 
@@ -1072,7 +1167,15 @@ class AudioSessionCoordinator(
         )
 
         val onQuery = { query: String -> serviceWakeQueryHandler?.invoke(query) ?: Unit }
-        val onErr = { err: String -> serviceWakeErrorHandler?.invoke(err) ?: Unit }
+        val onErr = { err: String ->
+            continuousConversationArmed = false
+            serviceWakeErrorHandler?.invoke(err) ?: Unit
+        }
+        continuousTurnToken += 1L
+        continuousQueryHandler = onQuery
+        continuousErrorHandler = onErr
+        continuousConversationArmed = continuousModeEnabled
+        runCatching { ttsEngine.warmUp() }
 
         if (wakeGreetingText.isNotBlank()) {
             wakeWordEngine.consumeLastWakeAudioTail()?.fill(0f)
@@ -1236,6 +1339,8 @@ class AudioSessionCoordinator(
         abandonFocus: Boolean = true
     ) {
         emergencyStopped = preserveEmergencyStop
+        continuousConversationArmed = false
+        continuousTurnToken += 1L
         stopWakeEngineLocked()
         cancelActiveSpeechSessionLocked(reason = reason, keepPartial = false, abandonFocus = abandonFocus)
         stopTtsInternalLocked(abandonFocus = abandonFocus)
@@ -1385,7 +1490,8 @@ class AudioSessionCoordinator(
             audioRoute = lastRoute,
             emergencyStopped = emergencyStopped,
             speechProviderMode = speechProviderMode,
-            activeSpeechBackend = activeSpeechBackend
+            activeSpeechBackend = activeSpeechBackend,
+            continuousMode = continuousModeEnabled
         )
     }
 
@@ -1399,7 +1505,8 @@ class AudioSessionCoordinator(
             audioRoute = lastRoute,
             emergencyStopped = emergencyStopped,
             speechProviderMode = speechProviderMode,
-            activeSpeechBackend = activeSpeechBackend
+            activeSpeechBackend = activeSpeechBackend,
+            continuousMode = continuousModeEnabled
         )
     }
 
@@ -1443,6 +1550,7 @@ class AudioSessionCoordinator(
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
         const val DEFAULT_WAKE_GREETING = ""
+        const val POST_TTS_ECHO_GUARD_MS = 240L
         private const val MAX_TRANSITION_HISTORY = 64
 
         val VALID_TRANSITIONS: Map<AudioSessionState, Set<AudioSessionState>> = mapOf(

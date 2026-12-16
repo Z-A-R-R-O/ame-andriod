@@ -142,6 +142,13 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/assets/enhancement/gtcrn_simple.onnx",
         "app/src/main/assets/tts/lexicon-ame-custom.txt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/HearInfrastructureUpgradeBenchmarkTest.kt",
+        # AME-001 PULSE Extension Operation FLASH x FLOW
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/GeminiProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/OpenAIProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/agent/IntentClassifier.kt",
+        "app/src/main/java/com/opendroid/ai/core/service/OpenDroidService.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/FlashFlowQualificationTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/FlashFlowQualificationInstrumentedTest.kt",
     }
 )
 

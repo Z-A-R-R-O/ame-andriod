@@ -314,7 +314,8 @@ data class SpeechRecognitionOptions(
     val isNetworkConnected: Boolean = true,
     val unloadModelAfterResult: Boolean = false,
     val enableNoiseSuppressor: Boolean = true,
-    val enableNeuralNoiseSuppression: Boolean = true
+    val enableNeuralNoiseSuppression: Boolean = true,
+    val enableIntelligentSpeechRouting: Boolean = true
 ) {
     companion object {
         const val DEFAULT_CLOUD_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"

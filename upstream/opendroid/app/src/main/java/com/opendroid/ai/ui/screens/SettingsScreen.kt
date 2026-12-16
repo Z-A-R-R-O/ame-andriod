@@ -2773,6 +2773,79 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
+                                        text = "Intelligent Speech Model Routing",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Auto-selects Zipformer streaming (EN), Omnilingual 300M (TA/HI/TL), or Whisper Small.",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.enableIntelligentSpeechRouting,
+                                    onCheckedChange = { viewModel.updateEnableIntelligentSpeechRouting(it) }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Continuous Voice Conversation",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Half-duplex follow-up turns after Ame finishes speaking (echo-guarded).",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.continuousConversationEnabled,
+                                    onCheckedChange = { viewModel.updateContinuousConversationEnabled(it) }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "AI Conversation Latency Profile",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = config.aiResponseProfile.summary,
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                com.opendroid.ai.data.models.AiResponseProfile.entries.forEach { profile ->
+                                    FilterChip(
+                                        selected = config.aiResponseProfile == profile,
+                                        onClick = { viewModel.updateAiResponseProfile(profile) },
+                                        label = { Text(profile.label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
                                         text = "Allow Cloud Fallback",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,

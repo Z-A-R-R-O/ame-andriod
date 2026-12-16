@@ -45,6 +45,7 @@ interface OfflineKokoroTtsPort {
     val sampleRateHz: Int
     fun isModelAvailable(): Boolean
     fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean = isModelAvailable()
+    fun warmUp(architecture: TtsModelArchitecture = TtsModelArchitecture.KOKORO_82M) {}
     fun openStreamingSession(
         speakerId: Int,
         speed: Float,
@@ -109,9 +110,9 @@ class SherpaKokoroTtsEngine(
     }
     private val idleHandler: Handler? = runCatching { Handler(Looper.getMainLooper()) }.getOrNull()
     private val idleUnloadRunnable = Runnable {
-        if (!activePlayback.get() && activeSession == null) {
+        if (!activePlayback.get() && activeSession == null && !isSynthesizing.get()) {
             synchronized(engineLock) {
-                if (!activePlayback.get() && activeSession == null) {
+                if (!activePlayback.get() && activeSession == null && !isSynthesizing.get()) {
                     releaseTtsLocked()
                 }
             }
@@ -124,6 +125,7 @@ class SherpaKokoroTtsEngine(
     @Volatile private var cachedSampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ
     @Volatile private var loadDurationMsInternal: Long = 0L
     @Volatile private var activeSession: ActiveKokoroStreamSession? = null
+    private val isSynthesizing = AtomicBoolean(false)
     private var activeTrack: AudioTrack? = null
 
     @Volatile
@@ -150,6 +152,12 @@ class SherpaKokoroTtsEngine(
     override fun isModelAvailable(): Boolean =
         isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M) ||
             isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8)
+
+    override fun warmUp(architecture: TtsModelArchitecture) {
+        if (isArchitectureAvailable(architecture)) {
+            synthExecutor.execute { ensureLoaded(architecture) }
+        }
+    }
 
     fun ensureLoaded(architecture: TtsModelArchitecture = TtsModelArchitecture.KOKORO_82M): Result<Unit> {
         cancelIdleUnloadTimer()
@@ -239,40 +247,47 @@ class SherpaKokoroTtsEngine(
         architecture: TtsModelArchitecture = KokoroVoiceProfile.entries
             .firstOrNull { it.speakerId == speakerId }?.architecture ?: TtsModelArchitecture.KOKORO_82M
     ): Result<KokoroSynthesisBenchmarkResult> {
-        val loaded = ensureLoaded(architecture)
-        if (loaded.isFailure) return Result.failure(loaded.exceptionOrNull()!!)
-        val engine = offlineTts ?: return Result.failure(IllegalStateException("OfflineTts unavailable"))
+        isSynthesizing.set(true)
+        try {
+            synchronized(engineLock) {
+                val loaded = ensureLoaded(architecture)
+                if (loaded.isFailure) return Result.failure(loaded.exceptionOrNull()!!)
+                val engine = offlineTts ?: return Result.failure(IllegalStateException("OfflineTts unavailable"))
 
-        val t0 = SystemClock.elapsedRealtime()
-        val genConfig = GenerationConfig(
-            silenceScale = DEFAULT_SILENCE_SCALE,
-            speed = speed.coerceIn(0.6f, 1.5f),
-            sid = speakerId
-        )
-        val generated = engine.generateWithConfig(text, genConfig)
-        val synthMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-        val samples = generated.samples
-        val sr = generated.sampleRate.takeIf { it > 0 } ?: cachedSampleRateHz
-        var peak = 0f
-        for (s in samples) {
-            val a = abs(s)
-            if (a > peak) peak = a
+                val t0 = SystemClock.elapsedRealtime()
+                val genConfig = GenerationConfig(
+                    silenceScale = DEFAULT_SILENCE_SCALE,
+                    speed = speed.coerceIn(0.6f, 1.5f),
+                    sid = speakerId
+                )
+                val generated = engine.generateWithConfig(text, genConfig)
+                val synthMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+                val samples = generated.samples
+                val sr = generated.sampleRate.takeIf { it > 0 } ?: cachedSampleRateHz
+                var peak = 0f
+                for (s in samples) {
+                    val a = abs(s)
+                    if (a > peak) peak = a
+                }
+                val audioDurationMs = if (sr > 0) (samples.size * 1000L) / sr else 0L
+                val rtf = if (audioDurationMs > 0L) synthMs.toFloat() / audioDurationMs.toFloat() else 0f
+                scheduleIdleUnloadTimer()
+                return Result.success(
+                    KokoroSynthesisBenchmarkResult(
+                        loadMs = loadDurationMsInternal,
+                        synthesisMs = synthMs,
+                        sampleRateHz = sr,
+                        sampleCount = samples.size,
+                        audioDurationMs = audioDurationMs,
+                        realTimeFactor = rtf,
+                        peakAmplitude = peak,
+                        samples = samples
+                    )
+                )
+            }
+        } finally {
+            isSynthesizing.set(false)
         }
-        val audioDurationMs = if (sr > 0) (samples.size * 1000L) / sr else 0L
-        val rtf = if (audioDurationMs > 0L) synthMs.toFloat() / audioDurationMs.toFloat() else 0f
-        scheduleIdleUnloadTimer()
-        return Result.success(
-            KokoroSynthesisBenchmarkResult(
-                loadMs = loadDurationMsInternal,
-                synthesisMs = synthMs,
-                sampleRateHz = sr,
-                sampleCount = samples.size,
-                audioDurationMs = audioDurationMs,
-                realTimeFactor = rtf,
-                peakAmplitude = peak,
-                samples = samples
-            )
-        )
     }
 
     override fun openStreamingSession(
@@ -546,69 +561,74 @@ class SherpaKokoroTtsEngine(
         }
 
         private fun runProducer() {
+            isSynthesizing.set(true)
             try {
                 if (generation.get() != myGen) return
-                if (ensureLoaded(architecture).isFailure) {
-                    producerFailed.set(true)
-                    return
-                }
-                val engine = offlineTts
-                if (engine == null) {
-                    producerFailed.set(true)
-                    return
-                }
-
-                val genConfig = GenerationConfig(
-                    silenceScale = DEFAULT_SILENCE_SCALE,
-                    speed = clampedSpeed,
-                    sid = speakerId
-                )
-                var firstChunkEmitted = false
-                var clauseIndex = 0
-
-                while (generation.get() == myGen) {
-                    val msg = clauseQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                    if (msg === ClauseMessage.EndOfStream) break
-                    val text = (msg as ClauseMessage.Text).text
-                    var pendingChunk: FloatArray? = null
-
-                    engine.generateWithConfigAndCallback(text, genConfig) { chunk ->
-                        if (generation.get() != myGen) {
-                            0
-                        } else if (chunk.isEmpty()) {
-                            1
-                        } else {
-                            if (!firstChunkEmitted) {
-                                firstChunkEmitted = true
-                                pipelineTracer?.markFirstGeneratedAudio()
-                            }
-                            val copy = chunk.copyOf()
-                            // Hold one chunk so we can trim trailing silence cleanly at clause boundary.
-                            val prev = pendingChunk
-                            if (prev != null) {
-                                enqueuePcmSafely(PcmPacket.Samples(prev, isClauseTail = false))
-                            }
-                            pendingChunk = copy
-                            if (generation.get() == myGen) 1 else 0
-                        }
+                synchronized(engineLock) {
+                    if (generation.get() != myGen) return
+                    if (ensureLoaded(architecture).isFailure) {
+                        producerFailed.set(true)
+                        return
+                    }
+                    val engine = offlineTts
+                    if (engine == null) {
+                        producerFailed.set(true)
+                        return
                     }
 
-                    val tail = pendingChunk
-                    if (tail != null && generation.get() == myGen) {
-                        val processed = trimAndSmoothClauseJoin(
-                            samples = tail,
-                            sampleRate = sampleRate,
-                            prependPauseMs = if (clauseIndex > 0) INTER_CLAUSE_PAUSE_MS else 0
-                        )
-                        if (processed.isNotEmpty()) {
-                            enqueuePcmSafely(PcmPacket.Samples(processed, isClauseTail = true))
+                    val genConfig = GenerationConfig(
+                        silenceScale = DEFAULT_SILENCE_SCALE,
+                        speed = clampedSpeed,
+                        sid = speakerId
+                    )
+                    var firstChunkEmitted = false
+                    var clauseIndex = 0
+
+                    while (generation.get() == myGen) {
+                        val msg = clauseQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                        if (msg === ClauseMessage.EndOfStream) break
+                        val text = (msg as ClauseMessage.Text).text
+                        var pendingChunk: FloatArray? = null
+
+                        engine.generateWithConfigAndCallback(text, genConfig) { chunk ->
+                            if (generation.get() != myGen) {
+                                0
+                            } else if (chunk.isEmpty()) {
+                                1
+                            } else {
+                                if (!firstChunkEmitted) {
+                                    firstChunkEmitted = true
+                                    pipelineTracer?.markFirstGeneratedAudio()
+                                }
+                                val copy = chunk.copyOf()
+                                // Hold one chunk so we can trim trailing silence cleanly at clause boundary.
+                                val prev = pendingChunk
+                                if (prev != null) {
+                                    enqueuePcmSafely(PcmPacket.Samples(prev, isClauseTail = false))
+                                }
+                                pendingChunk = copy
+                                if (generation.get() == myGen) 1 else 0
+                            }
                         }
+
+                        val tail = pendingChunk
+                        if (tail != null && generation.get() == myGen) {
+                            val processed = trimAndSmoothClauseJoin(
+                                samples = tail,
+                                sampleRate = sampleRate,
+                                prependPauseMs = if (clauseIndex > 0) INTER_CLAUSE_PAUSE_MS else 0
+                            )
+                            if (processed.isNotEmpty()) {
+                                enqueuePcmSafely(PcmPacket.Samples(processed, isClauseTail = true))
+                            }
+                        }
+                        clauseIndex += 1
                     }
-                    clauseIndex += 1
                 }
             } catch (_: Throwable) {
                 producerFailed.set(true)
             } finally {
+                isSynthesizing.set(false)
                 // Signal end of audio stream unconditionally so consumer never hangs.
                 while (!pcmQueue.offer(PcmPacket.EndOfStream, 50, TimeUnit.MILLISECONDS)) {
                     if (generation.get() != myGen) {
@@ -745,8 +765,8 @@ class SherpaKokoroTtsEngine(
         const val DEFAULT_SAMPLE_RATE_HZ = 24_000
         const val DEFAULT_SILENCE_SCALE = 0.08f
         const val DEFAULT_IDLE_UNLOAD_MS = 90_000L
-        private const val PREBUFFER_MS = 120
-        private const val INTER_CLAUSE_PAUSE_MS = 35
+        private const val PREBUFFER_MS = 75
+        private const val INTER_CLAUSE_PAUSE_MS = 22
         private const val MAX_KOKORO_THREADS = 4
 
         /**

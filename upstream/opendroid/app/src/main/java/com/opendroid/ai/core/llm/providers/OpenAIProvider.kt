@@ -25,7 +25,7 @@ class OpenAIProvider @Inject constructor(
 ) : LLMProvider {
 
     override val name: String = "OpenAI"
-    override val availableModels: List<String> = listOf("gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo", "o1-preview", "o3-mini")
+    override val availableModels: List<String> = listOf("gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo", "o1-preview", "o3-mini")
 
     private val gson = Gson()
     private val mediaType = "application/json; charset=utf-8".toMediaType()

@@ -9,9 +9,9 @@ package com.opendroid.ai.core.voice
  * while follow-up clauses group smoothly up to sentence endings to avoid choppy stalls.
  */
 class SpokenClauseSegmenter(
-    private val firstClauseMinChars: Int = 18,
-    private val followUpClauseMinChars: Int = 42,
-    private val maxClauseChars: Int = 180
+    private val firstClauseMinChars: Int = 10,
+    private val followUpClauseMinChars: Int = 36,
+    private val maxClauseChars: Int = 160
 ) {
     private val rawBuffer = StringBuilder()
     private var insideCodeFence = false

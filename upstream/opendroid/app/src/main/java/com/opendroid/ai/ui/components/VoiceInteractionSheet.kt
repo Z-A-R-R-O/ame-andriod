@@ -72,7 +72,9 @@ fun VoiceInteractionSheet(
     onSelectProviderMode: (SpeechProviderMode) -> Unit,
     onToggleWakeMode: (Boolean) -> Unit,
     onMicPermissionUpdated: () -> Unit,
-    onSendTranscriptToChat: ((String) -> Unit)? = null
+    onSendTranscriptToChat: ((String) -> Unit)? = null,
+    continuousMode: Boolean = false,
+    onToggleContinuousMode: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val colors = AppTheme.colors
@@ -303,6 +305,16 @@ fun VoiceInteractionSheet(
             checked = wakeEnabled,
             onCheckedChange = onToggleWakeMode
         )
+
+        if (onToggleContinuousMode != null) {
+            Spacer(modifier = Modifier.height(AmeSpacing.xs))
+            AmeSwitchRow(
+                title = "Continuous Voice Conversation",
+                subtitle = "Automatically listens for your next turn after Ame finishes speaking.",
+                checked = continuousMode,
+                onCheckedChange = onToggleContinuousMode
+            )
+        }
 
         if (snapshot.isMicActive) {
             Spacer(modifier = Modifier.height(AmeSpacing.xs))

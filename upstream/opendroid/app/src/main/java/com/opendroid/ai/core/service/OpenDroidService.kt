@@ -167,6 +167,7 @@ class OpenDroidService : Service() {
                     if (config.playWakeGreeting) "Ame listening." else ""
                 )
                 audioSessionCoordinator.setWakeWordEnabled(!config.showFloatingButton)
+                audioSessionCoordinator.setContinuousConversationEnabled(config.continuousConversationEnabled)
                 audioSessionCoordinator.updateSpeechBackendStatus(
                     mode = config.speechProviderMode,
                     backend = routedSpeechEngine.diagnostics.value.activeBackend

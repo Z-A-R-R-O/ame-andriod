@@ -816,8 +816,9 @@ class AgentLoop @Inject constructor(
                     }
                 }
 
-                // 2. Intent Classification
-                val requiresAction = intentClassifier.requiresAction(query)
+                val llmConfig = settingsRepository.llmConfig.first()
+                // 2. Intent Classification (single-hop zero-round-trip fast routing for INSTANT)
+                val requiresAction = intentClassifier.classifyRouteRequiresAction(query, llmConfig.aiResponseProfile)
                 if (requiresAction) {
                     generatePlan(userMsg, context, sessionId)
                 } else {
@@ -899,20 +900,35 @@ class AgentLoop @Inject constructor(
         val runId = UUID.randomUUID().toString()
         val requestId = userMsg.id
         try {
+            voicePipelineTracer?.markPromptBuildStart()
             val provider = llmProviderFactory.getActiveProvider()
-            val relevantContext = memoryManager.getRelevantContext(userMsg.text)
             val llmConfig = settingsRepository.llmConfig.first()
+            val responseProfile = llmConfig.aiResponseProfile
+            val relevantContext = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
+                memoryManager.getRelevantContext(userMsg.text).take(280)
+            } else {
+                memoryManager.getRelevantContext(userMsg.text)
+            }
             val autoModeLabel = llmConfig.approvalSettings().mode.name
             val resolvedModel = llmConfig.selectedModelFor(ProviderCatalog.canonicalName(provider.name))
 
-            val systemPrompt = com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
-                autoModeLabel = autoModeLabel,
-                relevantContext = relevantContext,
-                activeProvider = provider.name,
-                activeModel = resolvedModel
-            )
+            val systemPrompt = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
+                com.opendroid.ai.core.personality.AmeIdentityCore.buildFastConversationPrompt(
+                    autoModeLabel = autoModeLabel,
+                    relevantContext = relevantContext,
+                    activeProvider = provider.name,
+                    activeModel = resolvedModel
+                )
+            } else {
+                com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
+                    autoModeLabel = autoModeLabel,
+                    relevantContext = relevantContext,
+                    activeProvider = provider.name,
+                    activeModel = resolvedModel
+                )
+            }
 
-            val lastMsgs = conversationRepository.getLastMessages(sessionId, 10).map { msg ->
+            val lastMsgs = conversationRepository.getLastMessages(sessionId, responseProfile.historyLimit).map { msg ->
                 val withImage = if (msg.id == userMsg.id) {
                     msg.copy(imageBase64 = userMsg.imageBase64)
                 } else {
@@ -930,6 +946,7 @@ class AgentLoop @Inject constructor(
             val replyId = UUID.randomUUID().toString()
             var currentReplyText = ""
             var inserted = false
+            var lastDbPersistNs = 0L
             val replyMsg = ChatMessage(
                 id = replyId,
                 text = currentReplyText,
@@ -947,17 +964,17 @@ class AgentLoop @Inject constructor(
                     LLMRequest(
                         systemPrompt = systemPrompt,
                         messages = lastMsgs,
-                        temperature = 0.5f,
-                        maxTokens = 500,
-                        responseFormat = ResponseFormat.TEXT
+                        temperature = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) 0.4f else 0.5f,
+                        maxTokens = responseProfile.maxOutputTokens,
+                        responseFormat = ResponseFormat.TEXT,
+                        thinkingBudget = responseProfile.thinkingBudget
                     )
                 ).collect { chunk ->
                     if (chunk.isEmpty()) return@collect
                     voicePipelineTracer?.markFirstAiToken()
                     currentReplyText += chunk
-                    conversationRepository.insertMessage(sessionId, replyMsg.copy(text = currentReplyText))
-                    inserted = true
-                    if (clauseSegmenter != null) {
+                    val nowNs = System.nanoTime()
+                    val emittedClause = if (clauseSegmenter != null) {
                         val readyClauses = clauseSegmenter.appendDelta(chunk)
                         for (clause in readyClauses) {
                             if (activeSpeakStreamId.isEmpty()) {
@@ -969,6 +986,15 @@ class AgentLoop @Inject constructor(
                                 onSpeakClauseCallback?.invoke(activeSpeakStreamId, clause)
                             }
                         }
+                        readyClauses.isNotEmpty()
+                    } else {
+                        false
+                    }
+                    // Throttle intermediate Room DB writes during fast token streaming (~180ms intervals or clause boundaries)
+                    if (!inserted || emittedClause || (nowNs - lastDbPersistNs) >= 180_000_000L) {
+                        conversationRepository.insertMessage(sessionId, replyMsg.copy(text = currentReplyText))
+                        inserted = true
+                        lastDbPersistNs = nowNs
                     }
                 }
             } catch (streamError: CancellationException) {

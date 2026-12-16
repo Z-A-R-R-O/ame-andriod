@@ -25,6 +25,37 @@ private fun warnCoercion() = runCatching {
 }
 
 @Serializable
+enum class AiResponseProfile(
+    val label: String,
+    val summary: String,
+    val historyLimit: Int,
+    val maxOutputTokens: Int,
+    val thinkingBudget: Int?
+) {
+    INSTANT(
+        label = "Instant",
+        summary = "Lowest latency for everyday voice conversation (~1-2.5s target); zero-thinking direct streaming.",
+        historyLimit = 4,
+        maxOutputTokens = 320,
+        thinkingBudget = 0
+    ),
+    ADAPTIVE(
+        label = "Adaptive",
+        summary = "Balanced reasoning and streaming speed with standard 8-turn context.",
+        historyLimit = 8,
+        maxOutputTokens = 550,
+        thinkingBudget = null
+    ),
+    DEEP(
+        label = "Deep",
+        summary = "Extended 12-turn context and full reasoning budget for complex answers.",
+        historyLimit = 12,
+        maxOutputTokens = 1200,
+        thinkingBudget = null
+    )
+}
+
+@Serializable
 data class LLMConfig(
     val activeProvider: String = "Google Gemini",
     // Read from the catalog rather than repeated here, so one seed cannot drift
@@ -74,6 +105,9 @@ data class LLMConfig(
     val speechQualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
     val speechCustomVocabulary: List<String> = listOf("Ame", "Zarro"),
     val enableNeuralNoiseSuppression: Boolean = true,
+    val enableIntelligentSpeechRouting: Boolean = true,
+    val continuousConversationEnabled: Boolean = false,
+    val aiResponseProfile: AiResponseProfile = AiResponseProfile.INSTANT,
     val allowCloudSpeechFallback: Boolean = false,
     val cloudSpeechEndpoint: String = SpeechRecognitionOptions.DEFAULT_CLOUD_ENDPOINT,
     val cloudSpeechModel: String = SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL,
@@ -104,6 +138,7 @@ fun LLMConfig.toSpeechRecognitionOptions(isNetworkConnected: Boolean = true): Sp
         qualityProfile = speechQualityProfile,
         customVocabulary = speechCustomVocabulary,
         enableNeuralNoiseSuppression = enableNeuralNoiseSuppression,
+        enableIntelligentSpeechRouting = enableIntelligentSpeechRouting,
         allowCloudFallback = allowCloudSpeechFallback,
         cloudEndpointUrl = cloudSpeechEndpoint.ifBlank { SpeechRecognitionOptions.DEFAULT_CLOUD_ENDPOINT },
         cloudModel = cloudSpeechModel.ifBlank { SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL },

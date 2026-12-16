@@ -95,6 +95,34 @@ object AmeIdentityCore {
     }
 
     /**
+     * Ultra-compact prompt for Operation FLASH Instant voice conversations, minimizing prefill
+     * tokens and time-to-first-token while preserving Ame's identity and spoken clarity.
+     */
+    fun buildFastConversationPrompt(
+        autoModeLabel: String,
+        relevantContext: String,
+        userName: String? = null,
+        activeProvider: String? = null,
+        activeModel: String? = null
+    ): String {
+        val header = buildIdentityHeader(
+            userName = userName,
+            activeProvider = activeProvider,
+            activeModel = activeModel,
+            compact = true
+        )
+        val trimmedContext = relevantContext.trim().take(280)
+        return buildString {
+            append(header)
+            append("\nReply naturally and concisely in 1-2 short spoken sentences for voice playback (plain prose, no markdown/urls/lists). Auto-approval=$autoModeLabel.")
+            if (trimmedContext.isNotEmpty() && !trimmedContext.equals("No specific user facts stored yet.", ignoreCase = true)) {
+                append("\nContext: ")
+                append(trimmedContext)
+            }
+        }
+    }
+
+    /**
      * Rewrites legacy OpenDroid preambles and prepends the centralized [AmeIdentityCore]
      * instruction block idempotently before any LLM provider encodes the request.
      */

@@ -123,6 +123,13 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun toggleContinuousConversation(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(continuousConversationEnabled = enabled) }
+            audioSessionCoordinator.setContinuousConversationEnabled(enabled)
+        }
+    }
+
     fun updateSpeechProviderMode(mode: SpeechProviderMode) {
         viewModelScope.launch {
             settingsRepository.updateConfig { it.copy(speechProviderMode = mode) }

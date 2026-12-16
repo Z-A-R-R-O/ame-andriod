@@ -111,7 +111,8 @@ data class AudioSessionSnapshot(
     val audioRoute: AudioRoute = AudioRoute.BUILTIN,
     val emergencyStopped: Boolean = false,
     val speechProviderMode: SpeechProviderMode = SpeechProviderMode.AUTO,
-    val activeSpeechBackend: ActiveSpeechBackend = ActiveSpeechBackend.NONE
+    val activeSpeechBackend: ActiveSpeechBackend = ActiveSpeechBackend.NONE,
+    val continuousMode: Boolean = false
 ) {
     /** True only when an Android microphone consumer currently holds capture ownership. */
     val hasAndroidMicOwnership: Boolean
@@ -166,6 +167,7 @@ interface TextToSpeechPort {
         utteranceId: String = java.util.UUID.randomUUID().toString()
     ): String = speak(text, utteranceId)
     suspend fun listInstalledLocalVoices(): List<InstalledVoiceDescriptor> = emptyList()
+    fun warmUp() {}
     fun stop()
     fun destroy()
 }

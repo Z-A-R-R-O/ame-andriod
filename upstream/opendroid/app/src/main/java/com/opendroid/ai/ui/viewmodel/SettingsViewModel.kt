@@ -1069,6 +1069,40 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun updateEnableIntelligentSpeechRouting(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(enableIntelligentSpeechRouting = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(enableIntelligentSpeechRouting = stored.enableIntelligentSpeechRouting) }
+            ) { current ->
+                current.copy(enableIntelligentSpeechRouting = enabled)
+            }
+        }
+    }
+
+    fun updateContinuousConversationEnabled(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(continuousConversationEnabled = enabled)
+        audioCoordinator?.setContinuousConversationEnabled(enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(continuousConversationEnabled = stored.continuousConversationEnabled) }
+            ) { current ->
+                current.copy(continuousConversationEnabled = enabled)
+            }
+        }
+    }
+
+    fun updateAiResponseProfile(profile: com.opendroid.ai.data.models.AiResponseProfile) {
+        _llmConfig.value = _llmConfig.value.copy(aiResponseProfile = profile)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aiResponseProfile = stored.aiResponseProfile) }
+            ) { current ->
+                current.copy(aiResponseProfile = profile)
+            }
+        }
+    }
+
     fun updateSpeechCustomVocabulary(rawTerms: String) {
         val list = rawTerms.split(",")
             .map { it.trim() }

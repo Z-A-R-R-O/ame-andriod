@@ -21,6 +21,7 @@ data class VoiceLatencySnapshot(
     val speechEndpointWaitMs: Long? = null,
     val asrInitMs: Long? = null,
     val asrDecodeMs: Long? = null,
+    val promptBuildMs: Long? = null,
     val aiSubmitToFirstTokenMs: Long? = null,
     val aiSubmitToFirstClauseMs: Long? = null,
     val ttsInitMs: Long? = null,
@@ -52,6 +53,7 @@ class VoicePipelineTracer(
     private var asrInitDoneNs = 0L
     private var asrColdLoad = false
     private var finalTranscriptNs = 0L
+    private var promptBuildStartNs = 0L
     private var aiSubmitNs = 0L
     private var firstAiTokenNs = 0L
     private var firstSpeakableClauseNs = 0L
@@ -82,6 +84,7 @@ class VoicePipelineTracer(
         asrInitDoneNs = 0L
         asrColdLoad = false
         finalTranscriptNs = 0L
+        promptBuildStartNs = 0L
         aiSubmitNs = 0L
         firstAiTokenNs = 0L
         firstSpeakableClauseNs = 0L
@@ -129,6 +132,12 @@ class VoicePipelineTracer(
         if (activeTurnId == 0L) beginTurn(fromWake = false)
         finalTranscriptNs = nanoClock()
         publishLocked()
+    }
+
+    fun markPromptBuildStart() = synchronized(lock) {
+        if (promptBuildStartNs == 0L) {
+            promptBuildStartNs = nanoClock()
+        }
     }
 
     fun markAiRequestSubmitted(turnId: Long = activeTurnId) = synchronized(lock) {
@@ -223,6 +232,7 @@ class VoicePipelineTracer(
             speechEndpointWaitMs = deltaMs(firstSpeechSampleNs, speechEndpointNs),
             asrInitMs = deltaMs(asrInitStartNs, asrInitDoneNs),
             asrDecodeMs = deltaMs(speechEndpointNs, finalTranscriptNs),
+            promptBuildMs = deltaMs(promptBuildStartNs, aiSubmitNs),
             aiSubmitToFirstTokenMs = deltaMs(aiSubmitNs, firstAiTokenNs),
             aiSubmitToFirstClauseMs = deltaMs(aiSubmitNs, firstSpeakableClauseNs),
             ttsInitMs = deltaMs(ttsInitStartNs, ttsInitDoneNs),

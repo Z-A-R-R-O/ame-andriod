@@ -178,10 +178,12 @@ class SherpaWhisperDecoder(
             idleHandler?.removeCallbacks(idleUnloadRunnable)
             val normalizedLang = languageCode.trim().lowercase()
             val clampedThreads = numThreads.coerceIn(2, Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
+            val langMatches = modelId.architecture != SpeechModelArchitecture.WHISPER ||
+                activeLanguageCode == normalizedLang
             if (isLoaded &&
                 recognizer != null &&
                 loadedModelId == modelId &&
-                activeLanguageCode == normalizedLang &&
+                langMatches &&
                 activeThreadCount == clampedThreads
             ) {
                 return Result.success(Unit)
@@ -255,53 +257,56 @@ class SherpaWhisperDecoder(
             }
         }
 
-    override fun decode(pcm16k: FloatArray, languageCode: String): Result<SpeechTranscriptResult> = synchronized(lock) {
-        val activeRec = recognizer
-            ?: return Result.failure(IllegalStateException("Offline Whisper decoder is not loaded"))
-        if (pcm16k.isEmpty()) {
-            return Result.success(
-                SpeechTranscriptResult(
-                    text = "",
-                    detectedLanguage = languageCode,
-                    backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
-                    inferenceMs = 0L,
-                    audioDurationMs = 0L
+    override fun decode(pcm16k: FloatArray, languageCode: String): Result<SpeechTranscriptResult> {
+        idleHandler?.removeCallbacks(idleUnloadRunnable)
+        return synchronized(lock) {
+            val activeRec = recognizer
+                ?: return Result.failure(IllegalStateException("Offline Whisper decoder is not loaded"))
+            if (pcm16k.isEmpty()) {
+                return Result.success(
+                    SpeechTranscriptResult(
+                        text = "",
+                        detectedLanguage = languageCode,
+                        backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
+                        inferenceMs = 0L,
+                        audioDurationMs = 0L
+                    )
                 )
-            )
-        }
+            }
 
-        val tStartNs = elapsedRealtimeNanos()
-        val padded = FloatArray(pcm16k.size + EDGE_PADDING_SAMPLES * 2)
-        System.arraycopy(pcm16k, 0, padded, EDGE_PADDING_SAMPLES, pcm16k.size)
-        val activeId = loadedModelId
-        val stream = activeRec.createStream()
-        return try {
-            if (activeId?.architecture == SpeechModelArchitecture.WHISPER) {
-                // Prevents truncation on token-dense scripts such as Tamil & Hindi (empirical 6 -> 32 tok/s).
-                stream.setOption("max_tokens_per_second", "32")
-                stream.setOption("max_context_tokens", "256")
-            }
-            stream.acceptWaveform(padded, BundledVadSpec.SAMPLE_RATE_HZ)
-            activeRec.decode(stream)
-            val res = activeRec.getResult(stream)
-            val infMs = ((elapsedRealtimeNanos() - tStartNs) / 1_000_000L).coerceAtLeast(0L)
-            val audioMs = (pcm16k.size * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
-            if (idleUnloadMs > 0L) {
-                idleHandler?.postDelayed(idleUnloadRunnable, idleUnloadMs)
-            }
-            Result.success(
-                SpeechTranscriptResult(
-                    text = res.text.trim(),
-                    detectedLanguage = res.lang.trim().ifEmpty { languageCode },
-                    backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
-                    inferenceMs = infMs,
-                    audioDurationMs = audioMs
+            val tStartNs = elapsedRealtimeNanos()
+            val padded = FloatArray(pcm16k.size + EDGE_PADDING_SAMPLES * 2)
+            System.arraycopy(pcm16k, 0, padded, EDGE_PADDING_SAMPLES, pcm16k.size)
+            val activeId = loadedModelId
+            val stream = activeRec.createStream()
+            try {
+                if (activeId?.architecture == SpeechModelArchitecture.WHISPER) {
+                    // Prevents truncation on token-dense scripts such as Tamil & Hindi (empirical 6 -> 32 tok/s).
+                    stream.setOption("max_tokens_per_second", "32")
+                    stream.setOption("max_context_tokens", "256")
+                }
+                stream.acceptWaveform(padded, BundledVadSpec.SAMPLE_RATE_HZ)
+                activeRec.decode(stream)
+                val res = activeRec.getResult(stream)
+                val infMs = ((elapsedRealtimeNanos() - tStartNs) / 1_000_000L).coerceAtLeast(0L)
+                val audioMs = (pcm16k.size * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
+                if (idleUnloadMs > 0L) {
+                    idleHandler?.postDelayed(idleUnloadRunnable, idleUnloadMs)
+                }
+                Result.success(
+                    SpeechTranscriptResult(
+                        text = res.text.trim(),
+                        detectedLanguage = res.lang.trim().ifEmpty { languageCode },
+                        backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
+                        inferenceMs = infMs,
+                        audioDurationMs = audioMs
+                    )
                 )
-            )
-        } catch (t: Throwable) {
-            Result.failure(IllegalStateException("Offline Whisper decode failure: ${t.message}", t))
-        } finally {
-            runCatching { stream.release() }
+            } catch (t: Throwable) {
+                Result.failure(IllegalStateException("Offline Whisper decode failure: ${t.message}", t))
+            } finally {
+                runCatching { stream.release() }
+            }
         }
     }
 

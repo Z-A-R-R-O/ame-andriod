@@ -17,21 +17,24 @@ enum class QueryComplexity {
 class IntentClassifier @Inject constructor(
     private val llmProviderFactory: dagger.Lazy<LLMProviderFactory>
 ) {
-    suspend fun requiresAction(query: String): Boolean {
-        // Broad local heuristic check for action words
-        val actionKeywords = listOf(
-            "open", "launch", "start", "turn", "toggle", "enable", "disable", "set", "lock", "restart",
-            "take", "record", "send", "make", "play", "pause", "resume", "next", "prev", "order", "search",
-            "pay", "check", "split", "run", "create", "schedule", "list", "read", "write", "delete", "click",
-            "type", "scroll", "get", "show", "whatsapp", "call", "sms", "email", "alarm", "timer", "reminder",
-            "note", "notes", "calendar", "weather", "news", "flashlight", "flash", "wifi", "bluetooth",
-            "brightness", "volume", "screenshot", "dnd", "mute", "unmute", "remember", "save", "extract",
-            "post", "tweet", "social", "campaign"
-        )
-        val hasActionKeyword = actionKeywords.any { query.contains(it, ignoreCase = true) }
+    suspend fun requiresAction(query: String): Boolean =
+        classifyRouteRequiresAction(query, com.opendroid.ai.data.models.AiResponseProfile.ADAPTIVE)
 
-        // FORCED action queries — these should NEVER be treated as conversational
-        // even if the LLM classifier says so. They always need device actions.
+    /**
+     * Fast zero-round-trip intent router for Operation FLASH:
+     * - Forced device actions resolve immediately without an LLM round-trip.
+     * - Queries with no word-boundary action keywords go directly to streaming conversation (0 ms overhead).
+     * - In [AiResponseProfile.INSTANT], obvious conversational questions with words like "get"/"make"/"show"
+     *   also bypass extra classification round-trips so TTFT starts on the primary streaming request.
+     */
+    suspend fun classifyRouteRequiresAction(
+        query: String,
+        profile: com.opendroid.ai.data.models.AiResponseProfile
+    ): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase()
+
         val forcedActionPatterns = listOf(
             "weather", "search", "search for", "google", "look up", "find",
             "call", "dial", "ring", "phone",
@@ -49,13 +52,23 @@ class IntentClassifier @Inject constructor(
             "social media", "social performance", "create post", "draft post",
             "social report", "create campaign", "social inbox"
         )
-        val isForcedAction = forcedActionPatterns.any { query.contains(it, ignoreCase = true) }
+        val isForcedAction = forcedActionPatterns.any { ACTION_WORD_BOUNDARY_CACHE[it]?.containsMatchIn(lower) ?: lower.contains(it) }
         if (isForcedAction) return true
+
+        val hasActionKeyword = ACTION_WORD_REGEX.containsMatchIn(lower)
+        if (!hasActionKeyword) return false
+
+        val clearlyConversationalQuestion = CONVERSATIONAL_STARTERS.containsMatchIn(lower)
+        if (clearlyConversationalQuestion) return false
+
+        if (profile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
+            return IMPERATIVE_ACTION_START.containsMatchIn(lower)
+        }
 
         return try {
             val provider = llmProviderFactory.get().getActiveProvider()
             val prompt = """
-                Classify the user's intent: "$query".
+                Classify the user's intent: "$trimmed".
                 Does this request require executing one or more device/app actions (e.g. opening an app, toggling a setting like flashlight/wifi/bluetooth, setting volume/brightness, sending a message/email, making a call, setting an alarm/timer/reminder, playing music, booking a ride, checking weather/news, paying via UPI, etc.)?
                 Return strictly "ACTION" if it requires executing an action, or "CONVERSATIONAL" if it is a general chat, question, or statement that can be answered directly with a conversational text response.
             """.trimIndent()
@@ -72,7 +85,8 @@ class IntentClassifier @Inject constructor(
                     ),
                     temperature = 0.0f,
                     maxTokens = 5,
-                    responseFormat = ResponseFormat.TEXT
+                    responseFormat = ResponseFormat.TEXT,
+                    thinkingBudget = 0
                 )
             )
             val responseText = response.content.uppercase()
@@ -81,8 +95,7 @@ class IntentClassifier @Inject constructor(
                 responseText.contains("CONVERSATIONAL") -> false
                 else -> hasActionKeyword
             }
-        } catch (e: Exception) {
-            // Fallback to keyword heuristics if LLM is unreachable or offline
+        } catch (_: Exception) {
             hasActionKeyword
         }
     }
@@ -225,6 +238,39 @@ class IntentClassifier @Inject constructor(
     companion object {
         private val CONDITIONAL_MARKER = Regex("""\b(if|unless|in case|when)\b""")
         private val WHEN_QUESTION = Regex("""^\s*when\s+(is|are|was|were|do|does|did|will|should|can)\b""")
+        private val ACTION_WORDS = listOf(
+            "open", "launch", "start", "turn", "toggle", "enable", "disable", "set", "lock", "restart",
+            "take", "record", "send", "make", "play", "pause", "resume", "next", "prev", "order", "search",
+            "pay", "check", "split", "run", "create", "schedule", "list", "read", "write", "delete", "click",
+            "type", "scroll", "get", "show", "whatsapp", "call", "sms", "email", "alarm", "timer", "reminder",
+            "note", "notes", "calendar", "weather", "news", "flashlight", "flash", "wifi", "bluetooth",
+            "brightness", "volume", "screenshot", "dnd", "mute", "unmute", "remember", "save", "extract",
+            "post", "tweet", "social", "campaign"
+        )
+        private val ACTION_WORD_REGEX = Regex("""\b(${ACTION_WORDS.joinToString("|")})\b""")
+        private val CONVERSATIONAL_STARTERS = Regex(
+            """^\s*(what|why|who|where|when|how|explain|tell me|can you explain|do you|are you|hi|hello|hey|good morning|good afternoon|good evening|thanks|thank you)\b"""
+        )
+        private val IMPERATIVE_ACTION_START = Regex(
+            """^\s*(please\s+)?(${ACTION_WORDS.joinToString("|")})\b"""
+        )
+        private val ACTION_WORD_BOUNDARY_CACHE: Map<String, Regex> = listOf(
+            "weather", "search", "search for", "google", "look up", "find",
+            "call", "dial", "ring", "phone",
+            "message", "text", "sms", "whatsapp", "send",
+            "open", "launch",
+            "navigate", "directions", "take me to",
+            "play", "music", "youtube",
+            "set alarm", "set timer", "set reminder",
+            "screenshot", "flashlight", "torch", "flash",
+            "wifi", "bluetooth", "brightness", "volume", "dnd", "hotspot",
+            "news", "translate", "convert", "calculate",
+            "book uber", "book ola",
+            "read screen", "remember this", "save this", "save to notes", "read notes", "my notes",
+            "what did i save", "what did i remember",
+            "social media", "social performance", "create post", "draft post",
+            "social report", "create campaign", "social inbox"
+        ).associateWith { pattern -> Regex("""\b${Regex.escape(pattern)}\b""") }
 
         /**
          * "If it rains, text my wife …" / "… unless I'm busy": the request's action

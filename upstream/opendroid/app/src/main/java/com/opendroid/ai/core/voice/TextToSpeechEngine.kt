@@ -695,6 +695,17 @@ class TextToSpeechEngine(
         }
     }
 
+    override fun warmUp() {
+        val tts = kokoroTts ?: return
+        scope.launch {
+            val config = settingsRepository.llmConfig.first()
+            val targetProfile = resolveNeuralProfileForTurn(config, overrideProfile = null)
+            if (targetProfile != null) {
+                tts.warmUp(targetProfile.architecture)
+            }
+        }
+    }
+
     /** Silences speech in progress and drops any ElevenLabs clip still being fetched. */
     override fun stop() {
         generation.incrementAndGet()
