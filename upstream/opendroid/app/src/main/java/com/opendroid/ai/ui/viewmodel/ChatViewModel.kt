@@ -8,6 +8,8 @@ import com.opendroid.ai.core.agent.ChatAgent
 import com.opendroid.ai.core.agent.ChatErrorPrimaryAction
 import com.opendroid.ai.core.agent.ChatErrorUiState
 import com.opendroid.ai.core.agent.primaryAction
+import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.AudioSessionSnapshot
 import com.opendroid.ai.data.models.AutoMode
 import com.opendroid.ai.data.models.ChatMessage
 import com.opendroid.ai.data.models.LLMConfig
@@ -16,6 +18,7 @@ import com.opendroid.ai.data.repository.ChatSession
 import com.opendroid.ai.data.repository.ConversationRepository
 import com.opendroid.ai.data.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -24,11 +27,44 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
-class ChatViewModel @Inject constructor(
+class ChatViewModel private constructor(
     private val agentLoop: ChatAgent,
     private val conversationRepository: ConversationRepository,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val audioSessionCoordinator: AudioSessionCoordinator?,
+    @Suppress("UNUSED_PARAMETER") hasCoordinator: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        agentLoop: ChatAgent,
+        conversationRepository: ConversationRepository,
+        settingsRepository: SettingsRepository,
+        audioSessionCoordinator: AudioSessionCoordinator
+    ) : this(
+        agentLoop = agentLoop,
+        conversationRepository = conversationRepository,
+        settingsRepository = settingsRepository,
+        audioSessionCoordinator = audioSessionCoordinator,
+        hasCoordinator = true
+    )
+
+    constructor(
+        agentLoop: ChatAgent,
+        conversationRepository: ConversationRepository,
+        settingsRepository: SettingsRepository
+    ) : this(
+        agentLoop = agentLoop,
+        conversationRepository = conversationRepository,
+        settingsRepository = settingsRepository,
+        audioSessionCoordinator = null,
+        hasCoordinator = false
+    )
+
+    private var ownedDictationSessionId: Long? = null
+
+    val audioSessionSnapshot: StateFlow<AudioSessionSnapshot> =
+        audioSessionCoordinator?.snapshot ?: MutableStateFlow(AudioSessionSnapshot())
 
     val llmConfig: StateFlow<LLMConfig> = settingsRepository.llmConfig
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LLMConfig())
@@ -291,6 +327,66 @@ class ChatViewModel @Inject constructor(
         if (owner == sessionId) {
             agentLoop.cancelCurrentTask()
         }
+    }
+
+    /**
+     * Starts push-to-talk dictation through the unified [AudioSessionCoordinator].
+     */
+    fun startVoiceDictation(
+        onResult: (String) -> Unit,
+        onError: (error: String, recoveredPartial: String) -> Unit
+    ) {
+        val coordinator = audioSessionCoordinator
+        if (coordinator == null) {
+            onError("Voice coordinator unavailable", "")
+            return
+        }
+        var latestPartial = ""
+        ownedDictationSessionId = coordinator.startDictation(
+            onPartialResult = { partial -> latestPartial = partial },
+            onResult = { transcript ->
+                ownedDictationSessionId = null
+                onResult(transcript)
+            },
+            onError = { err ->
+                ownedDictationSessionId = null
+                onError(err, latestPartial)
+            }
+        )
+    }
+
+    /**
+     * Cancels active UI dictation through [AudioSessionCoordinator] and returns any partial transcript.
+     */
+    fun cancelVoiceDictation(): String {
+        val sessionId = ownedDictationSessionId
+        ownedDictationSessionId = null
+        return audioSessionCoordinator?.cancelDictation(sessionId).orEmpty()
+    }
+
+    /**
+     * Cancels dictation only when this screen's session token currently owns the microphone.
+     */
+    fun cancelVoiceDictationIfOwned() {
+        val sessionId = ownedDictationSessionId
+        ownedDictationSessionId = null
+        audioSessionCoordinator?.cancelDictationIfOwned(sessionId)
+    }
+
+    /**
+     * Immediately halts all active microphone capture, speech playback, and wake standby.
+     */
+    fun emergencyStopAudio() {
+        ownedDictationSessionId = null
+        audioSessionCoordinator?.emergencyStop()
+    }
+
+    fun clearVoiceError() {
+        audioSessionCoordinator?.clearError()
+    }
+
+    fun onMicPermissionChanged() {
+        audioSessionCoordinator?.refreshMicPermission()
     }
 
     /**

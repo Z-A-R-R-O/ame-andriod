@@ -29,7 +29,7 @@ class TextToSpeechEngine(
     private val client: OkHttpClient = OkHttpClient(),
     private val elevenLabsBaseUrl: String = "https://api.elevenlabs.io",
     dispatcher: CoroutineDispatcher = Dispatchers.IO
-) : TextToSpeech.OnInitListener {
+) : TextToSpeech.OnInitListener, TextToSpeechPort {
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
@@ -51,7 +51,7 @@ class TextToSpeechEngine(
     private val staleClipCleanup = scope.launch { deleteCachedClips() }
 
     /** Called on the main thread with the id speak() returned, when that utterance ends. */
-    var onCompletionListener: ((utteranceId: String) -> Unit)? = null
+    override var onCompletionListener: ((utteranceId: String) -> Unit)? = null
 
     init {
         tts = TextToSpeech(context, this)
@@ -83,7 +83,7 @@ class TextToSpeechEngine(
      * Speaks [text] and returns [utteranceId], which [onCompletionListener] receives when
      * this utterance, and not some other one, finishes.
      */
-    fun speak(text: String, utteranceId: String = UUID.randomUUID().toString()): String {
+    override fun speak(text: String, utteranceId: String): String {
         val speechGeneration = generation.get()
         scope.launch {
             staleClipCleanup.join()
@@ -104,7 +104,16 @@ class TextToSpeechEngine(
             // ElevenLabs fetch fails, and must not turn into local speech.
             if (isInitialized && generation.get() == speechGeneration) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
+                        onCompletionListener?.invoke(utteranceId)
+                    }
+                }
+            } else if (generation.get() == speechGeneration) {
+                mainHandler.post {
+                    if (generation.get() == speechGeneration) {
+                        onCompletionListener?.invoke(utteranceId)
+                    }
                 }
             }
         }
@@ -214,7 +223,7 @@ class TextToSpeechEngine(
     }
 
     /** Silences speech in progress and drops any ElevenLabs clip still being fetched. */
-    fun stop() {
+    override fun stop() {
         generation.incrementAndGet()
         inFlightCall?.cancel()
         scope.coroutineContext.cancelChildren()
@@ -222,7 +231,7 @@ class TextToSpeechEngine(
         synchronized(playerLock) { releasePlayerLocked() }
     }
 
-    fun destroy() {
+    override fun destroy() {
         generation.incrementAndGet()
         inFlightCall?.cancel()
         scope.cancel()

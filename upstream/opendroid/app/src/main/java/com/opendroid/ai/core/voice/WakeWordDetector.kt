@@ -1,25 +1,30 @@
 package com.opendroid.ai.core.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import java.util.Locale
 
-class WakeWordDetector(private val context: Context) {
+class WakeWordDetector(private val context: Context) : WakeWordEnginePort {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var intent: Intent? = null
     private var onWakeWordDetectedCallback: (() -> Unit)? = null
+    private var onFailureCallback: ((String) -> Unit)? = null
     private var isListening = false
+    private var activeSessionId = 0L
 
     private val handler = Handler(Looper.getMainLooper())
     private val restartRunnable = Runnable {
-        startSpeechListening()
+        startSpeechListening(activeSessionId)
     }
 
     init {
@@ -35,14 +40,39 @@ class WakeWordDetector(private val context: Context) {
     }
 
     fun startListening(onWakeWordDetected: () -> Unit) {
-        if (isListening) return
-        this.onWakeWordDetectedCallback = onWakeWordDetected
-        isListening = true
-        startSpeechListening()
+        startListening(onWakeWordDetected, {})
     }
 
-    private fun startSpeechListening() {
-        if (!isListening) return
+    override fun startListening(onWakeDetected: () -> Unit, onFailure: (String) -> Unit) {
+        runOnMain {
+            if (!hasMicPermission()) {
+                stopListeningInternal()
+                onFailure("Microphone permission required")
+                return@runOnMain
+            }
+            activeSessionId += 1L
+            val sessionId = activeSessionId
+            onWakeWordDetectedCallback = onWakeDetected
+            onFailureCallback = onFailure
+            isListening = true
+            startSpeechListening(sessionId)
+        }
+    }
+
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun startSpeechListening(sessionId: Long) {
+        if (!isListening || sessionId != activeSessionId) return
+        if (!hasMicPermission()) {
+            val failure = onFailureCallback
+            stopListeningInternal()
+            failure?.invoke("Microphone permission revoked")
+            return
+        }
 
         // Clean up previous instance before creating a new one
         cleanupRecognizer()
@@ -51,11 +81,11 @@ class WakeWordDetector(private val context: Context) {
             try {
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
             } catch (e: Exception) {
-                scheduleRestart()
+                scheduleRestart(sessionId)
                 return
             }
         } else {
-            scheduleRestart()
+            scheduleRestart(sessionId)
             return
         }
 
@@ -65,32 +95,40 @@ class WakeWordDetector(private val context: Context) {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            
+
             override fun onError(error: Int) {
-                // Restart listening loop on error or timeout after a delay
-                scheduleRestart()
+                if (sessionId != activeSessionId || !isListening) return
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || !hasMicPermission()) {
+                    val failure = onFailureCallback
+                    stopListeningInternal()
+                    failure?.invoke("Insufficient microphone permissions")
+                    return
+                }
+                scheduleRestart(sessionId)
             }
 
             override fun onResults(results: Bundle?) {
+                if (sessionId != activeSessionId || !isListening) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (matches != null) {
                     for (match in matches) {
                         if (match.contains("opendroid", ignoreCase = true) || match.contains("open droid", ignoreCase = true)) {
-                            triggerWakeWord()
-                            break
+                            triggerWakeWord(sessionId)
+                            return
                         }
                     }
                 }
-                scheduleRestart()
+                scheduleRestart(sessionId)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (sessionId != activeSessionId || !isListening) return
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (matches != null) {
                     for (match in matches) {
                         if (match.contains("opendroid", ignoreCase = true) || match.contains("open droid", ignoreCase = true)) {
-                            triggerWakeWord()
-                            break
+                            triggerWakeWord(sessionId)
+                            return
                         }
                     }
                 }
@@ -102,17 +140,21 @@ class WakeWordDetector(private val context: Context) {
         try {
             speechRecognizer?.startListening(intent)
         } catch (e: Exception) {
-            scheduleRestart()
+            scheduleRestart(sessionId)
         }
     }
 
-    private fun triggerWakeWord() {
-        onWakeWordDetectedCallback?.invoke()
+    private fun triggerWakeWord(sessionId: Long) {
+        if (sessionId != activeSessionId || !isListening) return
+        val callback = onWakeWordDetectedCallback
+        // Release wake capture immediately once triggered; coordinator decides when standby resumes.
+        stopListeningInternal()
+        callback?.invoke()
     }
 
-    private fun scheduleRestart() {
+    private fun scheduleRestart(sessionId: Long) {
         handler.removeCallbacks(restartRunnable)
-        if (isListening) {
+        if (isListening && sessionId == activeSessionId && hasMicPermission()) {
             // Post restart with 1000ms delay to let the audio system settle and prevent rapid flickering/beeping
             handler.postDelayed(restartRunnable, 1000)
         }
@@ -128,14 +170,30 @@ class WakeWordDetector(private val context: Context) {
         speechRecognizer = null
     }
 
-    fun stopListening() {
+    private fun stopListeningInternal() {
         isListening = false
+        activeSessionId += 1L
         handler.removeCallbacks(restartRunnable)
         cleanupRecognizer()
         onWakeWordDetectedCallback = null
+        onFailureCallback = null
     }
 
-    fun destroy() {
+    override fun stopListening() {
+        runOnMain {
+            stopListeningInternal()
+        }
+    }
+
+    override fun destroy() {
         stopListening()
+    }
+
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            handler.post(action)
+        }
     }
 }

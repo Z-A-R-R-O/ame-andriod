@@ -10,15 +10,11 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.opendroid.ai.core.agent.AgentLoop
 import com.opendroid.ai.core.agent.AgentState
-import com.opendroid.ai.core.agent.PlanApprovalSummary
-import com.opendroid.ai.core.voice.ApprovalListenGate
-import com.opendroid.ai.core.voice.SpeechRecognitionEngine
-import com.opendroid.ai.core.voice.TextToSpeechEngine
+import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.voice.ListeningMode
 import com.opendroid.ai.core.voice.VoiceApprovalIntent
-import com.opendroid.ai.core.voice.PendingApprovalListen
 import com.opendroid.ai.core.voice.VoiceApprovalParser
-import com.opendroid.ai.core.voice.WakeWordDetector
-import com.opendroid.ai.data.models.Plan
 import com.opendroid.ai.data.repository.SettingsRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -27,7 +23,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import java.util.UUID
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -42,18 +37,15 @@ class OpenDroidService : Service() {
     @Inject
     lateinit var mcpServer: McpServer
 
-    private lateinit var wakeWordDetector: WakeWordDetector
-    private lateinit var speechRecognitionEngine: SpeechRecognitionEngine
-    private lateinit var textToSpeechEngine: TextToSpeechEngine
+    @Inject
+    lateinit var audioSessionCoordinator: AudioSessionCoordinator
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private var showFloatingButton = false
-    private val pendingApprovalListen = PendingApprovalListen()
-    private val approvalListenGate = ApprovalListenGate()
     private var foregroundStarted = false
 
     companion object {
         const val ACTION_TRIGGER_RECORD = "com.zarro.ame.action.TRIGGER_RECORD"
+        const val ACTION_EMERGENCY_STOP = "com.zarro.ame.action.EMERGENCY_STOP"
         private const val CHANNEL_ID = "ame_agent_channel"
         private const val NOTIFICATION_ID = 2024
         
@@ -81,70 +73,75 @@ class OpenDroidService : Service() {
             return
         }
 
-        // Initialize engines
-        wakeWordDetector = WakeWordDetector(this)
-        speechRecognitionEngine = SpeechRecognitionEngine(this)
-        textToSpeechEngine = TextToSpeechEngine(this, settingsRepository)
+        // Start unified audio coordinator and wire wake, query, approval, and TTS handlers.
+        audioSessionCoordinator.onServiceStarted(
+            wakeGreeting = "OpenDroid online.",
+            onVoiceQueryResult = { query ->
+                agentLoop.processQuery(query, this)
+            },
+            onVoiceQueryError = { _ ->
+                if (agentLoop.agentState.value is AgentState.Listening) {
+                    agentLoop.setAgentState(AgentState.Idle)
+                }
+                audioSessionCoordinator.clearError()
+            },
+            onApprovalUtterance = { planId, utterance ->
+                when (VoiceApprovalParser.parse(utterance)) {
+                    VoiceApprovalIntent.APPROVE -> agentLoop.approveProposedPlan(this, planId)
+                    VoiceApprovalIntent.REJECT -> agentLoop.rejectProposedPlan()
+                    VoiceApprovalIntent.NONE -> Unit
+                }
+            },
+            onApprovalError = { _ ->
+                audioSessionCoordinator.clearError()
+            }
+        )
 
-        // Bind Agent Loop TTS
+        // Bind Agent Loop TTS to the unified coordinator.
         agentLoop.onSpeakCallback = { text ->
-            textToSpeechEngine.speak(text)
+            val spokenId = audioSessionCoordinator.speak(text)
+            if (spokenId.isEmpty() && agentLoop.agentState.value is AgentState.Speaking) {
+                agentLoop.setAgentState(AgentState.Idle)
+            }
         }
         // Stop and Clear cancel the task; speech already playing or still being fetched
         // must stop with it.
         agentLoop.onStopSpeakingCallback = {
-            approvalListenGate.disarm()
-            textToSpeechEngine.stop()
+            audioSessionCoordinator.stopSpeaking()
         }
 
-        // Set TTS completion listener to transition back to Idle
-        textToSpeechEngine.onCompletionListener = { utteranceId ->
-            // Only Speaking resets to Idle - speech that happens to play while a
-            // plan sits in PlanProposed must not knock the approval gate over.
-            if (agentLoop.agentState.value is AgentState.Speaking) {
-                agentLoop.setAgentState(AgentState.Idle)
-            }
-            if (approvalListenGate.onUtteranceDone(utteranceId)) {
-                pendingApprovalListen.take()?.let { planId -> startListeningForApproval(planId) }
+        // Mirror coordinator voice-query listening and TTS completion into AgentState.
+        serviceScope.launch {
+            var previousAudioState: AudioSessionState = audioSessionCoordinator.state.value
+            audioSessionCoordinator.snapshot.collectLatest { audioSnapshot ->
+                if (audioSnapshot.state == AudioSessionState.LISTENING &&
+                    audioSnapshot.listeningMode == ListeningMode.VOICE_QUERY
+                ) {
+                    agentLoop.setAgentState(AgentState.Listening)
+                }
+                if (previousAudioState == AudioSessionState.SPEAKING &&
+                    audioSnapshot.state != AudioSessionState.SPEAKING &&
+                    agentLoop.agentState.value is AgentState.Speaking
+                ) {
+                    agentLoop.setAgentState(AgentState.Idle)
+                }
+                previousAudioState = audioSnapshot.state
             }
         }
 
         mcpServer.start()
 
-        // Monitor floating button config to start/stop wake word detection dynamically
+        // Monitor floating button config to enable/disable opt-in wake word standby dynamically.
         serviceScope.launch {
             settingsRepository.llmConfig.collectLatest { config ->
-                showFloatingButton = config.showFloatingButton
-                if (showFloatingButton) {
-                    wakeWordDetector.stopListening()
-                } else {
-                    startWakeWordDetection()
-                }
+                audioSessionCoordinator.setWakeWordEnabled(!config.showFloatingButton)
             }
         }
 
-        // Hands-free plan approval (upstream issue 18 spec, voice section):
-        // speak the prompt once per proposal; auto-listen for the reply only in
-        // wake-word mode, where the user is known to be voice-driven. Keyed on the
-        // whole plan: a re-evaluation can propose the same planId again mid-run,
-        // and that second proposal must not wait in silence.
+        // Synchronize agent execution/approval proposals with coordinator approval gates.
         serviceScope.launch {
-            var promptedPlan: Plan? = null
             agentLoop.agentState.collectLatest { state ->
-                pendingApprovalListen.onAgentState(state)
-                if (state is AgentState.PlanProposed && state.plan != promptedPlan) {
-                    promptedPlan = state.plan
-                    // Armed with the prompt's own id before it is queued, so only the
-                    // prompt finishing opens the mic, never an earlier utterance.
-                    val promptId = UUID.randomUUID().toString()
-                    if (!showFloatingButton) {
-                        pendingApprovalListen.arm(state.plan.planId)
-                        approvalListenGate.armFor(promptId)
-                    } else {
-                        approvalListenGate.disarm()
-                    }
-                    textToSpeechEngine.speak(PlanApprovalSummary.spokenPrompt(state.plan), utteranceId = promptId)
-                }
+                audioSessionCoordinator.onAgentStateChanged(state)
             }
         }
     }
@@ -164,67 +161,16 @@ class OpenDroidService : Service() {
         }
     }
 
-    private fun startWakeWordDetection() {
-        wakeWordDetector.startListening {
-            // Wake word detected! Prompt user with a sound or greeting and start listing for query
-            textToSpeechEngine.speak("OpenDroid online.")
-            startListeningForQuery()
-        }
-    }
-
     private fun startListeningForQuery() {
-        // Temporarily pause wake word to avoid hearing itself
-        wakeWordDetector.stopListening()
-
-        // Set agent state to Listening
-        agentLoop.setAgentState(AgentState.Listening)
-
-        // Start speech recognizer for query input
-        speechRecognitionEngine.startListening(
+        audioSessionCoordinator.startVoiceQuery(
             onResult = { query ->
                 agentLoop.processQuery(query, this)
-                // Resume wake word detection only if floating button is disabled
-                if (!showFloatingButton) {
-                    wakeWordDetector.startListening {
-                        textToSpeechEngine.speak("OpenDroid online.")
-                        startListeningForQuery()
-                    }
-                } else {
+            },
+            onError = { _ ->
+                if (agentLoop.agentState.value is AgentState.Listening) {
                     agentLoop.setAgentState(AgentState.Idle)
                 }
-            },
-            onError = { _ ->
-                agentLoop.setAgentState(AgentState.Idle)
-                // Resume wake word detection only if floating button is disabled
-                if (!showFloatingButton) {
-                    wakeWordDetector.startListening {
-                        textToSpeechEngine.speak("OpenDroid online.")
-                        startListeningForQuery()
-                    }
-                }
-            }
-        )
-    }
-
-    /**
-     * One-shot reply capture after the spoken approval prompt. Unrecognized
-     * speech (or an error) is a deliberate no-op: the plan stays in
-     * PlanProposed with the visual modal still on screen. Never a grant path -
-     * nothing spoken may widen the allowlist.
-     */
-    private fun startListeningForApproval(planId: String) {
-        wakeWordDetector.stopListening()
-        speechRecognitionEngine.startListening(
-            onResult = { utterance ->
-                when (VoiceApprovalParser.parse(utterance)) {
-                    VoiceApprovalIntent.APPROVE -> agentLoop.approveProposedPlan(this, planId)
-                    VoiceApprovalIntent.REJECT -> agentLoop.rejectProposedPlan()
-                    VoiceApprovalIntent.NONE -> Unit
-                }
-                if (!showFloatingButton) startWakeWordDetection()
-            },
-            onError = { _ ->
-                if (!showFloatingButton) startWakeWordDetection()
+                audioSessionCoordinator.clearError()
             }
         )
     }
@@ -232,8 +178,10 @@ class OpenDroidService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The service is already stopping; a sticky restart would only be refused again.
         if (!foregroundStarted) return START_NOT_STICKY
-        if (intent?.action == ACTION_TRIGGER_RECORD) {
-            startListeningForQuery()
+        audioSessionCoordinator.refreshMicPermission()
+        when (intent?.action) {
+            ACTION_EMERGENCY_STOP -> audioSessionCoordinator.emergencyStop()
+            ACTION_TRIGGER_RECORD -> startListeningForQuery()
         }
         return START_STICKY
     }
@@ -245,11 +193,9 @@ class OpenDroidService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         serviceScope.cancel()
+        audioSessionCoordinator.onServiceDestroyed()
         if (!foregroundStarted) return
         mcpServer.stop()
-        wakeWordDetector.destroy()
-        speechRecognitionEngine.destroy()
-        textToSpeechEngine.destroy()
     }
 
     private fun createNotificationChannel() {

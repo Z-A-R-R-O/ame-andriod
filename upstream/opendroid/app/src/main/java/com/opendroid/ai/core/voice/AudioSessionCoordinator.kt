@@ -1,0 +1,1338 @@
+package com.opendroid.ai.core.voice
+
+import com.opendroid.ai.core.agent.AgentState
+import com.opendroid.ai.core.agent.PlanApprovalSummary
+import com.opendroid.ai.data.models.Plan
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * Single-owner coordinator for all Ame audio sessions, microphone access, TTS playback,
+ * wake-word standby, and hands-free approval listening.
+ *
+ * All state transitions are serialized via [executionLock] with reentrancy queueing so
+ * synchronous callbacks never observe or mutate half-transitioned state. Logical audio
+ * ownership ([LogicalAudioOwner]) is explicitly tracked separately from actual Android
+ * microphone capture ([MicOwner]).
+ */
+class AudioSessionCoordinator(
+    private val wakeWordEngine: WakeWordEnginePort,
+    private val speechEngine: SpeechRecognitionPort,
+    private val ttsEngine: TextToSpeechPort,
+    private val audioFocusController: AudioFocusController,
+    private val audioRouteMonitor: AudioRouteMonitor,
+    private val micPermissionChecker: MicPermissionChecker,
+    private val pendingApprovalListen: PendingApprovalListen = PendingApprovalListen(),
+    private val approvalListenGate: ApprovalListenGate = ApprovalListenGate(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS
+) {
+
+    private sealed class PostSpeechAction {
+        data class StartVoiceQuery(
+            val onQuery: (String) -> Unit,
+            val onError: (String) -> Unit
+        ) : PostSpeechAction()
+
+        data class StartApprovalListen(
+            val planId: String,
+            val deadlineMs: Long,
+            val onUtterance: (planId: String, utterance: String) -> Unit,
+            val onError: (String) -> Unit
+        ) : PostSpeechAction()
+    }
+
+    private val executionLock = ReentrantLock()
+    private val pendingQueue = ArrayDeque<() -> Unit>()
+    private var draining = false
+
+    private val _snapshot = MutableStateFlow(
+        AudioSessionSnapshot(hasMicPermission = runCatching { micPermissionChecker.hasRecordAudioPermission() }.getOrDefault(false))
+    )
+    val snapshot: StateFlow<AudioSessionSnapshot> = _snapshot.asStateFlow()
+
+    private val _state = MutableStateFlow(AudioSessionState.DISABLED)
+    val state: StateFlow<AudioSessionState> = _state.asStateFlow()
+
+    private val _transitionHistory = MutableStateFlow<List<AudioStateTransition>>(emptyList())
+    val transitionHistory: StateFlow<List<AudioStateTransition>> = _transitionHistory.asStateFlow()
+
+    // Serialized runtime bookkeeping guarded strictly by [executionLock].
+    private var serviceActive = false
+    private var wakeOptInEnabled = false
+    private var wakeGreetingText: String = DEFAULT_WAKE_GREETING
+    private var emergencyStopped = false
+
+    private var currentPriority = AudioPriority.IDLE
+    private var speechSessionToken = 0L
+    private var wakeSessionToken = 0L
+    private var activeSpeechCallbacksSessionId = 0L
+    private var pendingVoiceQueryResult: ((String) -> Unit)? = null
+    private var pendingVoiceQueryError: ((String) -> Unit)? = null
+    private var activeApprovalPlanId: String? = null
+    private var activeApprovalDeadlineMs: Long = 0L
+    private var activeApprovalResult: ((String, String) -> Unit)? = null
+
+    private var activeTtsUtteranceId: String? = null
+    private var ttsPlaybackActive = false
+    private var ttsResourcesReleased = true
+    private var postSpeechAction: PostSpeechAction? = null
+
+    private var lastAgentState: AgentState = AgentState.Idle
+    private var lastPromptedPlan: Plan? = null
+    private var armedApprovalPlanId: String? = null
+    private var armedApprovalDeadlineMs: Long = 0L
+    private var lastAudioFocusStatus: AudioFocusStatus = AudioFocusStatus.NONE
+    private var lastRoute: AudioRoute = AudioRoute.BUILTIN
+
+    private var serviceWakeQueryHandler: ((String) -> Unit)? = null
+    private var serviceWakeErrorHandler: ((String) -> Unit)? = null
+    private var serviceApprovalResultHandler: ((String, String) -> Unit)? = null
+    private var serviceApprovalErrorHandler: ((String) -> Unit)? = null
+
+    init {
+        ttsEngine.onCompletionListener = { utteranceId ->
+            onTtsPlaybackFinished(utteranceId, resourcesReleased = true)
+        }
+    }
+
+    /**
+     * Marks foreground service readiness and registers audio route monitoring and voice handlers.
+     */
+    fun onServiceStarted(
+        wakeGreeting: String = DEFAULT_WAKE_GREETING,
+        onVoiceQueryResult: (String) -> Unit,
+        onVoiceQueryError: (String) -> Unit = {},
+        onApprovalUtterance: (planId: String, utterance: String) -> Unit,
+        onApprovalError: (String) -> Unit = {}
+    ) = runSerialized {
+        serviceActive = true
+        wakeGreetingText = wakeGreeting
+        serviceWakeQueryHandler = onVoiceQueryResult
+        serviceWakeErrorHandler = onVoiceQueryError
+        serviceApprovalResultHandler = onApprovalUtterance
+        serviceApprovalErrorHandler = onApprovalError
+        refreshMicPermissionLocked()
+        audioRouteMonitor.start { route, disruptiveDisconnect ->
+            onAudioRouteChanged(route, disruptiveDisconnect)
+        }
+        settleIdleOrStandbyLocked("service_started")
+    }
+
+    /**
+     * Tears down service-owned wake, approval, focus, and route monitors cleanly.
+     */
+    fun onServiceDestroyed() = runSerialized {
+        serviceActive = false
+        serviceWakeQueryHandler = null
+        serviceWakeErrorHandler = null
+        serviceApprovalResultHandler = null
+        serviceApprovalErrorHandler = null
+        lastPromptedPlan = null
+        armedApprovalPlanId = null
+        pendingApprovalListen.onAgentState(AgentState.Idle)
+        approvalListenGate.disarm()
+        audioRouteMonitor.stop()
+        interruptAllInternalLocked(
+            reason = "service_destroyed",
+            enterDisabledImmediately = true,
+            preserveEmergencyStop = emergencyStopped
+        )
+    }
+
+    /**
+     * Releases all underlying engine instances on full coordinator shutdown.
+     */
+    fun shutdown() = runSerialized {
+        serviceActive = false
+        audioRouteMonitor.stop()
+        interruptAllInternalLocked(
+            reason = "coordinator_shutdown",
+            enterDisabledImmediately = true,
+            preserveEmergencyStop = false
+        )
+        wakeWordEngine.destroy()
+        speechEngine.destroy()
+        ttsEngine.destroy()
+    }
+
+    /**
+     * Explicitly enables or disables opt-in background wake listening.
+     */
+    fun setWakeWordEnabled(enabled: Boolean) = runSerialized {
+        wakeOptInEnabled = enabled
+        refreshMicPermissionLocked()
+        if (!enabled) {
+            approvalListenGate.disarm()
+            armedApprovalPlanId = null
+            if (_state.value == AudioSessionState.STANDBY || _state.value == AudioSessionState.WAKE_DETECTED) {
+                stopWakeEngineLocked()
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = "wake_opt_out",
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE
+                )
+            } else {
+                publishSnapshotLocked()
+            }
+            return@runSerialized
+        }
+
+        emergencyStopped = false
+        if (!micPermissionChecker.hasRecordAudioPermission()) {
+            publishSnapshotLocked()
+            return@runSerialized
+        }
+        if (lastAudioFocusStatus == AudioFocusStatus.LOST) {
+            lastAudioFocusStatus = AudioFocusStatus.NONE
+        }
+        settleIdleOrStandbyLocked("wake_opt_in")
+    }
+
+    /**
+     * Re-evaluates runtime RECORD_AUDIO permission and fails closed if revoked.
+     */
+    fun refreshMicPermission(): Boolean {
+        var granted = false
+        runSerialized {
+            granted = refreshMicPermissionLocked()
+            if (!granted) {
+                failClosedForMissingPermissionLocked("Microphone permission revoked")
+            }
+        }
+        return granted
+    }
+
+    /**
+     * Explicit fail-closed handler invoked when Android microphone permission is revoked.
+     */
+    fun onPermissionRevoked() = runSerialized {
+        updateMicPermissionLocked(false)
+        failClosedForMissingPermissionLocked("Microphone permission revoked")
+    }
+
+    /**
+     * Highest-priority emergency stop: silences speech, releases mic, disarms approvals,
+     * and prevents silent wake reactivation until an explicit user resume or mic request.
+     */
+    fun emergencyStop() = runSerialized {
+        emergencyStopped = true
+        interruptAllInternalLocked(
+            reason = "emergency_stop",
+            enterDisabledImmediately = false,
+            preserveEmergencyStop = true
+        )
+        if (_state.value == AudioSessionState.INTERRUPTED) {
+            transitionToLocked(
+                target = AudioSessionState.DISABLED,
+                reason = "emergency_stop_settled",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+        }
+    }
+
+    /**
+     * Clears a prior emergency stop without silently activating mic unless opt-in wake is allowed.
+     */
+    fun resumeAfterEmergencyStop() = runSerialized {
+        emergencyStopped = false
+        clearLastErrorLocked()
+        if (lastAudioFocusStatus == AudioFocusStatus.LOST) {
+            lastAudioFocusStatus = AudioFocusStatus.NONE
+        }
+        settleIdleOrStandbyLocked("resume_after_emergency_stop")
+    }
+
+    /**
+     * Starts user push-to-talk dictation (priority [AudioPriority.EXPLICIT_USER_MIC]).
+     * Returns the minted session token on success, or null if permission or recognizer failed.
+     */
+    fun startDictation(
+        onPartialResult: (String) -> Unit = {},
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ): Long? {
+        var startedSessionId: Long? = null
+        runSerialized {
+            startedSessionId = startSpeechSessionLocked(
+                mode = ListeningMode.DICTATION,
+                logicalOwner = LogicalAudioOwner.USER_DICTATION,
+                priority = AudioPriority.EXPLICIT_USER_MIC,
+                clearEmergencyStop = true,
+                approvalPlanId = null,
+                approvalDeadlineMs = 0L,
+                onPartialResult = onPartialResult,
+                onResult = { transcript ->
+                    settleAfterSpeechSessionLocked("dictation_result", moveToThinking = false)
+                    onResult(transcript)
+                },
+                onError = onError
+            )
+        }
+        return startedSessionId
+    }
+
+    /**
+     * Cancels active UI dictation if [expectedSessionId] matches (or unconditionally when null),
+     * returning any captured partial transcript so callers never lose spoken text.
+     */
+    fun cancelDictation(expectedSessionId: Long? = null): String? {
+        var preservedPartial: String? = null
+        runSerialized {
+            if (_snapshot.value.logicalOwner != LogicalAudioOwner.USER_DICTATION) return@runSerialized
+            if (expectedSessionId != null && expectedSessionId != speechSessionToken) return@runSerialized
+            preservedPartial = _snapshot.value.partialTranscript
+            cancelActiveSpeechSessionLocked(reason = "dictation_cancelled", keepPartial = false)
+            settleIdleOrStandbyLocked("dictation_cancel_settled")
+        }
+        return preservedPartial
+    }
+
+    /**
+     * Cancels dictation only when [expectedSessionId] still owns the coordinator (used by UI disposal).
+     */
+    fun cancelDictationIfOwned(expectedSessionId: Long?) = runSerialized {
+        if (expectedSessionId == null || expectedSessionId == 0L) return@runSerialized
+        if (_snapshot.value.logicalOwner != LogicalAudioOwner.USER_DICTATION) return@runSerialized
+        if (expectedSessionId != speechSessionToken) return@runSerialized
+        cancelActiveSpeechSessionLocked(reason = "ui_disposed", keepPartial = false)
+        settleIdleOrStandbyLocked("ui_disposed_settled")
+    }
+
+    /**
+     * Starts an explicit voice command query (priority [AudioPriority.EXPLICIT_USER_MIC]).
+     */
+    fun startVoiceQuery(
+        onPartialResult: (String) -> Unit = {},
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit = {}
+    ): Long? {
+        var startedSessionId: Long? = null
+        runSerialized {
+            startedSessionId = startSpeechSessionLocked(
+                mode = ListeningMode.VOICE_QUERY,
+                logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+                priority = AudioPriority.EXPLICIT_USER_MIC,
+                clearEmergencyStop = true,
+                approvalPlanId = null,
+                approvalDeadlineMs = 0L,
+                onPartialResult = onPartialResult,
+                onResult = { query ->
+                    settleAfterSpeechSessionLocked("voice_query_result", moveToThinking = true)
+                    onResult(query)
+                },
+                onError = onError
+            )
+        }
+        return startedSessionId
+    }
+
+    /**
+     * Speaks [text] through [TextToSpeechPort], pausing wake recognition for the full duration
+     * of synthesis and playback and restoring standby only after completion and release.
+     */
+    fun speak(
+        text: String,
+        utteranceId: String = UUID.randomUUID().toString()
+    ): String {
+        var acceptedId = ""
+        runSerialized {
+            acceptedId = speakInternalLocked(
+                text = text,
+                utteranceId = utteranceId,
+                nextAction = null
+            )
+        }
+        return acceptedId
+    }
+
+    /**
+     * Stops active speech synthesis/playback and disarms any queued approval listen.
+     */
+    fun stopSpeaking() = runSerialized {
+        approvalListenGate.disarm()
+        postSpeechAction = null
+        if (!ttsPlaybackActive && _state.value != AudioSessionState.SPEAKING) {
+            ttsEngine.stop()
+            ttsResourcesReleased = true
+            return@runSerialized
+        }
+        stopTtsInternalLocked()
+        if (_state.value == AudioSessionState.SPEAKING) {
+            transitionToLocked(
+                target = AudioSessionState.INTERRUPTED,
+                reason = "tts_stopped",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+        }
+        settleIdleOrStandbyLocked("tts_stopped_settled")
+    }
+
+    /**
+     * Synchronizes coordinator approval gating and idle/thinking state with [AgentLoop].
+     */
+    fun onAgentStateChanged(agentState: AgentState) = runSerialized {
+        lastAgentState = agentState
+        pendingApprovalListen.onAgentState(agentState)
+
+        if (agentState !is AgentState.PlanProposed) {
+            armedApprovalPlanId = null
+            activeApprovalPlanId?.let { activeId ->
+                if (_snapshot.value.logicalOwner == LogicalAudioOwner.APPROVAL_LISTEN &&
+                    activeId != (agentState as? AgentState.PlanProposed)?.plan?.planId
+                ) {
+                    cancelActiveSpeechSessionLocked(reason = "plan_no_longer_proposed", keepPartial = false)
+                    settleIdleOrStandbyLocked("approval_plan_cleared")
+                }
+            }
+        }
+
+        if (agentState is AgentState.PlanProposed && agentState.plan != lastPromptedPlan) {
+            val plan = agentState.plan
+            lastPromptedPlan = plan
+            val promptId = UUID.randomUUID().toString()
+            val deadlineMs = clockMs() + approvalTimeoutMs
+            val approvalAction: PostSpeechAction? = if (wakeOptInEnabled && !emergencyStopped) {
+                armedApprovalPlanId = plan.planId
+                armedApprovalDeadlineMs = deadlineMs
+                pendingApprovalListen.arm(plan.planId)
+                approvalListenGate.armFor(promptId)
+                PostSpeechAction.StartApprovalListen(
+                    planId = plan.planId,
+                    deadlineMs = deadlineMs,
+                    onUtterance = { id, utterance -> serviceApprovalResultHandler?.invoke(id, utterance) },
+                    onError = { err -> serviceApprovalErrorHandler?.invoke(err) }
+                )
+            } else {
+                approvalListenGate.disarm()
+                armedApprovalPlanId = null
+                null
+            }
+            speakInternalLocked(
+                text = PlanApprovalSummary.spokenPrompt(plan),
+                utteranceId = promptId,
+                nextAction = approvalAction
+            )
+            return@runSerialized
+        }
+
+        when (agentState) {
+            is AgentState.Thinking,
+            is AgentState.ExecutingPlan -> {
+                if (_state.value in setOf(AudioSessionState.DISABLED, AudioSessionState.STANDBY)) {
+                    stopWakeEngineLocked()
+                    transitionToLocked(
+                        target = AudioSessionState.THINKING,
+                        reason = "agent_busy",
+                        logicalOwner = LogicalAudioOwner.AGENT_THINKING,
+                        micOwner = MicOwner.NONE,
+                        listeningMode = null,
+                        priority = AudioPriority.IDLE
+                    )
+                }
+            }
+            is AgentState.Idle -> {
+                if (_state.value == AudioSessionState.THINKING) {
+                    settleIdleOrStandbyLocked("agent_idle")
+                }
+            }
+            is AgentState.Error -> {
+                if (_state.value == AudioSessionState.THINKING) {
+                    settleIdleOrStandbyLocked("agent_error_idle")
+                }
+            }
+            is AgentState.Speaking,
+            is AgentState.Listening,
+            is AgentState.PlanProposed -> Unit
+        }
+    }
+
+    /**
+     * Requests a time-bounded hands-free approval recognition session for [planId].
+     * Refuses expired plans, mismatched plan state, or missing microphone permission.
+     */
+    fun startApprovalListen(
+        planId: String,
+        onApprovalUtterance: (planId: String, utterance: String) -> Unit,
+        onError: (String) -> Unit = {}
+    ): Boolean {
+        var started = false
+        runSerialized {
+            val deadlineMs = armedApprovalDeadlineMs
+            if (!isApprovalSessionValidLocked(planId, deadlineMs)) {
+                onError("Approval session expired or no longer valid")
+                return@runSerialized
+            }
+            val session = startSpeechSessionLocked(
+                mode = ListeningMode.APPROVAL_LISTEN,
+                logicalOwner = LogicalAudioOwner.APPROVAL_LISTEN,
+                priority = AudioPriority.APPROVAL_LISTEN,
+                clearEmergencyStop = false,
+                approvalPlanId = planId,
+                approvalDeadlineMs = deadlineMs,
+                onPartialResult = {},
+                onResult = { utterance ->
+                    // Double-check validity inside serialized completion before approving.
+                    if (isApprovalSessionValidLocked(planId, deadlineMs)) {
+                        settleAfterSpeechSessionLocked("approval_result", moveToThinking = false)
+                        onApprovalUtterance(planId, utterance)
+                    } else {
+                        settleAfterSpeechSessionLocked("approval_expired_on_result", moveToThinking = false)
+                    }
+                },
+                onError = onError
+            )
+            started = session != null
+        }
+        return started
+    }
+
+    /**
+     * Notifies the coordinator that a TTS utterance completed, along with whether hardware
+     * audio resources are already released ([resourcesReleased]). Wake standby never resumes
+     * until both playback finishes and resource release is confirmed.
+     */
+    fun onTtsPlaybackFinished(utteranceId: String, resourcesReleased: Boolean = true) = runSerialized {
+        if (utteranceId.isBlank() || utteranceId != activeTtsUtteranceId) {
+            // Stale or stopped utterance completion must be dropped cleanly.
+            return@runSerialized
+        }
+        ttsPlaybackActive = false
+        ttsResourcesReleased = resourcesReleased
+        if (!resourcesReleased) {
+            // Keep wake suppressed while underlying audio sink finishes releasing.
+            return@runSerialized
+        }
+        completeSpeechTurnLocked(utteranceId)
+    }
+
+    /**
+     * Confirms audio sink/player resources from [utteranceId] have been released so standby
+     * wake listening or post-speech capture may proceed safely.
+     */
+    fun confirmTtsResourcesReleased(utteranceId: String) = runSerialized {
+        if (utteranceId.isBlank() || utteranceId != activeTtsUtteranceId) return@runSerialized
+        ttsResourcesReleased = true
+        if (!ttsPlaybackActive) {
+            completeSpeechTurnLocked(utteranceId)
+        }
+    }
+
+    /**
+     * Handles Android AudioFocus transitions (`GRANTED`, `LOST_TRANSIENT`, `LOST`).
+     */
+    fun onAudioFocusChanged(focusStatus: AudioFocusStatus) = runSerialized {
+        lastAudioFocusStatus = focusStatus
+        when (focusStatus) {
+            AudioFocusStatus.LOST,
+            AudioFocusStatus.LOST_TRANSIENT -> {
+                if (_state.value in setOf(
+                        AudioSessionState.STANDBY,
+                        AudioSessionState.WAKE_DETECTED,
+                        AudioSessionState.LISTENING,
+                        AudioSessionState.TRANSCRIBING,
+                        AudioSessionState.SPEAKING
+                    )
+                ) {
+                    interruptAllInternalLocked(
+                        reason = if (focusStatus == AudioFocusStatus.LOST) "audio_focus_lost" else "audio_focus_lost_transient",
+                        enterDisabledImmediately = false,
+                        preserveEmergencyStop = emergencyStopped,
+                        abandonFocus = focusStatus == AudioFocusStatus.LOST
+                    )
+                    if (focusStatus == AudioFocusStatus.LOST && _state.value == AudioSessionState.INTERRUPTED) {
+                        transitionToLocked(
+                            target = AudioSessionState.DISABLED,
+                            reason = "audio_focus_lost_permanent",
+                            logicalOwner = LogicalAudioOwner.NONE,
+                            micOwner = MicOwner.NONE,
+                            listeningMode = null,
+                            priority = AudioPriority.IDLE
+                        )
+                    }
+                } else {
+                    publishSnapshotLocked()
+                }
+            }
+            AudioFocusStatus.GRANTED -> {
+                if (_state.value == AudioSessionState.INTERRUPTED) {
+                    audioFocusController.abandonFocus()
+                    lastAudioFocusStatus = AudioFocusStatus.NONE
+                    settleIdleOrStandbyLocked("audio_focus_regained")
+                } else {
+                    publishSnapshotLocked()
+                }
+            }
+            AudioFocusStatus.NONE -> publishSnapshotLocked()
+        }
+    }
+
+    /**
+     * Handles wired headset / Bluetooth route updates and noisy disconnections.
+     */
+    fun onAudioRouteChanged(route: AudioRoute, disruptiveDisconnect: Boolean = false) = runSerialized {
+        lastRoute = route
+        if (disruptiveDisconnect && _state.value == AudioSessionState.SPEAKING) {
+            stopTtsInternalLocked()
+            transitionToLocked(
+                target = AudioSessionState.INTERRUPTED,
+                reason = "audio_route_disconnected",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+            settleIdleOrStandbyLocked("audio_route_settled")
+        } else {
+            publishSnapshotLocked()
+        }
+    }
+
+    /**
+     * Clears a surfaced [ERROR] / [INTERRUPTED] error banner and settles to safe rest state.
+     */
+    fun clearError() = runSerialized {
+        clearLastErrorLocked()
+        if (_state.value == AudioSessionState.ERROR || _state.value == AudioSessionState.INTERRUPTED) {
+            settleIdleOrStandbyLocked("error_cleared")
+        } else {
+            publishSnapshotLocked()
+        }
+    }
+
+    private fun startSpeechSessionLocked(
+        mode: ListeningMode,
+        logicalOwner: LogicalAudioOwner,
+        priority: AudioPriority,
+        clearEmergencyStop: Boolean,
+        approvalPlanId: String?,
+        approvalDeadlineMs: Long,
+        onPartialResult: (String) -> Unit,
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ): Long? {
+        if (clearEmergencyStop) {
+            emergencyStopped = false
+        }
+        val granted = refreshMicPermissionLocked()
+        if (!granted) {
+            val message = "Microphone permission required"
+            recordErrorTransitionLocked("mic_permission_missing", message)
+            onError(message)
+            return null
+        }
+        if (emergencyStopped) {
+            val message = "Voice input stopped by emergency stop"
+            onError(message)
+            return null
+        }
+        if (currentPriority.level > priority.level) {
+            val message = "Audio session busy with higher priority consumer"
+            onError(message)
+            return null
+        }
+
+        val focusGranted = audioFocusController.requestFocus(forSpeechOutput = false) { status ->
+            onAudioFocusChanged(status)
+        }
+        lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
+        if (!focusGranted) {
+            val message = "Unable to acquire audio focus"
+            recordErrorTransitionLocked("audio_focus_denied", message)
+            onError(message)
+            return null
+        }
+
+        // Release lower-or-equal competing audio/mic consumers deterministically first.
+        if (_state.value in setOf(
+                AudioSessionState.LISTENING,
+                AudioSessionState.TRANSCRIBING,
+                AudioSessionState.SPEAKING
+            )
+        ) {
+            stopWakeEngineLocked()
+            stopTtsInternalLocked()
+            speechSessionToken += 1L
+            speechEngine.cancel()
+            transitionToLocked(
+                target = AudioSessionState.INTERRUPTED,
+                reason = "preempted_by_${mode.name.lowercase()}",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+        } else {
+            stopWakeEngineLocked()
+            stopTtsInternalLocked()
+        }
+
+        clearLastErrorLocked()
+        speechSessionToken += 1L
+        val sessionId = speechSessionToken
+        activeSpeechCallbacksSessionId = sessionId
+        pendingVoiceQueryResult = onResult
+        pendingVoiceQueryError = onError
+        activeApprovalPlanId = approvalPlanId
+        activeApprovalDeadlineMs = approvalDeadlineMs
+
+        transitionToLocked(
+            target = AudioSessionState.LISTENING,
+            reason = "start_${mode.name.lowercase()}",
+            logicalOwner = logicalOwner,
+            micOwner = MicOwner.SPEECH_RECOGNITION,
+            listeningMode = mode,
+            priority = priority,
+            partialTranscript = ""
+        )
+
+        speechEngine.startListening(
+            onPartialResult = { partial ->
+                runSerialized {
+                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (_state.value != AudioSessionState.LISTENING &&
+                        _state.value != AudioSessionState.TRANSCRIBING
+                    ) {
+                        return@runSerialized
+                    }
+                    _snapshot.value = _snapshot.value.copy(partialTranscript = partial)
+                    onPartialResult(partial)
+                }
+            },
+            onEndOfSpeech = {
+                runSerialized {
+                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (_state.value == AudioSessionState.LISTENING) {
+                        transitionToLocked(
+                            target = AudioSessionState.TRANSCRIBING,
+                            reason = "end_of_speech",
+                            logicalOwner = logicalOwner,
+                            micOwner = MicOwner.NONE,
+                            listeningMode = mode,
+                            priority = priority,
+                            partialTranscript = _snapshot.value.partialTranscript
+                        )
+                    }
+                }
+            },
+            onResult = { transcript ->
+                runSerialized {
+                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (_state.value !in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)) {
+                        return@runSerialized
+                    }
+                    speechSessionToken += 1L
+                    audioFocusController.abandonFocus()
+                    lastAudioFocusStatus = AudioFocusStatus.NONE
+                    onResult(transcript)
+                }
+            },
+            onError = { err ->
+                runSerialized {
+                    if (sessionId != speechSessionToken) return@runSerialized
+                    speechSessionToken += 1L
+                    audioFocusController.abandonFocus()
+                    lastAudioFocusStatus = AudioFocusStatus.NONE
+                    recordErrorTransitionLocked("speech_error", err)
+                    onError(err)
+                }
+            }
+        )
+        return sessionId
+    }
+
+    private fun speakInternalLocked(
+        text: String,
+        utteranceId: String,
+        nextAction: PostSpeechAction?
+    ): String {
+        if (emergencyStopped) {
+            return ""
+        }
+        // Never allow passive TTS output to interrupt active explicit user speech capture.
+        if (currentPriority.level > AudioPriority.SPEECH_OUTPUT.level &&
+            _state.value in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)
+        ) {
+            return ""
+        }
+
+        // Pause wake recognition strictly before opening TTS playback.
+        stopWakeEngineLocked()
+        if (_state.value in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)) {
+            speechSessionToken += 1L
+            speechEngine.cancel()
+        }
+
+        val focusGranted = audioFocusController.requestFocus(forSpeechOutput = true) { status ->
+            onAudioFocusChanged(status)
+        }
+        lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
+        if (!focusGranted) {
+            recordErrorTransitionLocked("tts_focus_denied", "Unable to acquire audio focus for speech output")
+            return ""
+        }
+
+        clearLastErrorLocked()
+        activeTtsUtteranceId = utteranceId
+        ttsPlaybackActive = true
+        ttsResourcesReleased = false
+        postSpeechAction = nextAction
+
+        transitionToLocked(
+            target = AudioSessionState.SPEAKING,
+            reason = "tts_speak",
+            logicalOwner = LogicalAudioOwner.TTS_PLAYBACK,
+            micOwner = MicOwner.NONE,
+            listeningMode = null,
+            priority = AudioPriority.SPEECH_OUTPUT
+        )
+        return ttsEngine.speak(text, utteranceId)
+    }
+
+    private fun completeSpeechTurnLocked(utteranceId: String) {
+        val next = postSpeechAction
+        postSpeechAction = null
+        activeTtsUtteranceId = null
+        audioFocusController.abandonFocus()
+        lastAudioFocusStatus = AudioFocusStatus.NONE
+
+        when (next) {
+            is PostSpeechAction.StartVoiceQuery -> {
+                if (!emergencyStopped && micPermissionChecker.hasRecordAudioPermission()) {
+                    startSpeechSessionLocked(
+                        mode = ListeningMode.VOICE_QUERY,
+                        logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+                        priority = AudioPriority.VOICE_QUERY,
+                        clearEmergencyStop = false,
+                        approvalPlanId = null,
+                        approvalDeadlineMs = 0L,
+                        onPartialResult = {},
+                        onResult = { query ->
+                            settleAfterSpeechSessionLocked("wake_query_result", moveToThinking = true)
+                            next.onQuery(query)
+                        },
+                        onError = next.onError
+                    )
+                    return
+                }
+            }
+            is PostSpeechAction.StartApprovalListen -> {
+                val gateApproved = approvalListenGate.onUtteranceDone(utteranceId)
+                val queuedPlanId = pendingApprovalListen.take()
+                if (gateApproved &&
+                    queuedPlanId == next.planId &&
+                    isApprovalSessionValidLocked(next.planId, next.deadlineMs)
+                ) {
+                    startSpeechSessionLocked(
+                        mode = ListeningMode.APPROVAL_LISTEN,
+                        logicalOwner = LogicalAudioOwner.APPROVAL_LISTEN,
+                        priority = AudioPriority.APPROVAL_LISTEN,
+                        clearEmergencyStop = false,
+                        approvalPlanId = next.planId,
+                        approvalDeadlineMs = next.deadlineMs,
+                        onPartialResult = {},
+                        onResult = { utterance ->
+                            if (isApprovalSessionValidLocked(next.planId, next.deadlineMs)) {
+                                settleAfterSpeechSessionLocked("approval_utterance_accepted", moveToThinking = false)
+                                next.onUtterance(next.planId, utterance)
+                            } else {
+                                settleAfterSpeechSessionLocked("approval_utterance_expired", moveToThinking = false)
+                            }
+                        },
+                        onError = next.onError
+                    )
+                    return
+                }
+            }
+            null -> Unit
+        }
+
+        if (lastAgentState is AgentState.Thinking || lastAgentState is AgentState.ExecutingPlan) {
+            transitionToLocked(
+                target = AudioSessionState.THINKING,
+                reason = "tts_finished_agent_still_thinking",
+                logicalOwner = LogicalAudioOwner.AGENT_THINKING,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+        } else {
+            settleIdleOrStandbyLocked("tts_completed")
+        }
+    }
+
+    private fun handleWakeDetected(token: Long) = runSerialized {
+        if (token != wakeSessionToken) return@runSerialized
+        if (_state.value != AudioSessionState.STANDBY ||
+            _snapshot.value.micOwner != MicOwner.WAKE_WORD ||
+            !micPermissionChecker.hasRecordAudioPermission() ||
+            emergencyStopped ||
+            ttsPlaybackActive
+        ) {
+            return@runSerialized
+        }
+
+        // Release wake word ownership before speaking or opening foreground ASR.
+        stopWakeEngineLocked()
+        transitionToLocked(
+            target = AudioSessionState.WAKE_DETECTED,
+            reason = "wake_phrase_detected",
+            logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+            micOwner = MicOwner.NONE,
+            listeningMode = null,
+            priority = AudioPriority.VOICE_QUERY
+        )
+
+        val onQuery = { query: String -> serviceWakeQueryHandler?.invoke(query) ?: Unit }
+        val onErr = { err: String -> serviceWakeErrorHandler?.invoke(err) ?: Unit }
+
+        if (wakeGreetingText.isNotBlank()) {
+            val greetingId = UUID.randomUUID().toString()
+            speakInternalLocked(
+                text = wakeGreetingText,
+                utteranceId = greetingId,
+                nextAction = PostSpeechAction.StartVoiceQuery(onQuery = onQuery, onError = onErr)
+            )
+        } else {
+            startSpeechSessionLocked(
+                mode = ListeningMode.VOICE_QUERY,
+                logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+                priority = AudioPriority.VOICE_QUERY,
+                clearEmergencyStop = false,
+                approvalPlanId = null,
+                approvalDeadlineMs = 0L,
+                onPartialResult = {},
+                onResult = { query ->
+                    settleAfterSpeechSessionLocked("wake_query_result", moveToThinking = true)
+                    onQuery(query)
+                },
+                onError = onErr
+            )
+        }
+    }
+
+    private fun handleWakeFailure(token: Long, message: String) = runSerialized {
+        if (token != wakeSessionToken) return@runSerialized
+        stopWakeEngineLocked()
+        refreshMicPermissionLocked()
+        recordErrorTransitionLocked("wake_provider_failure", message)
+    }
+
+    private fun settleAfterSpeechSessionLocked(reason: String, moveToThinking: Boolean) {
+        activeApprovalPlanId = null
+        activeApprovalDeadlineMs = 0L
+        activeApprovalResult = null
+        if (moveToThinking) {
+            transitionToLocked(
+                target = AudioSessionState.THINKING,
+                reason = reason,
+                logicalOwner = LogicalAudioOwner.AGENT_THINKING,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE,
+                partialTranscript = ""
+            )
+        } else {
+            settleIdleOrStandbyLocked(reason)
+        }
+    }
+
+    private fun settleIdleOrStandbyLocked(reason: String) {
+        if (shouldEnterStandbyLocked()) {
+            if (_state.value == AudioSessionState.STANDBY && _snapshot.value.micOwner == MicOwner.WAKE_WORD) {
+                publishSnapshotLocked()
+                return
+            }
+            wakeSessionToken += 1L
+            val token = wakeSessionToken
+            transitionToLocked(
+                target = AudioSessionState.STANDBY,
+                reason = reason,
+                logicalOwner = LogicalAudioOwner.WAKE_STANDBY,
+                micOwner = MicOwner.WAKE_WORD,
+                listeningMode = null,
+                priority = AudioPriority.WAKE_STANDBY,
+                partialTranscript = ""
+            )
+            wakeWordEngine.startListening(
+                onWakeDetected = { handleWakeDetected(token) },
+                onFailure = { err -> handleWakeFailure(token, err) }
+            )
+        } else {
+            stopWakeEngineLocked()
+            if (_state.value != AudioSessionState.DISABLED) {
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = reason,
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE,
+                    partialTranscript = ""
+                )
+            } else {
+                publishSnapshotLocked()
+            }
+        }
+    }
+
+    private fun shouldEnterStandbyLocked(): Boolean =
+        serviceActive &&
+            wakeOptInEnabled &&
+            !emergencyStopped &&
+            micPermissionChecker.hasRecordAudioPermission() &&
+            !ttsPlaybackActive &&
+            ttsResourcesReleased &&
+            lastAudioFocusStatus != AudioFocusStatus.LOST &&
+            lastAudioFocusStatus != AudioFocusStatus.LOST_TRANSIENT &&
+            lastAgentState !is AgentState.Thinking &&
+            lastAgentState !is AgentState.ExecutingPlan
+
+    private fun isApprovalSessionValidLocked(planId: String, deadlineMs: Long): Boolean {
+        if (emergencyStopped || !micPermissionChecker.hasRecordAudioPermission()) return false
+        if (clockMs() > deadlineMs) return false
+        val currentPlan = (lastAgentState as? AgentState.PlanProposed)?.plan?.planId
+        return currentPlan == planId
+    }
+
+    private fun failClosedForMissingPermissionLocked(message: String) {
+        stopWakeEngineLocked()
+        speechSessionToken += 1L
+        speechEngine.cancel()
+        audioFocusController.abandonFocus()
+        approvalListenGate.disarm()
+        armedApprovalPlanId = null
+        activeApprovalPlanId = null
+        postSpeechAction = null
+        pendingApprovalListen.onAgentState(AgentState.Idle)
+
+        if (_state.value in setOf(
+                AudioSessionState.WAKE_DETECTED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.TRANSCRIBING
+            )
+        ) {
+            recordErrorTransitionLocked("permission_revoked", message)
+        } else if (_state.value != AudioSessionState.DISABLED) {
+            _snapshot.value = _snapshot.value.copy(lastError = message)
+            transitionToLocked(
+                target = AudioSessionState.INTERRUPTED,
+                reason = "permission_revoked",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+            transitionToLocked(
+                target = AudioSessionState.DISABLED,
+                reason = "permission_revoked_disabled",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+        } else {
+            _snapshot.value = _snapshot.value.copy(lastError = message)
+            publishSnapshotLocked()
+        }
+    }
+
+    private fun interruptAllInternalLocked(
+        reason: String,
+        enterDisabledImmediately: Boolean,
+        preserveEmergencyStop: Boolean,
+        abandonFocus: Boolean = true
+    ) {
+        emergencyStopped = preserveEmergencyStop
+        stopWakeEngineLocked()
+        cancelActiveSpeechSessionLocked(reason = reason, keepPartial = false, abandonFocus = abandonFocus)
+        stopTtsInternalLocked(abandonFocus = abandonFocus)
+        approvalListenGate.disarm()
+        postSpeechAction = null
+        if (abandonFocus) {
+            audioFocusController.abandonFocus()
+        }
+
+        if (enterDisabledImmediately) {
+            if (_state.value != AudioSessionState.DISABLED) {
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = reason,
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE,
+                    partialTranscript = ""
+                )
+            } else {
+                publishSnapshotLocked()
+            }
+        } else if (_state.value != AudioSessionState.DISABLED && _state.value != AudioSessionState.INTERRUPTED) {
+            transitionToLocked(
+                target = AudioSessionState.INTERRUPTED,
+                reason = reason,
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE,
+                partialTranscript = ""
+            )
+        } else {
+            publishSnapshotLocked()
+        }
+    }
+
+    private fun cancelActiveSpeechSessionLocked(
+        reason: String,
+        keepPartial: Boolean,
+        abandonFocus: Boolean = true
+    ) {
+        val hadActiveSpeech = _state.value in setOf(
+            AudioSessionState.LISTENING,
+            AudioSessionState.TRANSCRIBING
+        )
+        speechSessionToken += 1L
+        activeSpeechCallbacksSessionId = 0L
+        pendingVoiceQueryResult = null
+        pendingVoiceQueryError = null
+        activeApprovalPlanId = null
+        activeApprovalDeadlineMs = 0L
+        activeApprovalResult = null
+        speechEngine.cancel()
+        if (abandonFocus) {
+            audioFocusController.abandonFocus()
+            lastAudioFocusStatus = AudioFocusStatus.NONE
+        }
+        if (hadActiveSpeech) {
+            transitionToLocked(
+                target = AudioSessionState.INTERRUPTED,
+                reason = reason,
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE,
+                partialTranscript = if (keepPartial) _snapshot.value.partialTranscript else ""
+            )
+        }
+    }
+
+    private fun stopWakeEngineLocked() {
+        wakeSessionToken += 1L
+        wakeWordEngine.stopListening()
+    }
+
+    private fun stopTtsInternalLocked(abandonFocus: Boolean = true) {
+        activeTtsUtteranceId = null
+        ttsPlaybackActive = false
+        ttsResourcesReleased = true
+        postSpeechAction = null
+        ttsEngine.stop()
+        if (abandonFocus) {
+            audioFocusController.abandonFocus()
+        }
+    }
+
+    private fun recordErrorTransitionLocked(reason: String, errorMessage: String) {
+        _snapshot.value = _snapshot.value.copy(lastError = errorMessage)
+        stopWakeEngineLocked()
+        if (_state.value != AudioSessionState.ERROR) {
+            transitionToLocked(
+                target = AudioSessionState.ERROR,
+                reason = reason,
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE,
+                partialTranscript = ""
+            )
+        } else {
+            publishSnapshotLocked()
+        }
+    }
+
+    private fun transitionToLocked(
+        target: AudioSessionState,
+        reason: String,
+        logicalOwner: LogicalAudioOwner,
+        micOwner: MicOwner,
+        listeningMode: ListeningMode?,
+        priority: AudioPriority,
+        partialTranscript: String = _snapshot.value.partialTranscript
+    ) {
+        val current = _state.value
+        check(current == target || canTransition(current, target)) {
+            "Illegal audio state transition: $current -> $target (reason=$reason)"
+        }
+        currentPriority = priority
+        val previous = _snapshot.value
+        if (current != target) {
+            val edge = AudioStateTransition(
+                from = current,
+                to = target,
+                reason = reason,
+                sessionId = speechSessionToken,
+                timestampMs = clockMs()
+            )
+            _transitionHistory.value = (_transitionHistory.value + edge).takeLast(MAX_TRANSITION_HISTORY)
+        }
+        _state.value = target
+        _snapshot.value = previous.copy(
+            state = target,
+            logicalOwner = logicalOwner,
+            micOwner = micOwner,
+            listeningMode = listeningMode,
+            activeSessionId = speechSessionToken,
+            partialTranscript = partialTranscript,
+            wakeOptInEnabled = wakeOptInEnabled,
+            hasMicPermission = micPermissionChecker.hasRecordAudioPermission(),
+            hasAudioFocus = lastAudioFocusStatus == AudioFocusStatus.GRANTED,
+            audioFocusStatus = lastAudioFocusStatus,
+            audioRoute = lastRoute,
+            emergencyStopped = emergencyStopped
+        )
+    }
+
+    private fun publishSnapshotLocked() {
+        val micGranted = runCatching { micPermissionChecker.hasRecordAudioPermission() }.getOrDefault(false)
+        _snapshot.value = _snapshot.value.copy(
+            wakeOptInEnabled = wakeOptInEnabled,
+            hasMicPermission = micGranted,
+            hasAudioFocus = lastAudioFocusStatus == AudioFocusStatus.GRANTED,
+            audioFocusStatus = lastAudioFocusStatus,
+            audioRoute = lastRoute,
+            emergencyStopped = emergencyStopped
+        )
+    }
+
+    private fun clearLastErrorLocked() {
+        _snapshot.value = _snapshot.value.copy(lastError = null)
+    }
+
+    private fun refreshMicPermissionLocked(): Boolean {
+        val granted = runCatching { micPermissionChecker.hasRecordAudioPermission() }.getOrDefault(false)
+        updateMicPermissionLocked(granted)
+        return granted
+    }
+
+    private fun updateMicPermissionLocked(granted: Boolean) {
+        _snapshot.value = _snapshot.value.copy(hasMicPermission = granted)
+    }
+
+    private fun runSerialized(block: () -> Unit) {
+        if (executionLock.isHeldByCurrentThread && draining) {
+            pendingQueue.addLast(block)
+            return
+        }
+        executionLock.lock()
+        try {
+            pendingQueue.addLast(block)
+            if (!draining) {
+                draining = true
+                try {
+                    while (pendingQueue.isNotEmpty()) {
+                        pendingQueue.removeFirst().invoke()
+                    }
+                } finally {
+                    draining = false
+                }
+            }
+        } finally {
+            executionLock.unlock()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
+        const val DEFAULT_WAKE_GREETING = "OpenDroid online."
+        private const val MAX_TRANSITION_HISTORY = 64
+
+        val VALID_TRANSITIONS: Map<AudioSessionState, Set<AudioSessionState>> = mapOf(
+            AudioSessionState.DISABLED to setOf(
+                AudioSessionState.STANDBY,
+                AudioSessionState.LISTENING,
+                AudioSessionState.SPEAKING,
+                AudioSessionState.THINKING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.STANDBY to setOf(
+                AudioSessionState.WAKE_DETECTED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.SPEAKING,
+                AudioSessionState.THINKING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.DISABLED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.WAKE_DETECTED to setOf(
+                AudioSessionState.SPEAKING,
+                AudioSessionState.LISTENING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.DISABLED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.LISTENING to setOf(
+                AudioSessionState.TRANSCRIBING,
+                AudioSessionState.THINKING,
+                AudioSessionState.SPEAKING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.STANDBY,
+                AudioSessionState.DISABLED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.TRANSCRIBING to setOf(
+                AudioSessionState.THINKING,
+                AudioSessionState.SPEAKING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.STANDBY,
+                AudioSessionState.DISABLED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.THINKING to setOf(
+                AudioSessionState.SPEAKING,
+                AudioSessionState.LISTENING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.STANDBY,
+                AudioSessionState.DISABLED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.SPEAKING to setOf(
+                AudioSessionState.LISTENING,
+                AudioSessionState.THINKING,
+                AudioSessionState.INTERRUPTED,
+                AudioSessionState.STANDBY,
+                AudioSessionState.DISABLED,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.INTERRUPTED to setOf(
+                AudioSessionState.STANDBY,
+                AudioSessionState.DISABLED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.SPEAKING,
+                AudioSessionState.ERROR
+            ),
+            AudioSessionState.ERROR to setOf(
+                AudioSessionState.STANDBY,
+                AudioSessionState.DISABLED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.SPEAKING,
+                AudioSessionState.INTERRUPTED
+            )
+        )
+
+        fun canTransition(from: AudioSessionState, to: AudioSessionState): Boolean =
+            VALID_TRANSITIONS[from]?.contains(to) == true
+    }
+}

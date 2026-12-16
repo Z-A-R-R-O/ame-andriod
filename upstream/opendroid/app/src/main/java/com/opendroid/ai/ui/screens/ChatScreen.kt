@@ -53,7 +53,8 @@ import com.opendroid.ai.core.agent.PlanApprovalSummary
 import com.opendroid.ai.core.agent.guidance
 import com.opendroid.ai.core.agent.primaryAction
 import com.opendroid.ai.core.agent.title
-import com.opendroid.ai.core.voice.SpeechRecognitionEngine
+import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.voice.LogicalAudioOwner
 import com.opendroid.ai.data.models.AutoMode
 import com.opendroid.ai.data.models.ChatMessage
 import com.opendroid.ai.data.models.effectiveGrantedActions
@@ -90,14 +91,17 @@ fun ChatScreen(
     val runningSessionId by viewModel.runningSessionId.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
     val llmConfig by viewModel.llmConfig.collectAsState()
+    val audioSnapshot by viewModel.audioSessionSnapshot.collectAsState()
     val currentSessionId = sessions.firstOrNull { it.isCurrent }?.id
     val runningElsewhere = runningSessionId != null && runningSessionId != currentSessionId
 
     val listState = rememberLazyListState()
     var inputQuery by remember { mutableStateOf("") }
-    var isListening by remember { mutableStateOf(false) }
-    var transcriptionText by remember { mutableStateOf("") }
     var voiceError by remember { mutableStateOf<String?>(null) }
+    val isListening = audioSnapshot.logicalOwner == LogicalAudioOwner.USER_DICTATION &&
+        (audioSnapshot.state == AudioSessionState.LISTENING ||
+            audioSnapshot.state == AudioSessionState.TRANSCRIBING)
+    val transcriptionText = if (isListening) audioSnapshot.partialTranscript else ""
     var showChatMenu by remember { mutableStateOf(false) }
     var sessionPendingDelete by remember { mutableStateOf<ChatSession?>(null) }
     var sessionPendingRename by remember { mutableStateOf<ChatSession?>(null) }
@@ -163,37 +167,33 @@ fun ChatScreen(
         }
     }
 
-    val speechRecognizer = remember { SpeechRecognitionEngine(context) }
-    
+    fun beginCoordinatorDictation() {
+        voiceError = null
+        viewModel.startVoiceDictation(
+            onResult = { text ->
+                mergeDictatedText(text)
+            },
+            onError = { err, recoveredPartial ->
+                mergeDictatedText(recoveredPartial)
+                voiceError = err
+            }
+        )
+    }
+
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
+        viewModel.onMicPermissionChanged()
         if (isGranted) {
-            isListening = true
-            voiceError = null
-            transcriptionText = ""
-            speechRecognizer.startListening(
-                onResult = { text ->
-                    isListening = false
-                    mergeDictatedText(text)
-                    transcriptionText = ""
-                },
-                onPartialResult = { partial ->
-                    transcriptionText = partial
-                },
-                onError = { err ->
-                    isListening = false
-                    mergeDictatedText(transcriptionText)
-                    transcriptionText = ""
-                    voiceError = err
-                }
-            )
+            beginCoordinatorDictation()
+        } else {
+            voiceError = "Microphone permission required"
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            speechRecognizer.destroy()
+            viewModel.cancelVoiceDictationIfOwned()
         }
     }
 
@@ -493,6 +493,41 @@ fun ChatScreen(
                             )
                         }
                     }
+                    if (audioSnapshot.isMicActive || audioSnapshot.state == AudioSessionState.SPEAKING) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (audioSnapshot.isMicActive) AccentRed else AccentCyan)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val audioStatusLabel = when {
+                                audioSnapshot.state == AudioSessionState.SPEAKING -> "Ame speaking"
+                                audioSnapshot.logicalOwner == LogicalAudioOwner.WAKE_STANDBY -> "Wake standby active"
+                                audioSnapshot.state == AudioSessionState.TRANSCRIBING -> "Transcribing audio"
+                                else -> "Microphone active"
+                            }
+                            Text(
+                                text = audioStatusLabel,
+                                fontSize = 11.sp,
+                                color = if (audioSnapshot.isMicActive) AccentRed else AccentCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Stop audio",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextPrimary,
+                                modifier = Modifier.clickable { viewModel.emergencyStopAudio() }
+                            )
+                        }
+                    }
                     if (voiceError != null) {
                         Text(
                             text = voiceError.orEmpty(),
@@ -514,35 +549,15 @@ fun ChatScreen(
                                     // True cancel: no final result will be delivered for this
                                     // session, so whatever partial transcript we already have is
                                     // handed back to the input field instead of being lost.
-                                    speechRecognizer.cancel()
-                                    isListening = false
-                                    mergeDictatedText(transcriptionText)
-                                    transcriptionText = ""
+                                    mergeDictatedText(viewModel.cancelVoiceDictation())
                                 } else {
                                     val audioPerm = ContextCompat.checkSelfPermission(
                                         context,
                                         Manifest.permission.RECORD_AUDIO
                                     )
                                     if (audioPerm == PackageManager.PERMISSION_GRANTED) {
-                                        isListening = true
-                                        voiceError = null
-                                        transcriptionText = ""
-                                        speechRecognizer.startListening(
-                                            onResult = { text ->
-                                                isListening = false
-                                                mergeDictatedText(text)
-                                                transcriptionText = ""
-                                            },
-                                            onPartialResult = { partial ->
-                                                transcriptionText = partial
-                                            },
-                                            onError = { err ->
-                                                isListening = false
-                                                mergeDictatedText(transcriptionText)
-                                                transcriptionText = ""
-                                                voiceError = err
-                                            }
-                                        )
+                                        viewModel.onMicPermissionChanged()
+                                        beginCoordinatorDictation()
                                     } else {
                                         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
@@ -574,7 +589,11 @@ fun ChatScreen(
                             } else {
                                 TextField(
                                     value = inputQuery,
-                                    onValueChange = { inputQuery = it; voiceError = null },
+                                    onValueChange = {
+                                        inputQuery = it
+                                        voiceError = null
+                                        viewModel.clearVoiceError()
+                                    },
                                     placeholder = { Text("Ask OpenDroid to run an autonomous task...", color = TextSecondary, fontSize = 14.sp) },
                                     colors = TextFieldDefaults.colors(
                                         focusedContainerColor = Color.Transparent,

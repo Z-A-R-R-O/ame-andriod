@@ -1,6 +1,7 @@
 package com.opendroid.ai.di
 
 import android.content.Context
+import android.os.SystemClock
 import com.opendroid.ai.core.security.AndroidProviderCredentialStore
 import com.opendroid.ai.core.security.AndroidSensitiveMemoryStore
 import com.opendroid.ai.core.security.AndroidUserProfileStore
@@ -9,6 +10,20 @@ import com.opendroid.ai.core.security.SensitiveMemoryStore
 import com.opendroid.ai.core.security.UserProfileStore
 import com.opendroid.ai.core.settings.AndroidAppSettingsStore
 import com.opendroid.ai.core.settings.AppSettingsStore
+import com.opendroid.ai.core.voice.AndroidAudioFocusController
+import com.opendroid.ai.core.voice.AndroidAudioRouteMonitor
+import com.opendroid.ai.core.voice.AndroidMicPermissionChecker
+import com.opendroid.ai.core.voice.AudioFocusController
+import com.opendroid.ai.core.voice.AudioRouteMonitor
+import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.MicPermissionChecker
+import com.opendroid.ai.core.voice.SpeechRecognitionEngine
+import com.opendroid.ai.core.voice.SpeechRecognitionPort
+import com.opendroid.ai.core.voice.TextToSpeechEngine
+import com.opendroid.ai.core.voice.TextToSpeechPort
+import com.opendroid.ai.core.voice.WakeWordDetector
+import com.opendroid.ai.core.voice.WakeWordEnginePort
+import com.opendroid.ai.data.repository.SettingsRepository
 import com.opendroid.ai.accessibility.AndroidCallFlowVerifier
 import com.opendroid.ai.accessibility.CallFlowVerifier
 import com.opendroid.ai.actions.AndroidMediaPlaybackVerifier
@@ -108,4 +123,56 @@ object AppModule {
 
     @Provides
     fun provideChatAgent(agentLoop: AgentLoop): ChatAgent = agentLoop
+
+    @Provides
+    @Singleton
+    fun provideWakeWordEnginePort(@ApplicationContext context: Context): WakeWordEnginePort =
+        WakeWordDetector(context)
+
+    @Provides
+    @Singleton
+    fun provideSpeechRecognitionPort(@ApplicationContext context: Context): SpeechRecognitionPort =
+        SpeechRecognitionEngine(context)
+
+    @Provides
+    @Singleton
+    fun provideTextToSpeechPort(
+        @ApplicationContext context: Context,
+        settingsRepository: SettingsRepository,
+        okHttpClient: OkHttpClient
+    ): TextToSpeechPort = TextToSpeechEngine(context, settingsRepository, okHttpClient)
+
+    @Provides
+    @Singleton
+    fun provideAudioFocusController(@ApplicationContext context: Context): AudioFocusController =
+        AndroidAudioFocusController(context)
+
+    @Provides
+    @Singleton
+    fun provideAudioRouteMonitor(@ApplicationContext context: Context): AudioRouteMonitor =
+        AndroidAudioRouteMonitor(context)
+
+    @Provides
+    @Singleton
+    fun provideMicPermissionChecker(@ApplicationContext context: Context): MicPermissionChecker =
+        AndroidMicPermissionChecker(context)
+
+    @Provides
+    @Singleton
+    fun provideAudioSessionCoordinator(
+        wakeWordEngine: WakeWordEnginePort,
+        speechEngine: SpeechRecognitionPort,
+        ttsEngine: TextToSpeechPort,
+        audioFocusController: AudioFocusController,
+        audioRouteMonitor: AudioRouteMonitor,
+        micPermissionChecker: MicPermissionChecker
+    ): AudioSessionCoordinator = AudioSessionCoordinator(
+        wakeWordEngine = wakeWordEngine,
+        speechEngine = speechEngine,
+        ttsEngine = ttsEngine,
+        audioFocusController = audioFocusController,
+        audioRouteMonitor = audioRouteMonitor,
+        micPermissionChecker = micPermissionChecker,
+        clockMs = { SystemClock.elapsedRealtime() }
+    )
 }

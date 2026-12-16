@@ -22,6 +22,16 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/ui/screens/AboutScreen.kt",
         "app/src/main/java/com/opendroid/ai/ui/screens/ChatScreen.kt",
         "app/src/test/java/com/opendroid/ai/AmeIdentityTest.kt",
+        # AME-001 PULSE-03 unified audio intelligence core
+        "app/src/main/java/com/opendroid/ai/core/voice/AndroidAudioControllers.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/AudioSessionCoordinator.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/AudioSessionModels.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpeechRecognitionEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/TextToSpeechEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/WakeWordDetector.kt",
+        "app/src/main/java/com/opendroid/ai/di/AppModule.kt",
+        "app/src/main/java/com/opendroid/ai/ui/viewmodel/ChatViewModel.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/AudioSessionCoordinatorTest.kt",
     }
 )
 

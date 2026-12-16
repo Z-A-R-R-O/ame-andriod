@@ -1,17 +1,23 @@
 package com.opendroid.ai.core.voice
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import java.util.Locale
 
-class SpeechRecognitionEngine(private val context: Context) {
+class SpeechRecognitionEngine(private val context: Context) : SpeechRecognitionPort {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var recognizerIntent: Intent? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     // Identifies the currently active recognition session. Every startListening() call mints a
     // new token and each RecognitionListener callback closure captures the token it was created
@@ -23,12 +29,18 @@ class SpeechRecognitionEngine(private val context: Context) {
     private var activeSessionId = 0
 
     init {
-        initializeRecognizer()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            initializeRecognizer()
+        } else {
+            mainHandler.post { initializeRecognizer() }
+        }
     }
 
     private fun initializeRecognizer() {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+        if (speechRecognizer == null && SpeechRecognizer.isRecognitionAvailable(context)) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        }
+        if (recognizerIntent == null) {
             recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
@@ -47,67 +59,100 @@ class SpeechRecognitionEngine(private val context: Context) {
         onPartialResult: (String) -> Unit = {},
         onError: (String) -> Unit
     ) {
-        if (speechRecognizer == null) {
-            onError("Speech recognition not available on this device")
-            return
-        }
-
-        // Mint a new session token and let this specific listener closure capture it. Any
-        // callback delivered to a listener whose captured token no longer matches
-        // [activeSessionId] belongs to a cancelled or superseded session and is dropped.
-        activeSessionId += 1
-        val sessionId = activeSessionId
-
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-
-            override fun onError(error: Int) {
-                if (sessionId != activeSessionId) return
-                val message = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                    SpeechRecognizer.ERROR_CLIENT -> "Client side error"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Insufficient permissions"
-                    SpeechRecognizer.ERROR_NETWORK -> "Network error"
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network timeout"
-                    SpeechRecognizer.ERROR_NO_MATCH -> "No speech match found"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognition engine busy"
-                    SpeechRecognizer.ERROR_SERVER -> "Server error"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Speech input timeout"
-                    else -> "Unknown error ($error)"
-                }
-                onError(message)
-            }
-
-            override fun onResults(results: Bundle?) {
-                if (sessionId != activeSessionId) return
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
-                    onResult(matches[0])
-                } else {
-                    onError("No transcription results found")
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                if (sessionId != activeSessionId) return
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) {
-                    onPartialResult(matches[0])
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        speechRecognizer?.startListening(recognizerIntent)
+        startListening(
+            onResult = onResult,
+            onPartialResult = onPartialResult,
+            onEndOfSpeech = {},
+            onError = onError
+        )
     }
 
-    fun stopListening() {
-        speechRecognizer?.stopListening()
+    override fun startListening(
+        onResult: (String) -> Unit,
+        onPartialResult: (String) -> Unit,
+        onEndOfSpeech: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        runOnMain {
+            if (ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                onError("Insufficient permissions")
+                return@runOnMain
+            }
+
+            if (speechRecognizer == null) {
+                initializeRecognizer()
+            }
+            if (speechRecognizer == null) {
+                onError("Speech recognition not available on this device")
+                return@runOnMain
+            }
+
+            // Mint a new session token and let this specific listener closure capture it. Any
+            // callback delivered to a listener whose captured token no longer matches
+            // [activeSessionId] belongs to a cancelled or superseded session and is dropped.
+            activeSessionId += 1
+            val sessionId = activeSessionId
+
+            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    if (sessionId != activeSessionId) return
+                    onEndOfSpeech()
+                }
+
+                override fun onError(error: Int) {
+                    if (sessionId != activeSessionId) return
+                    val message = when (error) {
+                        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
+                        SpeechRecognizer.ERROR_CLIENT -> "Client side error"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Insufficient permissions"
+                        SpeechRecognizer.ERROR_NETWORK -> "Network error"
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network timeout"
+                        SpeechRecognizer.ERROR_NO_MATCH -> "No speech match found"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognition engine busy"
+                        SpeechRecognizer.ERROR_SERVER -> "Server error"
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Speech input timeout"
+                        else -> "Unknown error ($error)"
+                    }
+                    onError(message)
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (sessionId != activeSessionId) return
+                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    if (!matches.isNullOrEmpty()) {
+                        onResult(matches[0])
+                    } else {
+                        onError("No transcription results found")
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (sessionId != activeSessionId) return
+                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    if (!matches.isNullOrEmpty()) {
+                        onPartialResult(matches[0])
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            speechRecognizer?.startListening(recognizerIntent)
+        }
+    }
+
+    override fun stopListening() {
+        runOnMain {
+            speechRecognizer?.stopListening()
+        }
     }
 
     /**
@@ -116,17 +161,28 @@ class SpeechRecognitionEngine(private val context: Context) {
      * for this session - any such callback still in flight is dropped because the session token
      * it captured no longer matches [activeSessionId] once it has been bumped here.
      */
-    fun cancel() {
+    override fun cancel() {
         activeSessionId += 1
-        speechRecognizer?.cancel()
+        runOnMain {
+            speechRecognizer?.cancel()
+        }
     }
 
-    fun destroy() {
+    override fun destroy() {
         // Invalidate the active session so a callback that was already in flight cannot fire
-        // (e.g. deliver a result) after this engine - and the Composable that owns it - has
-        // been disposed.
+        // (e.g. deliver a result) after this engine has been released.
         activeSessionId += 1
-        speechRecognizer?.destroy()
-        speechRecognizer = null
+        runOnMain {
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+        }
+    }
+
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
     }
 }
