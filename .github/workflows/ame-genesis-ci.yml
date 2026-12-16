@@ -40,9 +40,7 @@ jobs:
           uname -a
           java -version
           df -h .
-          upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
-          test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
-          test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
+          python3 ../../.github/scripts/verify-genesis-source.py
           sha256sum gradle/wrapper/gradle-wrapper.jar
           cat gradle/wrapper/gradle-wrapper.properties
           printf 'ANDROID_HOME=%s\n' "$ANDROID_HOME"
@@ -99,14 +97,16 @@ jobs:
           cache-read-only: true
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Verify original source and prepare isolated fixture candidate
+      - name: Verify source integrity and AutoReply fixture candidate
         run: |
-          upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
-          test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
-          test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
-          python3 ../../.github/scripts/prepare-autoreply-fixture.py
-          git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
-          echo "Experimental test fixture only; production and committed upstream source unchanged." >> "$GITHUB_STEP_SUMMARY"
+          python3 ../../.github/scripts/verify-genesis-source.py
+          if git diff --quiet '4a3c91e0d9770c28036a52c192c97f72fd11d8ab' HEAD:upstream/opendroid -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt; then
+            python3 ../../.github/scripts/prepare-autoreply-fixture.py
+            git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
+            echo "Experimental test fixture only; production and committed upstream source unchanged." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "AutoReplySettingsScreenTest fixture fix already promoted in downstream test-compatibility patch." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Repeat corrected fixture without relaxing assertions
         run: |
           failed=0

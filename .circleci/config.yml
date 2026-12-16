@@ -16,14 +16,11 @@ commands:
   verify_source:
     steps:
       - run:
-          name: Verify pinned, untouched OpenDroid source
+          name: Verify immutable OpenDroid upstream and allowlisted Ame test patches
           command: |
             test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
-            upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
-            test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
-            test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
-            git diff --exit-code HEAD -- upstream/opendroid
-            printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nUpstream tree: %s\nAme commit: %s\nCircleCI pipeline: %s\n' "$upstream_tree" "$CIRCLE_SHA1" "$CIRCLE_PIPELINE_ID"
+            python3 .github/scripts/verify-genesis-source.py
+            printf 'Ame commit: %s\nCircleCI pipeline: %s\n' "$CIRCLE_SHA1" "$CIRCLE_PIPELINE_ID"
   install_sdk_36:
     steps:
       - run:
@@ -125,12 +122,16 @@ jobs:
       - verify_source
       - install_sdk_36
       - run:
-          name: Prepare isolated AutoReply test fixture
+          name: Verify AutoReply test fixture candidate
           working_directory: ~/project/upstream/opendroid
           command: |
-            python3 ../../.github/scripts/prepare-autoreply-fixture.py
-            test "$(git -C ../.. diff --name-only -- upstream/opendroid)" = 'upstream/opendroid/app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt'
-            git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
+            if git diff --quiet '4a3c91e0d9770c28036a52c192c97f72fd11d8ab' HEAD:upstream/opendroid -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt; then
+              python3 ../../.github/scripts/prepare-autoreply-fixture.py
+              test "$(git -C ../.. diff --name-only -- upstream/opendroid)" = 'upstream/opendroid/app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt'
+              git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
+            else
+              echo "AutoReplySettingsScreenTest fixture fix already promoted in downstream test-compatibility patch."
+            fi
       - run:
           name: Repeat targeted fixture test three times
           working_directory: ~/project/upstream/opendroid

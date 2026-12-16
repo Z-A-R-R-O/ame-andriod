@@ -23,14 +23,19 @@ import com.opendroid.ai.data.models.withSelectedModel
 import com.opendroid.ai.data.repository.ModelRepository
 import com.opendroid.ai.data.repository.SettingsRepository
 import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -54,6 +59,9 @@ class SettingsViewModelModelSelectionTest {
     private lateinit var context: Context
     private lateinit var database: OpenDroidDatabase
     private lateinit var settings: SettingsRepository
+    private lateinit var dataStoreScope: CoroutineScope
+    private lateinit var tempDir: Path
+    private lateinit var collectJob: Job
 
     @Before
     fun setup() {
@@ -67,23 +75,34 @@ class SettingsViewModelModelSelectionTest {
         database = Room.inMemoryDatabaseBuilder(context, OpenDroidDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        tempDir = Files.createTempDirectory("opendroid-settings-vm-test")
+        val settingsFile = tempDir.resolve("settings.preferences_pb").toFile()
+        dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         settings = SettingsRepository(
             dataStore = PreferenceDataStoreFactory.create(
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-                produceFile = {
-                    Files.createTempDirectory("opendroid-settings-vm-test")
-                        .resolve("settings.preferences_pb")
-                        .toFile()
-                }
+                scope = dataStoreScope,
+                produceFile = { settingsFile }
             ),
             providerCredentialStore = EmptyProviderCredentialStore(),
             runStartupMigration = false
         )
+        // Keep DataStore's in-memory cache active and initialized before any test writes,
+        // avoiding Windows NTFS concurrent FileInputStream vs write-replace collisions.
+        val ready = CompletableDeferred<Unit>()
+        collectJob = dataStoreScope.launch {
+            settings.llmConfig.collect { ready.complete(Unit) }
+        }
+        runBlocking { ready.await() }
     }
 
     @After
     fun tearDown() {
+        runBlocking {
+            collectJob.cancelAndJoin()
+            dataStoreScope.coroutineContext[Job]?.cancelAndJoin()
+        }
         database.close()
+        tempDir.toFile().deleteRecursively()
     }
 
     @Test
