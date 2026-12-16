@@ -52,6 +52,28 @@ object SpokenTextPreparer {
         return cleaned
     }
 
+    private val customPronunciationRules: List<Pair<Regex, String>> = listOf(
+        Regex("""\bAme's\b""", RegexOption.IGNORE_CASE) to "Ah-meh's",
+        Regex("""\bAme\b""", RegexOption.IGNORE_CASE) to "Ah-meh",
+        Regex("""\bZarro's\b""", RegexOption.IGNORE_CASE) to "Zah-roh's",
+        Regex("""\bZarro\b""", RegexOption.IGNORE_CASE) to "Zah-roh",
+        Regex("""\bZenro's\b""", RegexOption.IGNORE_CASE) to "Zen-roh's",
+        Regex("""\bZenro\b""", RegexOption.IGNORE_CASE) to "Zen-roh"
+    )
+
+    /**
+     * Applies non-destructive phonetic respellings for Ame, Zarro, and Zenro when routing
+     * text through LiteRT Kokoro's embedded English G2P front-end, without mutating UI text.
+     */
+    fun applyKokoroCustomPronunciations(spokenText: String): String {
+        if (spokenText.isBlank()) return spokenText
+        var result = spokenText
+        for ((pattern, replacement) in customPronunciationRules) {
+            result = result.replace(pattern, replacement)
+        }
+        return result
+    }
+
     /**
      * Lightweight Unicode script detector used to select a matching offline voice locale
      * (e.g., Tamil or Hindi) when speaking non-English responses.

@@ -195,14 +195,23 @@ open class VoiceModelManager(
     private val _kittenDownloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
     val kittenDownloadProgress: StateFlow<VoiceDownloadProgress?> = _kittenDownloadProgress.asStateFlow()
 
+    private val _liteRtGpuAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
+    val liteRtGpuAvailability: StateFlow<VoiceModelAvailability> = _liteRtGpuAvailability.asStateFlow()
+
+    private val _liteRtDownloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
+    val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> = _liteRtDownloadProgress.asStateFlow()
+
     fun modelDirectory(): File = File(modelsRootDir, KokoroModelSpec.MODEL_ID)
 
     fun kittenDirectory(): File = File(modelsRootDir, KittenModelSpec.MODEL_ID)
+
+    fun liteRtDirectory(): File = File(modelsRootDir, LiteRtKokoroModelSpec.MODEL_ID)
 
     fun refreshAvailability(): VoiceModelAvailability {
         val kokoroStatus = validateInstalled()
         _availability.value = kokoroStatus
         _kittenAvailability.value = validateKittenInstalled()
+        _liteRtGpuAvailability.value = validateLiteRtGpuInstalled()
         return kokoroStatus
     }
 
@@ -516,6 +525,77 @@ open class VoiceModelManager(
 
     fun deleteKittenModel(): Boolean = deleteDirectory(kittenDirectory())
 
+    fun deleteLiteRtModel(): Boolean = deleteDirectory(liteRtDirectory())
+
+    open fun validateLiteRtGpuInstalled(): VoiceModelAvailability =
+        validateSingleFileModel(
+            file = File(liteRtDirectory(), LiteRtKokoroModelSpec.GPU_FILE_NAME),
+            expectedBytes = LiteRtKokoroModelSpec.GPU_BYTES,
+            expectedSha256 = LiteRtKokoroModelSpec.GPU_SHA256
+        )
+
+    open fun validateLiteRtCpuInstalled(): VoiceModelAvailability =
+        validateSingleFileModel(
+            file = File(liteRtDirectory(), LiteRtKokoroModelSpec.CPU_FILE_NAME),
+            expectedBytes = LiteRtKokoroModelSpec.CPU_BYTES,
+            expectedSha256 = LiteRtKokoroModelSpec.CPU_SHA256
+        )
+
+    private fun validateSingleFileModel(
+        file: File,
+        expectedBytes: Long,
+        expectedSha256: String
+    ): VoiceModelAvailability {
+        if (!file.exists()) return VoiceModelAvailability.NotInstalled
+        val actualLen = file.length()
+        if (actualLen != expectedBytes) {
+            return VoiceModelAvailability.Corrupted(
+                "${file.name} size mismatch ($actualLen vs $expectedBytes)"
+            )
+        }
+        val marker = File(file.parentFile, "${file.name}.sha256")
+        if (!marker.exists() || marker.readText().trim().lowercase() != expectedSha256) {
+            val digest = runCatching { computeSha256(file) }.getOrNull()
+                ?: return VoiceModelAvailability.Corrupted("Unable to read ${file.name}")
+            if (!digest.equals(expectedSha256, ignoreCase = true)) {
+                return VoiceModelAvailability.Corrupted("${file.name} SHA-256 mismatch")
+            }
+            runCatching { marker.writeText(expectedSha256) }
+        }
+        return VoiceModelAvailability.Installed(file.parentFile ?: liteRtDirectory(), actualLen)
+    }
+
+    suspend fun downloadLiteRtGpuModel(consentConfirmed: Boolean): Result<VoiceModelAvailability.Installed> {
+        if (!consentConfirmed) {
+            return Result.failure(IllegalStateException("Owner download consent is required."))
+        }
+        val destDir = liteRtDirectory().apply { mkdirs() }
+        val destFile = File(destDir, LiteRtKokoroModelSpec.GPU_FILE_NAME)
+        val res = downloadVerifiedSingleFile(
+            url = LiteRtKokoroModelSpec.GPU_URL,
+            destFile = destFile,
+            expectedBytes = LiteRtKokoroModelSpec.GPU_BYTES,
+            expectedSha256 = LiteRtKokoroModelSpec.GPU_SHA256,
+            progressLabel = "Downloading Ame White GPU FP16 (${LiteRtKokoroModelSpec.GPU_MB} MB)…",
+            progressSink = _liteRtDownloadProgress
+        )
+        if (res.isFailure) {
+            refreshAvailability()
+            return Result.failure(res.exceptionOrNull()!!)
+        }
+        runCatching {
+            File(destDir, "${LiteRtKokoroModelSpec.GPU_FILE_NAME}.sha256")
+                .writeText(LiteRtKokoroModelSpec.GPU_SHA256)
+        }
+        refreshAvailability()
+        val installed = validateLiteRtGpuInstalled()
+        return if (installed is VoiceModelAvailability.Installed) {
+            Result.success(installed)
+        } else {
+            Result.failure(IllegalStateException("LiteRT GPU model integrity check failed: $installed"))
+        }
+    }
+
     private fun deleteDirectory(dir: File): Boolean {
         synchronized(downloadLock) {
             onBeforeDeleteModel?.invoke()
@@ -582,4 +662,30 @@ open class VoiceModelManager(
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+}
+
+/**
+ * Checksum-pinned metadata for Google's LiteRT-LM Kokoro-82M bundle (`litert-community/Kokoro-82M`).
+ * Provides GPU FP16 (OpenCL Xclipse 940 / Adreno) and CPU XNNPACK variants under Apache-2.0.
+ */
+object LiteRtKokoroModelSpec {
+    const val MODEL_ID = "kokoro-litert-lm"
+    const val DISPLAY_NAME = "Ame White GPU (LiteRT Kokoro-82M)"
+    const val LICENSE = "Apache License 2.0"
+
+    const val GPU_FILE_NAME = "kokoro_int8_gpu_fp16.litertlm"
+    const val GPU_URL =
+        "https://huggingface.co/litert-community/Kokoro-82M/resolve/main/kokoro_int8_gpu_fp16.litertlm"
+    const val GPU_BYTES = 294_750_530L
+    const val GPU_MB = 281L
+    const val GPU_SHA256 =
+        "1ef178b127ec48c737daf17eabb4cea5f6b3ffbc510aced270fe5c267bbeac52"
+
+    const val CPU_FILE_NAME = "kokoro_int8_fp16.litertlm"
+    const val CPU_URL =
+        "https://huggingface.co/litert-community/Kokoro-82M/resolve/main/kokoro_int8_fp16.litertlm"
+    const val CPU_BYTES = 294_783_298L
+    const val CPU_MB = 281L
+    const val CPU_SHA256 =
+        "e7b931ee5d4b7104012a838c9eee240d19ea69cb3ca269041a3274f83dbb7fa1"
 }

@@ -24,9 +24,11 @@ import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.CloudWhisperSpeechProvider
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.LocalWhisperSpeechProvider
+import com.opendroid.ai.core.voice.MediaPipeKokoroTtsEngine
 import com.opendroid.ai.core.voice.MicPermissionChecker
 import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
 import com.opendroid.ai.core.voice.OfflineWhisperDecoderPort
+import com.opendroid.ai.core.voice.RoutedNeuralTtsEngine
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SherpaKokoroTtsEngine
 import com.opendroid.ai.core.voice.SherpaOnlineSpeechDenoiser
@@ -306,11 +308,21 @@ object AppModule {
     @Provides
     @Singleton
     fun provideOfflineKokoroTtsPort(
+        @ApplicationContext context: Context,
+        settingsRepository: SettingsRepository,
         voiceModelManager: VoiceModelManager,
         pipelineTracer: VoicePipelineTracer
-    ): OfflineKokoroTtsPort = SherpaKokoroTtsEngine(
-        voiceModelManager = voiceModelManager,
-        pipelineTracer = pipelineTracer
+    ): OfflineKokoroTtsPort = RoutedNeuralTtsEngine(
+        liteRtEngine = MediaPipeKokoroTtsEngine(
+            context = context,
+            voiceModelManager = voiceModelManager,
+            pipelineTracer = pipelineTracer
+        ),
+        sherpaEngine = SherpaKokoroTtsEngine(
+            voiceModelManager = voiceModelManager,
+            pipelineTracer = pipelineTracer
+        ),
+        configFlow = settingsRepository.llmConfig
     )
 
     @Provides

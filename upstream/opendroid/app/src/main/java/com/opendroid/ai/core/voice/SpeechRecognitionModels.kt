@@ -100,6 +100,19 @@ enum class VoiceOutputProvider(val label: String) {
     ELEVENLABS("ElevenLabs Cloud Voice")
 }
 
+/**
+ * Execution backend selection for Ame White (Kokoro-82M) synthesis.
+ * AUTO prefers LiteRT-LM OpenCL GPU on Android 9+ when staged, with automatic fallback
+ * to LiteRT CPU or Sherpa-ONNX Kokoro CPU (preserving full rollback safety).
+ */
+@Serializable
+enum class KokoroBackendMode(val label: String, val subtitle: String) {
+    AUTO("Auto (GPU First)", "Uses LiteRT GPU FP16 when installed, with automatic CPU fallback"),
+    LITERT_GPU("LiteRT GPU FP16", "OpenCL hardware-accelerated Kokoro-82M with persistent kernel cache"),
+    LITERT_CPU("LiteRT CPU", "LiteRT Kokoro-82M XNNPACK CPU fallback"),
+    SHERPA_CPU("Sherpa CPU (Rollback)", "Original Sherpa-ONNX Kokoro-82M INT8 CPU backend")
+}
+
 @Serializable
 enum class SpeechModelArchitecture {
     WHISPER,

@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- MediaPipe Tasks Audio declares minSdk 28; runtime-gated behind Build.VERSION.SDK_INT >= 28 so minSdk 26 retains Sherpa-ONNX fallback. -->
+    <uses-sdk tools:overrideLibrary="com.google.mediapipe.tasks.audio,com.google.mediapipe.tasks.core" />
+
     <!-- Permissions -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -139,6 +142,9 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Expose vendor OpenCL runtime for LiteRT GPU delegate on Exynos 2400 Xclipse 940 / Adreno -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
     </application>
 

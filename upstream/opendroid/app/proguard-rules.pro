@@ -82,6 +82,9 @@
 # ── Sherpa-ONNX offline wake-word JNI bindings ──
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 
+# ── MediaPipe Tasks Audio & Core JNI bindings (WHITE III Kokoro-82M GPU/CPU) ──
+-keep class com.google.mediapipe.tasks.** { *; }
+
 # R8 fix for missing annotations in dependencies (e.g. Tink)
 -dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
 -dontwarn com.google.errorprone.annotations.CheckReturnValue

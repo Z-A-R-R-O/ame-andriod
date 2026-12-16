@@ -53,8 +53,10 @@ import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
 import com.opendroid.ai.core.voice.KittenModelSpec
+import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroModelSpec
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.LiteRtKokoroModelSpec
 import com.opendroid.ai.core.voice.TtsModelArchitecture
 import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.SpeechLanguage
@@ -148,6 +150,8 @@ fun SettingsScreen(
     val voiceDownloadProgress by viewModel.voiceDownloadProgress.collectAsState()
     val kittenVoiceAvailability by viewModel.kittenVoiceAvailability.collectAsState()
     val kittenDownloadProgress by viewModel.kittenDownloadProgress.collectAsState()
+    val liteRtGpuAvailability by viewModel.liteRtGpuAvailability.collectAsState()
+    val liteRtDownloadProgress by viewModel.liteRtDownloadProgress.collectAsState()
     val voiceModelError by viewModel.voiceModelError.collectAsState()
     val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
@@ -2007,6 +2011,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val isKokoroReady = voiceModelAvailability is VoiceModelAvailability.Installed
+                        val isLiteRtGpuReady = liteRtGpuAvailability is VoiceModelAvailability.Installed
                         val isKittenReady = kittenVoiceAvailability is VoiceModelAvailability.Installed
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2095,6 +2100,56 @@ fun SettingsScreen(
                                 fontSize = 11.sp,
                                 color = AccentRed
                             )
+                        }
+
+                        // GPU-Accelerated Signature Voice (LiteRT-LM Kokoro-82M FP16 OpenCL)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(DarkSurface)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = LiteRtKokoroModelSpec.DISPLAY_NAME,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "${LiteRtKokoroModelSpec.LICENSE} · ${LiteRtKokoroModelSpec.GPU_MB} MB · OpenCL GPU FP16 (~0.35–0.48x RTF)",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            if (liteRtDownloadProgress != null) {
+                                val lp = liteRtDownloadProgress!!
+                                Text(
+                                    text = "${(lp.fraction * 100).toInt()}%",
+                                    fontSize = 11.sp,
+                                    color = AccentCyan
+                                )
+                                TextButton(onClick = { viewModel.cancelKokoroVoiceDownload() }) {
+                                    Text("Cancel", color = AccentRed, fontSize = 11.sp)
+                                }
+                            } else if (!isLiteRtGpuReady) {
+                                TextButton(onClick = { viewModel.downloadLiteRtGpuVoiceModel(consentConfirmed = true) }) {
+                                    Text("Download GPU", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                Text(
+                                    text = "GPU Ready",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppTheme.colors.accentSuccess
+                                )
+                                TextButton(onClick = { viewModel.deleteLiteRtGpuVoiceModel() }) {
+                                    Text("Remove", color = AccentRed, fontSize = 11.sp)
+                                }
+                            }
                         }
 
                         // Compact Fast Neural Voice Engine (KittenTTS Nano v0.8 INT8, ~30 MB)
@@ -2979,6 +3034,31 @@ fun SettingsScreen(
                                 onValueChange = { viewModel.updateTtsSpeechPitch(it) },
                                 valueRange = 0.8f..1.3f
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Ame White Engine: ${config.kokoroBackendMode.label}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    KokoroBackendMode.AUTO to "Auto (GPU)",
+                                    KokoroBackendMode.LITERT_GPU to "GPU FP16",
+                                    KokoroBackendMode.LITERT_CPU to "LiteRT CPU",
+                                    KokoroBackendMode.SHERPA_CPU to "Sherpa CPU"
+                                ).forEach { (bm, short) ->
+                                    FilterChip(
+                                        selected = config.kokoroBackendMode == bm,
+                                        onClick = { viewModel.updateKokoroBackendMode(bm) },
+                                        label = { Text(short, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))

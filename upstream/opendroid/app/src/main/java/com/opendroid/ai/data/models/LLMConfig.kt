@@ -11,6 +11,7 @@ import com.opendroid.ai.core.voice.SpeechProviderMode
 import com.opendroid.ai.core.voice.SpeechRecognitionOptions
 import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceOutputProvider
+import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.WakeEngineConfig
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
@@ -113,6 +114,7 @@ data class LLMConfig(
     val cloudSpeechModel: String = SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL,
     val cloudSpeechProviderKeyName: String = "OpenAI",
     val voiceOutputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO,
+    val kokoroBackendMode: KokoroBackendMode = KokoroBackendMode.AUTO,
     val voiceProfileId: String = com.opendroid.ai.core.voice.KokoroVoiceProfile.DEFAULT.id,
     val ttsSpeechRate: Float = com.opendroid.ai.core.voice.KokoroModelSpec.DEFAULT_SPEED,
     val ttsSpeechPitch: Float = 1.02f,

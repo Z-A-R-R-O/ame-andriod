@@ -54,6 +54,7 @@ import kotlinx.coroutines.withContext
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.InstalledVoiceDescriptor
+import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
 import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.ModelDownloadProgress
@@ -167,6 +168,12 @@ class SettingsViewModel private constructor(
 
     val kittenDownloadProgress: StateFlow<VoiceDownloadProgress?> =
         voiceModelManager?.kittenDownloadProgress ?: MutableStateFlow(null)
+
+    val liteRtGpuAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.liteRtGpuAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
+    val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> =
+        voiceModelManager?.liteRtDownloadProgress ?: MutableStateFlow(null)
 
     private val _voiceModelError = MutableStateFlow<String?>(null)
     val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
@@ -1222,6 +1229,33 @@ class SettingsViewModel private constructor(
     fun deleteKittenVoiceModel() {
         voiceModelManager?.deleteKittenModel()
         _voiceModelError.value = null
+    }
+
+    fun downloadLiteRtGpuVoiceModel(consentConfirmed: Boolean) {
+        val mgr = voiceModelManager ?: return
+        _voiceModelError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mgr.downloadLiteRtGpuModel(consentConfirmed)
+            if (res.isFailure) {
+                _voiceModelError.value = res.exceptionOrNull()?.message ?: "GPU voice download failed"
+            }
+        }
+    }
+
+    fun deleteLiteRtGpuVoiceModel() {
+        voiceModelManager?.deleteLiteRtModel()
+        _voiceModelError.value = null
+    }
+
+    fun updateKokoroBackendMode(mode: KokoroBackendMode) {
+        _llmConfig.value = _llmConfig.value.copy(kokoroBackendMode = mode)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(kokoroBackendMode = stored.kokoroBackendMode) }
+            ) { current ->
+                current.copy(kokoroBackendMode = mode)
+            }
+        }
     }
 
     fun updateVoiceProfileId(profileId: String) {

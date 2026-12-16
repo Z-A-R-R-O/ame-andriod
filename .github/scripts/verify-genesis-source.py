@@ -149,6 +149,13 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/service/OpenDroidService.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/FlashFlowQualificationTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/FlashFlowQualificationInstrumentedTest.kt",
+        # AME-001 PULSE Extension Operation WHITE III (GPU Signature Voice Acceleration)
+        "app/proguard-rules.pro",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/opendroid/ai/core/voice/MediaPipeKokoroTtsEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/RoutedNeuralTtsEngine.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/MediaPipeAndRoutedTtsTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/White3BenchmarkInstrumentedTest.kt",
     }
 )
 
