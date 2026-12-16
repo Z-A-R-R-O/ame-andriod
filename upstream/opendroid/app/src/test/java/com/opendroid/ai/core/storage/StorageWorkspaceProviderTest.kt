@@ -23,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import java.io.File
+import java.nio.file.Paths
 
 @RunWith(RobolectricTestRunner::class)
 class StorageWorkspaceProviderTest {
@@ -85,7 +86,7 @@ class StorageWorkspaceProviderTest {
         val file = StorageWorkspaceProvider.resolveFile(context, "/sdcard/OpenDroid/document.pdf")
         val ws = StorageWorkspaceProvider.getDefaultWorkspaceDir(context)
         assertTrue(file.canonicalPath.startsWith(ws.canonicalPath))
-        assertTrue(file.canonicalPath.endsWith("OpenDroid/document.pdf"))
+        assertTrue(file.canonicalFile.toPath().endsWith(Paths.get("OpenDroid", "document.pdf")))
     }
 
     @Test

@@ -25,14 +25,18 @@ import com.opendroid.ai.data.repository.SettingsRepository
 import com.opendroid.ai.ui.NavigationTestApplication
 import com.opendroid.ai.ui.viewmodel.AutoReplyViewModel
 import java.nio.file.Files
+import java.nio.file.Path
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
@@ -48,6 +52,19 @@ class AutoReplySettingsScreenTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    private val testScopes = mutableListOf<CoroutineScope>()
+    private val tempDirs = mutableListOf<Path>()
+
+    @After
+    fun tearDown() {
+        runBlocking {
+            testScopes.forEach { it.coroutineContext[Job]?.cancelAndJoin() }
+        }
+        testScopes.clear()
+        tempDirs.forEach { it.toFile().deleteRecursively() }
+        tempDirs.clear()
+    }
 
     @Test
     fun `clearing the canned reply and leaving at once still clears it in the store`() {
@@ -157,12 +174,14 @@ class AutoReplySettingsScreenTest {
     }
 
     // The default debounce outlasts every test, so only a flush can make these writes land in time.
-    private fun viewModel(repository: SettingsRepository, debounceMillis: Long = 60_000) =
-        AutoReplyViewModel(
+    private fun viewModel(repository: SettingsRepository, debounceMillis: Long = 60_000): AutoReplyViewModel {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also(testScopes::add)
+        return AutoReplyViewModel(
             repository,
-            CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            scope,
             debounceMillis
         )
+    }
 
     private fun repositoryWithCannedReply() = newRepository().also { repository ->
         runBlocking {
@@ -172,18 +191,20 @@ class AutoReplySettingsScreenTest {
         }
     }
 
-    private fun newRepository() = SettingsRepository(
-        dataStore = PreferenceDataStoreFactory.create(
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            produceFile = {
-                Files.createTempDirectory("opendroid-auto-reply-test")
-                    .resolve("settings.preferences_pb")
-                    .toFile()
-            }
-        ),
-        providerCredentialStore = NoCredentials,
-        runStartupMigration = false
-    )
+    private fun newRepository(): SettingsRepository {
+        // DataStore requires its file supplier to return the same path on every call.
+        val tempDir = Files.createTempDirectory("opendroid-auto-reply-test").also(tempDirs::add)
+        val settingsFile = tempDir.resolve("settings.preferences_pb").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also(testScopes::add)
+        return SettingsRepository(
+            dataStore = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { settingsFile }
+            ),
+            providerCredentialStore = NoCredentials,
+            runStartupMigration = false
+        )
+    }
 
     private object NoCredentials : ProviderCredentialStore {
         override val recoveryState: StateFlow<ProviderCredentialRecoveryState> =

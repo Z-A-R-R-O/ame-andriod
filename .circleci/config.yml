@@ -225,9 +225,17 @@ jobs:
             "$ANDROID_HOME/emulator/emulator" -accel-check
             image="$(cat emulator-image.txt)"
             echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name genesis-api<< parameters.api_level >> --package "$image" --device pixel_2 --force
-            nohup "$ANDROID_HOME/emulator/emulator" -avd genesis-api<< parameters.api_level >> -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on > emulator-api<< parameters.api_level >>.log 2>&1 < /dev/null &
+            emu_mem_flag=""
+            if [ '<< parameters.api_level >>' != 26 ]; then
+              avail_kb="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+              if [ "${avail_kb:-0}" -ge 4500000 ]; then
+                emu_mem_flag="-memory 3072"
+              fi
+            fi
+            nohup "$ANDROID_HOME/emulator/emulator" -avd genesis-api<< parameters.api_level >> -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on $emu_mem_flag > emulator-api<< parameters.api_level >>.log 2>&1 < /dev/null &
             timeout 5m adb wait-for-device
             timeout 12m bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 5; done'
+            adb shell wm dismiss-keyguard || true
             adb shell input keyevent 82
             adb shell getprop ro.build.version.sdk
       - run:
