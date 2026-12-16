@@ -12,7 +12,12 @@ for path in paths:
         continue
     for key in totals:
         totals[key] += int(root.get(key, 0))
+    for case in root.findall("testcase"):
+        for failure in list(case.findall("failure")) + list(case.findall("error")):
+            message = (failure.get("message") or failure.text or "test failed").replace("\n", " ")[:500]
+            print(f"::error title={case.get('classname', '')}.{case.get('name', '')}::{message}")
 line = "JUnit results: " + ", ".join(f"{key}={value}" for key, value in totals.items())
 print(line)
+print(f"::notice title=JUnit totals::{line}")
 with open(sys.argv[2], "a", encoding="utf-8") as summary:
     summary.write(line + "\n")

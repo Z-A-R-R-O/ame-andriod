@@ -57,6 +57,10 @@ jobs:
           sha256sum ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/SHA256SUMS
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/apk-badging.txt
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/signing.txt
+          echo "::notice title=Original OpenDroid APK SHA-256::$(cat ../../genesis-artifacts/SHA256SUMS)"
+          echo "::notice title=Original OpenDroid package::$(grep '^package:' ../../genesis-artifacts/apk-badging.txt | head -1)"
+          echo "::notice title=Original OpenDroid SDK::$(grep -E '^(sdkVersion|targetSdkVersion):' ../../genesis-artifacts/apk-badging.txt | tr '\n' ' ')"
+          echo "::notice title=Original OpenDroid certificate::$(grep 'Signer #1 certificate SHA-256 digest:' ../../genesis-artifacts/signing.txt | head -1)"
           printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nAme commit: %s\n' "$GITHUB_SHA" > ../../genesis-artifacts/source-receipt.txt
           java -version 2> ../../genesis-artifacts/java-version.txt
           ./gradlew --version > ../../genesis-artifacts/gradle-version.txt
@@ -123,14 +127,20 @@ jobs:
           cache-read-only: true
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
-      - run: ./gradlew :app:lintDebug --stacktrace
+      - run: ./gradlew :app:lintDebug --stacktrace 2>&1 | tee ../../genesis-lint.log
       - if: failure()
-        run: cat app/build/reports/lint-results-debug.txt || true
+        run: |
+          cat app/build/reports/lint-results-debug.txt || true
+          if test -f ../../genesis-lint.log; then
+            grep -m 1 -E '^> (Could not|Execution failed|A failure occurred)' ../../genesis-lint.log | while IFS= read -r line; do echo "::error title=Gradle lint failure::$line"; done
+          fi
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: genesis-lint
-          path: upstream/opendroid/app/build/reports/lint-results-debug.*
+          path: |
+            upstream/opendroid/app/build/reports/lint-results-debug.*
+            genesis-lint.log
           if-no-files-found: warn
           retention-days: 14
 

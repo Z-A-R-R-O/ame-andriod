@@ -8,6 +8,14 @@ The root workflow `.github/workflows/ame-genesis-ci.yml` adapts the imported ups
 
 Initial hosted [push run 49640310880](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49640310880) failed its debug preflight. The Gradle setup action reported that `build-root-directory` is an unsupported input. Checkout also needed full history for the pinned source tree check. Commit `3325fdb` removes that input and fetches full history. Corrected [push run 49640454940](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49640454940) and [PR run 49640469500](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49640469500) were pending at the last check. Their build, test and emulator outcomes remain unverified.
 
+### Completed hosted runs
+
+At commit `650a089`, [run 49641009128](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49641009128) completed with debug/unit failure, lint pass, unsigned release compilation pass and cancelled API 26/36 emulator jobs. Independently recovered test evidence reports 1,484 unit tests completed and one failure in `AutoReplySettingsScreenTest`, at line 149. The combined debug/test step prevented the APK receipt from running.
+
+At commit `6c7804d`, [run 49693412145](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49693412145) completed with original debug assembly and APK receipt steps passing, API 26 and API 36 emulator jobs passing, and unsigned release compilation passing. Unit tests and the repeated `AutoReplySettingsScreenTest` job failed. Lint failed on this run before a lint report was uploaded. Detailed logs and artifact downloads returned HTTP 403 from GitHub's result storage, including on an escalated retry. Exact test counts, the per-attempt reproduction results, APK metadata, signing fingerprint and SHA-256 remain unverified by this agent. The archived artifact is an unqualified original OpenDroid debug baseline, not an Ame release. A debug build may conflict with an installed official OpenDroid package because its signing certificate can differ.
+
+The test source at `app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt` checks that clearing a popped ViewModel persists a pending debounced edit. `AutoReplyViewModel.kt` flushes from `onCleared()` into an independent IO coroutine scope; `SettingsRepository.kt` persists through DataStore. This suggests a lifecycle scheduling or persistence race, but the exact failure mechanism is unresolved. Local reproduction was blocked by DNS failure for `services.gradle.org`, including on an escalated retry. No upstream application files have been changed. CI annotations were added to expose future test totals, failing testcase messages, APK receipt fields and lint diagnostics through the accessible check API.
+
 ## Provenance and import
 
 - Selected repository: `https://github.com/JMAN730/opendroid.git`, annotated tag `v1.0.9` (`11dd888d69e80e59a40a757af8ba07ddaa2c0fac`). Peeled source commit: `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`.
@@ -52,16 +60,17 @@ The wrapper pins Gradle 9.7.0 with a SHA-256 distribution checksum. Root build p
 
 ## Build verification and artifact
 
-Command attempted from `/workspace/opendroid-source` on the untouched tagged source: `GRADLE_USER_HOME=/workspace/.gradle-opendroid ./gradlew assembleDebug testDebugUnitTest --no-daemon`. JDK is OpenJDK 21.0.13. The first attempt with default Gradle home failed because `/home/agent/.gradle` was unwritable. With the writable Gradle home, the wrapper failed before Gradle started with `java.net.UnknownHostException: services.gradle.org`. An escalated retry produced the same error. Android SDK command-line tools were not found on PATH. Therefore compilation, lint, unit tests, emulator smoke and APK metadata/checksum are **unrun**. No APK exists. The wrapper checksum was not bypassed.
+The original local command from `/workspace/opendroid-source` was `GRADLE_USER_HOME=/workspace/.gradle-opendroid ./gradlew assembleDebug testDebugUnitTest --no-daemon`. Local JDK is OpenJDK 21.0.13. The default Gradle home was unwritable; the writable-home retry failed before Gradle started with `java.net.UnknownHostException: services.gradle.org`, including on an escalated retry. The targeted test command from the imported checkout hit the same DNS failure. Hosted CI results are recorded above. The wrapper checksum was not bypassed.
 
 ## Baseline regression matrix and performance
 
 | Gate | Evidence | Status |
 |---|---|---|
 | Source provenance | Exact peeled tag and history-preserving import | VERIFIED |
-| Debug build and APK | Wrapper download DNS failure | BLOCKED |
-| Unit and migration tests | Gradle did not start | BLOCKED, 0 executed |
-| Emulator startup, text, voice, provider and action smoke | No APK or emulator | BLOCKED, 0 executed |
+| Debug build and APK | Hosted assembly and receipt steps passed; artifact fields inaccessible here | PARTIALLY VERIFIED |
+| Unit and migration tests | 1,484 tests, one failure on prior run; current run also failed | BLOCKED |
+| Lint | Passed on prior run, failed before report on current run | BLOCKED pending diagnosis |
+| Emulator startup and instrumentation | API 26 and API 36 jobs passed on current run; detailed reports inaccessible here | PARTIALLY VERIFIED |
 | Real provider and Galaxy S24 tests | No device/credentials in this task | PLANNED, 0 executed |
 | Security permission audit | Manifest and selected source paths inspected | PARTIALLY VERIFIED |
 
@@ -69,4 +78,4 @@ No latency, RAM, battery, thermal, wake recall or false wake metrics were measur
 
 ## Risks and AME-001 handoff
 
-Priority risks are broad Android permissions, cloud-capable SpeechRecognizer wake path, Accessibility side effects, provider fallback privacy, transitive/model licenses and unverified buildability. First resolve distribution/SDK access and run the original debug build, tests, lint and emulator smoke. Capture APK SHA-256 and package metadata. Then review permissions and plan AME-001 local wake work. Independent `com.zarro.ame` identity remains a separate reviewable change after the original baseline passes. AME-000 G0 remains **BLOCKED**.
+Priority risks are broad Android permissions, cloud-capable SpeechRecognizer wake path, Accessibility side effects, provider fallback privacy, transitive/model licenses and the failing unit/lint jobs. Resolve the failing lifecycle test and lint result from accessible evidence, then capture APK SHA-256 and package metadata. Independent `com.zarro.ame` identity remains a separate reviewable change after the original baseline passes. AME-000 G0 remains **BLOCKED**.
