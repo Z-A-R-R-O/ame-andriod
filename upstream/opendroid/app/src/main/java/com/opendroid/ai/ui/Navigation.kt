@@ -350,13 +350,16 @@ fun MainDashboard(
 
     Scaffold(
         bottomBar = {
-            NavigationBar(
-                containerColor = AppTheme.colors.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.75.dp, AppTheme.colors.borderColor),
-                tonalElevation = 0.dp
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = AppTheme.colors.borderColor.copy(alpha = 0.7f)
+                )
+                NavigationBar(
+                    containerColor = AppTheme.colors.surface,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                    tonalElevation = 0.dp
+                ) {
                 tabs.forEach { tab ->
                     val isSelected = currentTab == tab
                     val iconScale by animateFloatAsState(
@@ -400,6 +403,7 @@ fun MainDashboard(
                         )
                     )
                 }
+            }
             }
         },
         containerColor = AppTheme.colors.background

@@ -76,8 +76,9 @@ data class LLMConfig(
     val cloudSpeechModel: String = SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL,
     val cloudSpeechProviderKeyName: String = "OpenAI",
     val voiceOutputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO,
-    val ttsSpeechRate: Float = 0.96f,
-    val ttsSpeechPitch: Float = 1.04f,
+    val voiceProfileId: String = com.opendroid.ai.core.voice.KokoroVoiceProfile.DEFAULT.id,
+    val ttsSpeechRate: Float = com.opendroid.ai.core.voice.KokoroModelSpec.DEFAULT_SPEED,
+    val ttsSpeechPitch: Float = 1.02f,
     val ttsPreferredVoiceName: String = "",
     val isDarkMode: Boolean = true,
     val lastModelFetch: Map<String, Long> = emptyMap(), // Provider -> last fetch timestamp

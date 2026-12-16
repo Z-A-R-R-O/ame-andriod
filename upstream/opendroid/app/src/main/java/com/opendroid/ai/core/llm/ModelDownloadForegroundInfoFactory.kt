@@ -32,7 +32,7 @@ internal object ModelDownloadForegroundInfoFactory {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Model download in progress")
-            .setContentText("OpenDroid is downloading an on-device model.")
+            .setContentText("Ame is downloading an on-device model.")
             .setContentIntent(openAppIntent)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setOngoing(true)

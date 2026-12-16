@@ -50,10 +50,14 @@ import com.opendroid.ai.data.models.OllamaTimeout
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
+import com.opendroid.ai.core.voice.KokoroModelSpec
+import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelAvailability
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
@@ -135,10 +139,20 @@ fun SettingsScreen(
     val speechModelAvailability by viewModel.speechModelAvailability.collectAsState()
     val speechDownloadProgress by viewModel.speechDownloadProgress.collectAsState()
     val speechModelError by viewModel.speechModelError.collectAsState()
+    val voiceModelAvailability by viewModel.voiceModelAvailability.collectAsState()
+    val voiceDownloadProgress by viewModel.voiceDownloadProgress.collectAsState()
+    val voiceModelError by viewModel.voiceModelError.collectAsState()
+    val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
+    val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
 
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedCategory = selectedCategoryName?.let { name ->
         SettingsCategory.entries.firstOrNull { it.name == name }
+    }
+    LaunchedEffect(selectedCategory) {
+        if (selectedCategory == SettingsCategory.VOICE || selectedCategory == SettingsCategory.LOCAL_MODELS) {
+            viewModel.refreshVoiceState()
+        }
     }
     BackHandler(enabled = selectedCategory != null) {
         selectedCategoryName = null
@@ -1972,6 +1986,225 @@ fun SettingsScreen(
             }
             }
 
+            // Signature Voice (Operation White: Kokoro-82M INT8 + Verified Device Fallback Previews)
+            if (selectedCategory == SettingsCategory.VOICE) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, BorderColor, RoundedCornerShape(14.dp)),
+                    colors = CardDefaults.cardColors(containerColor = CardBackground)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val isKokoroReady = voiceModelAvailability is VoiceModelAvailability.Installed
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Ame Signature Voice · Ame White",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "${KokoroModelSpec.DISPLAY_NAME} · ${KokoroModelSpec.LICENSE}",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            Text(
+                                text = when (voiceModelAvailability) {
+                                    is VoiceModelAvailability.Installed -> "Offline Ready"
+                                    is VoiceModelAvailability.Corrupted -> "Needs Repair"
+                                    VoiceModelAvailability.NotInstalled -> "Not Installed"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isKokoroReady) AppTheme.colors.accentSuccess else TextSecondary
+                            )
+                        }
+
+                        if (voiceDownloadProgress != null) {
+                            val prog = voiceDownloadProgress!!
+                            Text(
+                                text = "${prog.stageLabel} ${(prog.fraction * 100).toInt()}%",
+                                fontSize = 11.sp,
+                                color = AccentCyan
+                            )
+                            LinearProgressIndicator(
+                                progress = { prog.fraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            TextButton(onClick = { viewModel.cancelKokoroVoiceDownload() }) {
+                                Text("Cancel", color = AccentRed, fontSize = 12.sp)
+                            }
+                        } else if (!isKokoroReady) {
+                            Text(
+                                text = "Optional offline neural voice (~126 MB archive / ~210 MB unpacked, SHA-256 verified). Until downloaded, Ame speaks with your best verified device offline voice.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                            Button(
+                                onClick = { viewModel.downloadKokoroVoiceModel(consentConfirmed = true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Download Ame White (126 MB)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "SHA-256 verified · Runs offline via Sherpa-ONNX",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { viewModel.deleteKokoroVoiceModel() }) {
+                                    Text(
+                                        text = "Remove",
+                                        color = AccentRed,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!voiceModelError.isNullOrBlank()) {
+                            Text(
+                                text = voiceModelError.orEmpty(),
+                                fontSize = 11.sp,
+                                color = AccentRed
+                            )
+                        }
+
+                        // Kokoro Speaker Presets (Ame White default, af_bella, af_sky)
+                        Text(
+                            text = "Signature Voice Presets",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        KokoroVoiceProfile.entries.forEach { profile ->
+                            val selected = config.voiceProfileId == profile.id
+                            val previewing = previewingVoiceKey == profile.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) AccentCyan.copy(alpha = 0.08f) else Color.Transparent)
+                                    .clickable { viewModel.updateVoiceProfileId(profile.id) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (selected) "${profile.displayName} · Selected" else profile.displayName,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) AccentCyan else TextPrimary
+                                    )
+                                    Text(
+                                        text = profile.subtitle,
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                if (isKokoroReady) {
+                                    TextButton(
+                                        onClick = {
+                                            if (previewing) viewModel.stopVoicePreview()
+                                            else viewModel.previewVoiceOption(profile.id)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (previewing) "Stop" else "Preview",
+                                            fontSize = 12.sp,
+                                            color = AccentCyan
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Device Offline Fallback Voices (Enumerated directly from OS TTS with Previews)
+                        val fallbackCandidates = remember(availableLocalVoices) {
+                            availableLocalVoices.take(6)
+                        }
+                        if (fallbackCandidates.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Device Offline Fallback Voices (${fallbackCandidates.size} shown)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = LocalVoiceCatalog.METADATA_HONESTY_NOTE,
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                            fallbackCandidates.forEach { v ->
+                                val isSelectedFallback = config.ttsPreferredVoiceName == v.name ||
+                                    (config.ttsPreferredVoiceName.isBlank() && v.isProposedDefault)
+                                val previewing = previewingVoiceKey == v.name
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelectedFallback) BorderColor.copy(alpha = 0.35f) else Color.Transparent)
+                                        .clickable { viewModel.updatePreferredTtsVoice(v.name) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = buildString {
+                                                append(v.displayLabel)
+                                                if (v.isProposedDefault && config.ttsPreferredVoiceName.isBlank()) append(" · Proposed Fallback")
+                                                else if (isSelectedFallback) append(" · Selected")
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = TextPrimary
+                                        )
+                                        Text(
+                                            text = "${v.name} · Q${v.quality} · Offline",
+                                            fontSize = 10.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            if (previewing) viewModel.stopVoicePreview()
+                                            else viewModel.previewVoiceOption(v.name)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (previewing) "Stop" else "Preview",
+                                            fontSize = 11.sp,
+                                            color = AccentCyan
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+
             // ElevenLabs Voice Synthesis Card
             if (selectedCategory == SettingsCategory.VOICE) {
             item {
@@ -2549,8 +2782,9 @@ fun SettingsScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(
                                     VoiceOutputProvider.AUTO to "Auto",
-                                    VoiceOutputProvider.LOCAL_ANDROID to "On-device",
-                                    VoiceOutputProvider.ELEVENLABS to "ElevenLabs"
+                                    VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
+                                    VoiceOutputProvider.LOCAL_ANDROID to "Device",
+                                    VoiceOutputProvider.ELEVENLABS to "Cloud"
                                 ).forEach { (vp, short) ->
                                     FilterChip(
                                         selected = config.voiceOutputProvider == vp,

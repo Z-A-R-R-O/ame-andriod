@@ -99,6 +99,28 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/OpenDroidApp.kt",
         "app/src/main/java/com/opendroid/ai/core/voice/TextToSpeechEngine.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/OperationButterQualificationTest.kt",
+        # AME-001 PULSE-08 Operation True Self & Operation White (Kokoro-82M)
+        "app/src/main/java/com/opendroid/ai/accessibility/OpenDroidAccessibilityService.kt",
+        "app/src/main/java/com/opendroid/ai/core/agent/AgentLoop.kt",
+        "app/src/main/java/com/opendroid/ai/core/agent/ReEvaluationEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/LLMProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/LLMProviderFactory.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/ModelDownloadForegroundInfoFactory.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/prompts/PlanningPrompts.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/prompts/ReEvalPrompts.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/prompts/SystemPrompts.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/GeminiProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/GemmaProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/LiteRTLMProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/OpenRouterProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/personality/AmeIdentityCore.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/LocalVoiceCatalog.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SherpaKokoroTtsEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpokenTextPreparer.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/VoiceModelManager.kt",
+        "app/src/test/java/com/opendroid/ai/core/personality/AmeIdentityCoreAndVoiceTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/SherpaKokoroTtsInstrumentedTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/TtsVoiceInventoryInstrumentationTest.kt",
     }
 )
 

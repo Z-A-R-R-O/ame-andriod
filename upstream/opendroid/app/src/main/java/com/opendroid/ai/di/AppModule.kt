@@ -25,8 +25,10 @@ import com.opendroid.ai.core.voice.CloudWhisperSpeechProvider
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.LocalWhisperSpeechProvider
 import com.opendroid.ai.core.voice.MicPermissionChecker
+import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
 import com.opendroid.ai.core.voice.OfflineWhisperDecoderPort
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
+import com.opendroid.ai.core.voice.SherpaKokoroTtsEngine
 import com.opendroid.ai.core.voice.SherpaSileroVad
 import com.opendroid.ai.core.voice.SherpaWhisperDecoder
 import com.opendroid.ai.core.voice.SpeechModelManager
@@ -35,6 +37,7 @@ import com.opendroid.ai.core.voice.SpeechRecognitionPort
 import com.opendroid.ai.core.voice.TextToSpeechEngine
 import com.opendroid.ai.core.voice.TextToSpeechPort
 import com.opendroid.ai.core.voice.VadPort
+import com.opendroid.ai.core.voice.VoiceModelManager
 import com.opendroid.ai.core.voice.WakeWordEnginePort
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.toSpeechRecognitionOptions
@@ -247,11 +250,37 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideVoiceModelManager(
+        @ApplicationContext context: Context,
+        okHttpClient: OkHttpClient,
+        kokoroTts: dagger.Lazy<OfflineKokoroTtsPort>
+    ): VoiceModelManager = VoiceModelManager(
+        context = context,
+        okHttpClient = okHttpClient,
+        onBeforeDeleteModel = {
+            kokoroTts.get().unload()
+        }
+    )
+
+    @Provides
+    @Singleton
+    fun provideOfflineKokoroTtsPort(
+        voiceModelManager: VoiceModelManager
+    ): OfflineKokoroTtsPort = SherpaKokoroTtsEngine(voiceModelManager)
+
+    @Provides
+    @Singleton
     fun provideTextToSpeechPort(
         @ApplicationContext context: Context,
         settingsRepository: SettingsRepository,
-        okHttpClient: OkHttpClient
-    ): TextToSpeechPort = TextToSpeechEngine(context, settingsRepository, okHttpClient)
+        okHttpClient: OkHttpClient,
+        kokoroTts: OfflineKokoroTtsPort
+    ): TextToSpeechPort = TextToSpeechEngine(
+        context = context,
+        settingsRepository = settingsRepository,
+        client = okHttpClient,
+        kokoroTts = kokoroTts
+    )
 
     @Provides
     @Singleton

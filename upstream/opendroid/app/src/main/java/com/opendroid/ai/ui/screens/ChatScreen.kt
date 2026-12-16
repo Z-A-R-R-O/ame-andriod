@@ -46,6 +46,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -57,6 +58,7 @@ import com.opendroid.ai.core.agent.PlanApprovalSummary
 import com.opendroid.ai.core.agent.guidance
 import com.opendroid.ai.core.agent.primaryAction
 import com.opendroid.ai.core.agent.title
+import com.opendroid.ai.core.personality.AmeIdentityCore
 import com.opendroid.ai.core.personality.AmePersonality
 import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.LogicalAudioOwner
@@ -371,7 +373,7 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 80.dp)
+                    .padding(bottom = 84.dp)
             ) {
                 // Messages List
                 LazyColumn(
@@ -380,8 +382,8 @@ fun ChatScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
                 ) {
                     if (history.isEmpty() && visibleAgentState is AgentState.Idle && chatError == null) {
                         item(key = "chat-empty-state") {
@@ -490,19 +492,19 @@ fun ChatScreen(
                 }
             }
 
-            // Bottom Input Section with Orb overlay
+            // Bottom Input Section with serene AURA Orb
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(
                         brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, DarkBackground),
+                            colors = listOf(Color.Transparent, DarkBackground.copy(alpha = 0.96f), DarkBackground),
                             startY = 0f,
-                            endY = 50f
+                            endY = 42f
                         )
                     )
-                    .padding(16.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (editingMessageId != null) {
@@ -593,7 +595,7 @@ fun ChatScreen(
                             state = audioSnapshot.state,
                             isMicActive = audioSnapshot.isMicActive,
                             micRmsFlow = viewModel.micRmsLevel,
-                            size = 52.dp,
+                            size = 44.dp,
                             onClick = {
                                 if (isListening) {
                                     // True cancel: no final result will be delivered for this
@@ -615,17 +617,17 @@ fun ChatScreen(
                             }
                         )
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
 
                         // Text Input Field / Live Transcript Area
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 56.dp, max = 120.dp)
-                                .clip(RoundedCornerShape(28.dp))
+                                .heightIn(min = 48.dp, max = 112.dp)
+                                .clip(RoundedCornerShape(24.dp))
                                 .background(CardBackground)
-                                .border(1.dp, BorderColor, RoundedCornerShape(28.dp))
-                                .padding(horizontal = 16.dp),
+                                .border(0.75.dp, BorderColor.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+                                .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (isListening) {
@@ -675,7 +677,7 @@ fun ChatScreen(
                                 IconButton(
                                     onClick = { submitInput() },
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .background(TextPrimary)
                                 ) {
@@ -773,7 +775,7 @@ fun AgentStatusSubtitle(state: AgentState, runningElsewhere: Boolean = false) {
             is AgentState.Thinking -> "Analyzing intent & planning..."
             is AgentState.PlanProposed -> "Requires Plan Approval"
             is AgentState.ExecutingPlan -> "Executing: ${state.currentStepDesc}"
-            is AgentState.Speaking -> "Speaking: ${state.text.take(30)}..."
+            is AgentState.Speaking -> "Speaking aloud"
             is AgentState.Error -> "Execution Error"
         }
     }
@@ -796,6 +798,8 @@ fun AgentStatusSubtitle(state: AgentState, runningElsewhere: Boolean = false) {
         text = text,
         fontSize = 11.sp,
         color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         fontFamily = FontFamily.SansSerif
     )
 }
@@ -812,13 +816,14 @@ fun ChatBubble(
     val bubbleColor = if (isAgent) {
         CardBackground
     } else {
-        if (AppTheme.colors.isDark) Color(0xFF1E1E22) else Color(0xFFF1F3F5)
+        if (AppTheme.colors.isDark) Color(0xFF182130) else Color(0xFFEAF2FF)
     }
-    val bubbleBorder = if (isAgent) {
-        BorderColor
-    } else {
-        if (AppTheme.colors.isDark) Color(0xFF2E2E34) else Color(0xFFE2E8F0)
-    }
+    val bubbleShape = RoundedCornerShape(
+        topStart = 18.dp,
+        topEnd = 18.dp,
+        bottomStart = if (isAgent) 6.dp else 18.dp,
+        bottomEnd = if (isAgent) 18.dp else 6.dp
+    )
     val textColor = TextPrimary
     val timeFormat = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
 
@@ -859,47 +864,25 @@ fun ChatBubble(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = if (isAgent) Arrangement.Start else Arrangement.End
         ) {
+            val secondaryProviderLabel = if (isAgent) {
+                AmeIdentityCore.formatSecondaryModelLabel(message.modelBadge)
+            } else {
+                ""
+            }
             Column(
                 modifier = Modifier
-                    .widthIn(max = 340.dp)
-                    .clip(
-                        RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
-                            bottomStart = if (isAgent) 4.dp else 18.dp,
-                            bottomEnd = if (isAgent) 18.dp else 4.dp
-                        )
-                    )
+                    .widthIn(max = 296.dp)
+                    .clip(bubbleShape)
                     .background(bubbleColor)
-                    .border(
-                        1.dp,
-                        bubbleBorder,
-                        RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
-                            bottomStart = if (isAgent) 4.dp else 18.dp,
-                            bottomEnd = if (isAgent) 18.dp else 4.dp
-                        )
+                    .then(
+                        if (isAgent) {
+                            Modifier.border(0.5.dp, BorderColor.copy(alpha = 0.65f), bubbleShape)
+                        } else {
+                            Modifier
+                        }
                     )
-                    .padding(14.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                if (isAgent && message.modelBadge != null) {
-                    val displayName = when (message.modelBadge) {
-                        "Gemma 4 (On-device)" -> "ON-DEVICE (AI CORE)"
-                        "On-Device AI" -> "ON-DEVICE AI"
-                        "LiteRT-LM (On-device)" -> "ON-DEVICE (LITERT)"
-                        else -> message.modelBadge.uppercase(Locale.getDefault())
-                    }
-                    Text(
-                        text = displayName,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentCyan,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                }
-
                 val clipboardManager = LocalClipboardManager.current
                 val renderedText = if (isAgent) {
                     AmeMarkdown.parse(
@@ -914,54 +897,72 @@ fun ChatBubble(
                     text = renderedText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = textColor,
-                    lineHeight = 21.sp
+                    lineHeight = 20.sp
                 )
-                
+
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
-                    modifier = Modifier.align(Alignment.End),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy message",
-                        tint = TextSecondary,
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clickable {
-                                clipboardManager.setText(AnnotatedString(message.text))
-                            }
-                    )
-                    // Edit / Retry affordance on user messages
-                    if (!isAgent && onEditRequested != null) {
+                    if (secondaryProviderLabel.isNotEmpty()) {
+                        Text(
+                            text = secondaryProviderLabel,
+                            fontSize = 10.sp,
+                            color = TextSecondary.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit message",
-                            tint = TextSecondary,
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy message",
+                            tint = TextSecondary.copy(alpha = 0.8f),
                             modifier = Modifier
                                 .size(14.dp)
-                                .clickable { onEditRequested(message) }
+                                .clickable {
+                                    clipboardManager.setText(AnnotatedString(message.text))
+                                }
                         )
-                        if (viewModel != null && context != null) {
+                        // Edit / Retry affordance on user messages
+                        if (!isAgent && onEditRequested != null) {
                             Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Retry message",
-                                tint = TextSecondary,
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit message",
+                                tint = TextSecondary.copy(alpha = 0.8f),
                                 modifier = Modifier
                                     .size(14.dp)
-                                    .clickable {
-                                        viewModel.editAndResend(message.id, message.text, context)
-                                    }
+                                    .clickable { onEditRequested(message) }
                             )
+                            if (viewModel != null && context != null) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Retry message",
+                                    tint = TextSecondary.copy(alpha = 0.8f),
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable {
+                                            viewModel.editAndResend(message.id, message.text, context)
+                                        }
+                                )
+                            }
                         }
+                        Text(
+                            text = timeFormat.format(Date(message.timestamp)),
+                            fontSize = 10.sp,
+                            color = TextSecondary.copy(alpha = 0.72f)
+                        )
                     }
-                    Text(
-                        text = timeFormat.format(Date(message.timestamp)),
-                        fontSize = 10.sp,
-                        color = TextSecondary
-                    )
                 }
             }
         }

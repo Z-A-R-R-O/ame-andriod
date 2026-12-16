@@ -162,7 +162,11 @@ class GemmaProvider @Inject constructor(
                 3 -> { /* Ready */ }
             }
 
-            val systemPrompt = "You are an autonomous AI agent for Android."
+            val systemPrompt = com.opendroid.ai.core.personality.AmeIdentityCore.buildIdentityHeader(
+                activeProvider = name,
+                activeModel = spec?.id,
+                compact = true
+            )
             val prompt = buildPrompt(systemPrompt, messages, tools, spec, 512)
 
             val contentRequest = generateContentRequest(TextPart(prompt)) {

@@ -1,9 +1,10 @@
 package com.opendroid.ai.core.llm.prompts
 
 import com.opendroid.ai.core.agent.ActionSchema
+import com.opendroid.ai.core.personality.AmeIdentityCore
 
 object SystemPrompts {
-    const val BASE_SYSTEM_PROMPT = """You are OpenDroid, an advanced autonomous AI agent running on Android. You have full control of this device and access to the user's memory and context.
+    val BASE_SYSTEM_PROMPT = """${AmeIdentityCore.buildIdentityHeader(compact = false)}
 
 Your capabilities:
 - Execute any Android action (calls, messages, apps, system)
@@ -60,7 +61,8 @@ Device state: {battery, wifi, location}"""
 
         return """
             SECTION A: IDENTITY & ROLE
-            You are OpenDroid, a highly capable autonomous AI assistant running on Android. You translate user requests into structured action plans or conversational responses.
+            ${AmeIdentityCore.buildIdentityHeader(compact = false)}
+            Translate user requests into structured action plans or clear conversational responses.
 
             SECTION B: AVAILABLE ACTIONS — STRICT SCHEMA
             You have exactly $actionCount actions available. These are the ONLY action names allowed.

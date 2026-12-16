@@ -286,8 +286,10 @@ dependencies {
     // LiteRT-LM: On-device LLM inference fallback (no AI Core dependency)
     implementation 'com.google.ai.edge.litertlm:litertlm-android:0.14.0'
 
-    // Offline on-device keyword spotting runtime (Sherpa-ONNX 2.0.4, Apache-2.0)
+    // Offline on-device keyword spotting & Kokoro neural TTS runtime (Sherpa-ONNX 2.0.4, Apache-2.0)
     implementation files('libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar')
+    // Checksum-verified Kokoro tar.bz2 extraction (Apache-2.0)
+    implementation 'org.apache.commons:commons-compress:1.27.1'
 
     // Testing
     testImplementation 'junit:junit:4.13.2'

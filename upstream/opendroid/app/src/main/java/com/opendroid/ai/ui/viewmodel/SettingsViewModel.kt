@@ -51,12 +51,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.voice.InstalledVoiceDescriptor
+import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.ModelDownloadProgress
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelAvailability
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechModelManager
 import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.VoiceDownloadProgress
+import com.opendroid.ai.core.voice.VoiceModelAvailability
+import com.opendroid.ai.core.voice.VoiceModelManager
 import com.opendroid.ai.core.voice.VoiceOutputProvider
 import kotlin.coroutines.coroutineContext
 
@@ -73,6 +81,8 @@ class SettingsViewModel private constructor(
     private val appSettingsStore: AppSettingsStore,
     private val mcpConfigStore: McpConfigStore,
     private val speechModelManager: SpeechModelManager?,
+    private val voiceModelManager: VoiceModelManager?,
+    private val audioCoordinator: AudioSessionCoordinator?,
     @Suppress("UNUSED_PARAMETER") hasSpeechManager: Boolean
 ) : ViewModel() {
 
@@ -88,7 +98,9 @@ class SettingsViewModel private constructor(
         providerCredentialStore: ProviderCredentialStore,
         appSettingsStore: AppSettingsStore,
         mcpConfigStore: McpConfigStore,
-        speechModelManager: SpeechModelManager
+        speechModelManager: SpeechModelManager,
+        voiceModelManager: VoiceModelManager,
+        audioCoordinator: AudioSessionCoordinator
     ) : this(
         context = context,
         settingsRepository = settingsRepository,
@@ -101,6 +113,8 @@ class SettingsViewModel private constructor(
         appSettingsStore = appSettingsStore,
         mcpConfigStore = mcpConfigStore,
         speechModelManager = speechModelManager,
+        voiceModelManager = voiceModelManager,
+        audioCoordinator = audioCoordinator,
         hasSpeechManager = true
     )
 
@@ -127,6 +141,8 @@ class SettingsViewModel private constructor(
         appSettingsStore = appSettingsStore,
         mcpConfigStore = mcpConfigStore,
         speechModelManager = null,
+        voiceModelManager = null,
+        audioCoordinator = null,
         hasSpeechManager = false
     )
 
@@ -138,6 +154,21 @@ class SettingsViewModel private constructor(
 
     private val _speechModelError = MutableStateFlow<String?>(null)
     val speechModelError: StateFlow<String?> = _speechModelError.asStateFlow()
+
+    val voiceModelAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.availability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
+    val voiceDownloadProgress: StateFlow<VoiceDownloadProgress?> =
+        voiceModelManager?.downloadProgress ?: MutableStateFlow(null)
+
+    private val _voiceModelError = MutableStateFlow<String?>(null)
+    val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
+
+    private val _availableLocalVoices = MutableStateFlow<List<InstalledVoiceDescriptor>>(emptyList())
+    val availableLocalVoices: StateFlow<List<InstalledVoiceDescriptor>> = _availableLocalVoices.asStateFlow()
+
+    private val _previewingVoiceKey = MutableStateFlow<String?>(null)
+    val previewingVoiceKey: StateFlow<String?> = _previewingVoiceKey.asStateFlow()
 
     private val _huggingFaceToken = MutableStateFlow("")
     val huggingFaceToken: StateFlow<String> = _huggingFaceToken
@@ -1077,6 +1108,76 @@ class SettingsViewModel private constructor(
     fun deleteSpeechModel(modelId: SpeechModelId) {
         speechModelManager?.deleteModel(modelId)
         _speechModelError.value = null
+    }
+
+    fun refreshVoiceState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            voiceModelManager?.refreshAvailability()
+            val installedVoices = runCatching { audioCoordinator?.getInstalledLocalVoices().orEmpty() }.getOrDefault(emptyList())
+            _availableLocalVoices.value = installedVoices
+        }
+        viewModelScope.launch {
+            audioCoordinator?.snapshot?.collect { snap ->
+                if (snap.state != AudioSessionState.SPEAKING && _previewingVoiceKey.value != null) {
+                    _previewingVoiceKey.value = null
+                }
+            }
+        }
+    }
+
+    fun downloadKokoroVoiceModel(consentConfirmed: Boolean) {
+        val mgr = voiceModelManager ?: return
+        _voiceModelError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mgr.downloadKokoroModel(consentConfirmed)
+            if (res.isFailure) {
+                _voiceModelError.value = res.exceptionOrNull()?.message ?: "Voice download failed"
+            }
+        }
+    }
+
+    fun cancelKokoroVoiceDownload() {
+        voiceModelManager?.cancelActiveDownload()
+    }
+
+    fun deleteKokoroVoiceModel() {
+        voiceModelManager?.deleteModel()
+        _voiceModelError.value = null
+    }
+
+    fun updateVoiceProfileId(profileId: String) {
+        val normalized = KokoroVoiceProfile.fromId(profileId).id
+        _llmConfig.value = _llmConfig.value.copy(voiceProfileId = normalized)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(voiceProfileId = stored.voiceProfileId) }
+            ) { current ->
+                current.copy(voiceProfileId = normalized)
+            }
+        }
+    }
+
+    fun updatePreferredTtsVoice(voiceName: String) {
+        val trimmed = voiceName.trim()
+        _llmConfig.value = _llmConfig.value.copy(ttsPreferredVoiceName = trimmed)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(ttsPreferredVoiceName = stored.ttsPreferredVoiceName) }
+            ) { current ->
+                current.copy(ttsPreferredVoiceName = trimmed)
+            }
+        }
+    }
+
+    fun previewVoiceOption(voiceKeyOrName: String, sampleText: String = LocalVoiceCatalog.DEFAULT_PREVIEW_SAMPLE) {
+        val coord = audioCoordinator ?: return
+        _previewingVoiceKey.value = voiceKeyOrName
+        coord.previewLocalVoice(voiceName = voiceKeyOrName, sampleText = sampleText)
+    }
+
+    fun stopVoicePreview() {
+        _previewingVoiceKey.value = null
+        audioCoordinator?.stopSpeaking()
     }
 
     fun updateDarkMode(enabled: Boolean) {

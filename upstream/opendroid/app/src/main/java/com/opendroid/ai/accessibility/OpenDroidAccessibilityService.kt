@@ -25,6 +25,8 @@ import com.opendroid.ai.R
 import com.opendroid.ai.core.agent.AgentLoop
 import com.opendroid.ai.core.agent.AgentState
 import com.opendroid.ai.core.service.OpenDroidService
+import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.data.repository.SettingsRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +52,9 @@ class OpenDroidAccessibilityService : AccessibilityService() {
 
     @Inject
     lateinit var settingsRepository: SettingsRepository
+
+    @Inject
+    lateinit var audioSessionCoordinator: AudioSessionCoordinator
 
     @Inject
     lateinit var nodeTraversal: AccessibilityNodeTraversal
@@ -120,7 +125,13 @@ class OpenDroidAccessibilityService : AccessibilityService() {
 
         serviceScope.launch {
             agentLoop.agentState.collectLatest { state ->
-                floatingView?.updateState(state)
+                floatingView?.updateAgentState(state)
+            }
+        }
+
+        serviceScope.launch {
+            audioSessionCoordinator.snapshot.collectLatest { snap ->
+                floatingView?.updateAudioState(snap.state)
             }
         }
     }
@@ -172,7 +183,8 @@ class OpenDroidAccessibilityService : AccessibilityService() {
         }
 
         val view = FloatingWidgetView(this)
-        view.updateState(agentLoop.agentState.value)
+        view.updateAgentState(agentLoop.agentState.value)
+        view.updateAudioState(audioSessionCoordinator.snapshot.value.state)
         floatingView = view
 
         // Draw layer: renders the icon, including its animated glow, which can reach the
@@ -363,65 +375,88 @@ class OpenDroidAccessibilityService : AccessibilityService() {
         }
     }
 
-    inner class FloatingWidgetView(context: Context) : android.widget.ImageView(context) {
+    enum class FloatingPresenceMode {
+        IDLE,
+        LISTENING,
+        THINKING,
+        SPEAKING,
+        INTERRUPTED
+    }
 
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var pulseRadius = 0f
-        private var pulseAlpha = 255
-        private var state: AgentState = AgentState.Idle
+    /**
+     * Minimalist circular AURA presence indicator for floating accessibility mode.
+     * Replaces the inherited OpenDroid robot icon and bright neon borders.
+     */
+    inner class FloatingWidgetView(context: Context) : View(context) {
+
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private var breathPhase = 0.25f
+        private var agentState: AgentState = AgentState.Idle
+        private var audioState: AudioSessionState = AudioSessionState.DISABLED
+        private var presenceMode: FloatingPresenceMode = FloatingPresenceMode.IDLE
 
         private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1500
+            duration = 2400
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             addUpdateListener { animation ->
-                val value = animation.animatedValue as Float
-                pulseRadius = value * dpToPx(8f)
-                pulseAlpha = ((1f - value) * 150).toInt()
+                breathPhase = animation.animatedValue as Float
                 invalidate()
             }
         }
 
-        init {
-            setImageResource(R.drawable.bot)
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            val padding = dpToPx(12)
-            setPadding(padding, padding, padding, padding)
+        fun updateAgentState(newState: AgentState) {
+            if (agentState == newState) return
+            agentState = newState
+            recomputeMode()
         }
 
-        fun updateState(newState: AgentState) {
-            if (this.state == newState) return
-            this.state = newState
+        fun updateAudioState(newAudioState: AudioSessionState) {
+            if (audioState == newAudioState) return
+            audioState = newAudioState
+            recomputeMode()
+        }
+
+        private fun recomputeMode() {
+            val next = when {
+                audioState == AudioSessionState.INTERRUPTED -> FloatingPresenceMode.INTERRUPTED
+                audioState == AudioSessionState.LISTENING ||
+                    audioState == AudioSessionState.WAKE_DETECTED ||
+                    agentState is AgentState.Listening -> FloatingPresenceMode.LISTENING
+                audioState == AudioSessionState.SPEAKING ||
+                    agentState is AgentState.Speaking -> FloatingPresenceMode.SPEAKING
+                audioState == AudioSessionState.THINKING ||
+                    audioState == AudioSessionState.TRANSCRIBING ||
+                    agentState is AgentState.Thinking ||
+                    agentState is AgentState.ExecutingPlan -> FloatingPresenceMode.THINKING
+                else -> FloatingPresenceMode.IDLE
+            }
+            if (presenceMode == next) return
+            presenceMode = next
 
             animator.cancel()
-            when (newState) {
-                is AgentState.Thinking -> {
-                    animator.duration = 600
-                    animator.repeatMode = ValueAnimator.RESTART
-                }
-                is AgentState.Listening -> {
-                    animator.duration = 1000
-                    animator.repeatMode = ValueAnimator.REVERSE
-                }
-                is AgentState.Speaking -> {
-                    animator.duration = 800
-                    animator.repeatMode = ValueAnimator.REVERSE
-                }
-                else -> {
-                    animator.duration = 2000
-                    animator.repeatMode = ValueAnimator.REVERSE
-                }
+            when (presenceMode) {
+                FloatingPresenceMode.THINKING -> animator.duration = 1150L
+                FloatingPresenceMode.LISTENING -> animator.duration = 1400L
+                FloatingPresenceMode.SPEAKING -> animator.duration = 900L
+                FloatingPresenceMode.INTERRUPTED -> animator.duration = 1800L
+                FloatingPresenceMode.IDLE -> animator.duration = 2800L
             }
-            if (isAttachedToWindow) {
+            if (isAttachedToWindow && presenceMode != FloatingPresenceMode.IDLE) {
                 animator.start()
+            } else {
+                breathPhase = 0.2f
             }
             invalidate()
         }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            animator.start()
+            if (presenceMode != FloatingPresenceMode.IDLE) {
+                animator.start()
+            }
         }
 
         override fun onDetachedFromWindow() {
@@ -432,42 +467,45 @@ class OpenDroidAccessibilityService : AccessibilityService() {
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-            val radius = (width / 2f) - dpToPx(8f)
+            val maxRadius = (minOf(width, height) / 2f) - dpToPx(6f)
+            if (maxRadius <= 0f) return
 
-            // Draw cyber grey background circle
-            paint.color = "#121216".toColorInt()
-            paint.style = Paint.Style.FILL
-            canvas.drawCircle(cx, cy, radius, paint)
-
-            // Draw center logo
-            super.onDraw(canvas)
-
-            // Draw glow border
-            val color = when (state) {
-                is AgentState.Idle -> "#FFFFFF".toColorInt() // Platinum pure white
-                is AgentState.Listening -> "#FF3B30".toColorInt() // Pulsing red
-                is AgentState.Thinking -> "#00F0FF".toColorInt() // Cyan
-                is AgentState.Speaking -> "#007AFF".toColorInt() // Neon blue
-                is AgentState.ExecutingPlan -> "#38BDF8".toColorInt() // Sky sapphire
-                else -> "#FFFFFF".toColorInt()
+            val accentColor = when (presenceMode) {
+                FloatingPresenceMode.IDLE -> "#64748B".toColorInt()        // Serene slate
+                FloatingPresenceMode.LISTENING -> "#60A5FA".toColorInt()   // Soft AURA cobalt
+                FloatingPresenceMode.THINKING -> "#818CF8".toColorInt()    // Soft indigo
+                FloatingPresenceMode.SPEAKING -> "#34D399".toColorInt()    // Calm emerald
+                FloatingPresenceMode.INTERRUPTED -> "#F59E0B".toColorInt() // Warm amber
             }
 
-            paint.color = color
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dpToPx(3f)
-
-            // Draw main border ring
-            canvas.drawCircle(cx, cy, radius, paint)
-
-            // Draw glowing pulse ring
-            glowPaint.color = color
-            glowPaint.style = Paint.Style.STROKE
-
-            if (state is AgentState.Listening || state is AgentState.Thinking || state is AgentState.Speaking) {
-                glowPaint.strokeWidth = dpToPx(1.5f)
-                glowPaint.alpha = pulseAlpha
-                canvas.drawCircle(cx, cy, radius + pulseRadius, glowPaint)
+            // Soft subtle ambient halo when active (no heavy glowing borders).
+            if (presenceMode != FloatingPresenceMode.IDLE) {
+                haloPaint.color = accentColor
+                haloPaint.alpha = (22 + (breathPhase * 22)).toInt()
+                canvas.drawCircle(cx, cy, maxRadius * (0.86f + breathPhase * 0.12f), haloPaint)
             }
+
+            // Subtle frosted slate disc.
+            val discRadius = maxRadius * 0.72f
+            fillPaint.color = "#131720".toColorInt()
+            fillPaint.alpha = 236
+            canvas.drawCircle(cx, cy, discRadius, fillPaint)
+
+            // Fine hairline circular ring.
+            strokePaint.color = accentColor
+            strokePaint.strokeWidth = dpToPx(1.5f)
+            strokePaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 125 else 210
+            canvas.drawCircle(cx, cy, discRadius, strokePaint)
+
+            // Minimalist Ame inner presence ring & calm center dot (replacing robot icon).
+            val innerRingRadius = discRadius * (0.42f + if (presenceMode == FloatingPresenceMode.IDLE) 0f else breathPhase * 0.08f)
+            strokePaint.strokeWidth = dpToPx(1.25f)
+            strokePaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 150 else 235
+            canvas.drawCircle(cx, cy, innerRingRadius, strokePaint)
+
+            fillPaint.color = accentColor
+            fillPaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 190 else 255
+            canvas.drawCircle(cx, cy, discRadius * 0.14f, fillPaint)
         }
     }
 

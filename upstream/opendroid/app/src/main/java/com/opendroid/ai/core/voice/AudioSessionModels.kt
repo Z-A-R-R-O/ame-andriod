@@ -155,6 +155,12 @@ interface SpeechRecognitionPort {
 interface TextToSpeechPort {
     var onCompletionListener: ((utteranceId: String) -> Unit)?
     fun speak(text: String, utteranceId: String = java.util.UUID.randomUUID().toString()): String
+    fun speakLocalPreview(
+        text: String,
+        voiceName: String? = null,
+        utteranceId: String = java.util.UUID.randomUUID().toString()
+    ): String = speak(text, utteranceId)
+    suspend fun listInstalledLocalVoices(): List<InstalledVoiceDescriptor> = emptyList()
     fun stop()
     fun destroy()
 }

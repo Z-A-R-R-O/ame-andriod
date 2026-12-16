@@ -429,6 +429,34 @@ class AudioSessionCoordinator(
     }
 
     /**
+     * Speaks a strictly offline local voice preview through the coordinator so wake detection
+     * stays paused and Emergency Stop / Stop Speaking cancel the preview immediately.
+     */
+    fun previewLocalVoice(
+        voiceName: String?,
+        sampleText: String = LocalVoiceCatalog.DEFAULT_PREVIEW_SAMPLE,
+        utteranceId: String = UUID.randomUUID().toString()
+    ): String {
+        var acceptedId = ""
+        runSerialized {
+            if (emergencyStopped) {
+                emergencyStopped = false
+            }
+            acceptedId = speakInternalLocked(
+                text = sampleText,
+                utteranceId = utteranceId,
+                nextAction = null,
+                voiceOverrideName = voiceName,
+                forceLocalPreview = true
+            )
+        }
+        return acceptedId
+    }
+
+    suspend fun getInstalledLocalVoices(): List<InstalledVoiceDescriptor> =
+        ttsEngine.listInstalledLocalVoices()
+
+    /**
      * Stops active speech synthesis/playback and disarms any queued approval listen.
      */
     fun stopSpeaking() = runSerialized {
@@ -829,7 +857,9 @@ class AudioSessionCoordinator(
     private fun speakInternalLocked(
         text: String,
         utteranceId: String,
-        nextAction: PostSpeechAction?
+        nextAction: PostSpeechAction?,
+        voiceOverrideName: String? = null,
+        forceLocalPreview: Boolean = false
     ): String {
         if (emergencyStopped) {
             return ""
@@ -871,7 +901,11 @@ class AudioSessionCoordinator(
             listeningMode = null,
             priority = AudioPriority.SPEECH_OUTPUT
         )
-        return ttsEngine.speak(text, utteranceId)
+        return if (forceLocalPreview) {
+            ttsEngine.speakLocalPreview(text, voiceOverrideName, utteranceId)
+        } else {
+            ttsEngine.speak(text, utteranceId)
+        }
     }
 
     private fun completeSpeechTurnLocked(utteranceId: String) {

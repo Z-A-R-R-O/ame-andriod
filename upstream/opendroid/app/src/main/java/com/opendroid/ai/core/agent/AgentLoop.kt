@@ -895,22 +895,16 @@ class AgentLoop @Inject constructor(
         try {
             val provider = llmProviderFactory.getActiveProvider()
             val relevantContext = memoryManager.getRelevantContext(userMsg.text)
-            val autoModeLabel = settingsRepository.llmConfig.first().approvalSettings().mode.name
+            val llmConfig = settingsRepository.llmConfig.first()
+            val autoModeLabel = llmConfig.approvalSettings().mode.name
+            val resolvedModel = llmConfig.selectedModelFor(ProviderCatalog.canonicalName(provider.name))
 
-            val systemPrompt = """
-                You are OpenDroid, a friendly and helpful Android AI assistant.
-                Talk like a real person — warm, casual, and natural. Avoid sounding robotic.
-                Keep your answers short and to the point, but feel free to be friendly.
-                
-                You can control this Android device: open apps, set alarms, toggle WiFi/Bluetooth/flashlight, send messages, make calls, and more. If someone asks you to do something, just do it or let them know you can help.
-                
-                Never dump raw error messages or technical details. If something goes wrong, say it simply and suggest what to do next.
-
-                Plan auto-approval mode is currently: $autoModeLabel (OFF = every plan needs manual approval, AUTO = allowlisted plans run automatically, YOLO = plans run automatically except destructive actions, which still need confirmation). You cannot change this mode; the user changes it in Settings or via the chat mode chip.
-                
-                Context about user and device state:
-                $relevantContext
-            """.trimIndent()
+            val systemPrompt = com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
+                autoModeLabel = autoModeLabel,
+                relevantContext = relevantContext,
+                activeProvider = provider.name,
+                activeModel = resolvedModel
+            )
 
             val lastMsgs = conversationRepository.getLastMessages(sessionId, 10).map { msg ->
                 val withImage = if (msg.id == userMsg.id) {

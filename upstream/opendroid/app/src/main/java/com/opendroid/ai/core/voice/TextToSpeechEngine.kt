@@ -30,7 +30,8 @@ class TextToSpeechEngine(
     private val settingsRepository: SettingsRepository,
     private val client: OkHttpClient = OkHttpClient(),
     private val elevenLabsBaseUrl: String = "https://api.elevenlabs.io",
-    dispatcher: CoroutineDispatcher = Dispatchers.IO
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val kokoroTts: OfflineKokoroTtsPort? = null
 ) : TextToSpeech.OnInitListener, TextToSpeechPort {
 
     private var tts: TextToSpeech? = null
@@ -108,32 +109,150 @@ class TextToSpeechEngine(
     fun getAvailableLocalVoices(): List<String> =
         tts?.voices
             ?.asSequence()
-            ?.filter { !it.isNetworkConnectionRequired }
+            ?.filter { !it.isNetworkConnectionRequired && !it.features.orEmpty().contains("notInstalled") }
             ?.map { it.name }
             ?.sorted()
             ?.toList()
             ?: emptyList()
 
+    override suspend fun listInstalledLocalVoices(): List<InstalledVoiceDescriptor> {
+        if (!isInitialized) {
+            val ready = withTimeoutOrNull(1800L) {
+                ensureLocalTtsCreated().await()
+            } ?: false
+            if (!ready) return emptyList()
+        }
+        val enginePkg = runCatching { tts?.defaultEngine }.getOrNull().orEmpty().ifBlank { "android.speech.tts" }
+        val rawVoices = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            tts?.voices.orEmpty().toList()
+        }
+        val installedOffline = rawVoices
+            .filter { voice ->
+                !voice.isNetworkConnectionRequired &&
+                    !voice.features.orEmpty().contains("notInstalled")
+            }
+            .map { voice ->
+                val tag = voice.locale?.toLanguageTag().orEmpty()
+                InstalledVoiceDescriptor(
+                    name = voice.name,
+                    enginePackage = enginePkg,
+                    localeTag = tag,
+                    displayLabel = LocalVoiceCatalog.friendlyDisplayName(voice.name, tag),
+                    quality = voice.quality,
+                    latency = voice.latency,
+                    isNetworkRequired = voice.isNetworkConnectionRequired,
+                    isInstalled = true,
+                    isProposedDefault = false
+                )
+            }
+
+        val proposedDefaultName = LocalVoiceCatalog.selectBestVoice(
+            voices = installedOffline,
+            userPreferredVoiceName = ""
+        )?.name
+
+        val priorityIndex = LocalVoiceCatalog.PROPOSED_LOCAL_PRIORITY
+            .withIndex()
+            .associate { it.value to it.index }
+
+        return installedOffline
+            .map { desc -> desc.copy(isProposedDefault = desc.name == proposedDefaultName) }
+            .sortedWith(
+                compareBy<InstalledVoiceDescriptor>(
+                    { priorityIndex[it.name] ?: Int.MAX_VALUE },
+                    { !it.localeTag.startsWith("en", ignoreCase = true) },
+                    { it.name.endsWith("-language") },
+                    { it.localeTag },
+                    { it.name }
+                )
+            )
+    }
+
     /**
      * Speaks [text] and returns [utteranceId], which [onCompletionListener] receives when
      * this utterance, and not some other one, finishes.
      */
-    override fun speak(text: String, utteranceId: String): String {
+    override fun speak(text: String, utteranceId: String): String =
+        executeSpeak(
+            rawText = text,
+            utteranceId = utteranceId,
+            forceLocal = false,
+            voiceOverrideName = null
+        )
+
+    override fun speakLocalPreview(text: String, voiceName: String?, utteranceId: String): String =
+        executeSpeak(
+            rawText = text,
+            utteranceId = utteranceId,
+            forceLocal = true,
+            voiceOverrideName = voiceName
+        )
+
+    private fun executeSpeak(
+        rawText: String,
+        utteranceId: String,
+        forceLocal: Boolean,
+        voiceOverrideName: String?
+    ): String {
+        val preparedText = SpokenTextPreparer.prepareForSpeech(rawText)
         val speechGeneration = generation.get()
+        if (preparedText.isBlank()) {
+            mainHandler.post {
+                if (generation.get() == speechGeneration) {
+                    onCompletionListener?.invoke(utteranceId)
+                }
+            }
+            return utteranceId
+        }
+
         scope.launch {
             staleClipCleanup.join()
             val config = settingsRepository.llmConfig.first()
             val apiKey = config.elevenLabsApiKey
-            val voiceId = config.elevenLabsVoiceId.ifEmpty { "21m00Tcm4TlvDq8ikWAM" } // default Rachel voice
-            val tryElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID && apiKey.isNotEmpty()
+            val voiceId = config.elevenLabsVoiceId.ifEmpty { "21m00Tcm4TlvDq8ikWAM" }
+            val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(preparedText)
+            val requestedOverride = voiceOverrideName?.trim().orEmpty()
+            val requestedKokoroProfile = KokoroVoiceProfile.entries.firstOrNull {
+                it.id == requestedOverride || it.speakerKey == requestedOverride
+            }
+            val isExplicitAndroidPreview = requestedOverride.isNotEmpty() && requestedKokoroProfile == null
+
+            val tryElevenLabs = !forceLocal &&
+                !isExplicitAndroidPreview &&
+                config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
+                config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
+                apiKey.isNotEmpty()
 
             if (tryElevenLabs) {
                 try {
-                    val success = playElevenLabsTts(text, apiKey, voiceId, utteranceId, speechGeneration)
+                    val success = playElevenLabsTts(preparedText, apiKey, voiceId, utteranceId, speechGeneration)
                     if (success) return@launch
-                } catch (e: Exception) {
-                    // Fallback to local TTS if ElevenLabs fails
+                } catch (_: Exception) {
+                    // Fallback to local Kokoro / Android TTS if ElevenLabs fails or is offline
                 }
+            }
+
+            // Primary Offline Signature Voice: Kokoro-82M INT8 (Ame White af_heart by default)
+            val tryKokoro = !isExplicitAndroidPreview &&
+                detectedLang == null &&
+                config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
+                kokoroTts != null &&
+                kokoroTts.isModelAvailable()
+
+            if (tryKokoro && generation.get() == speechGeneration) {
+                val targetProfile = requestedKokoroProfile ?: KokoroVoiceProfile.fromId(config.voiceProfileId)
+                val played = kokoroTts.speakStreaming(
+                    text = preparedText,
+                    speakerId = targetProfile.speakerId,
+                    speed = config.ttsSpeechRate
+                ) { _ ->
+                    mainHandler.post {
+                        if (generation.get() == speechGeneration) {
+                            onCompletionListener?.invoke(utteranceId)
+                        }
+                    }
+                }
+                if (played) return@launch
             }
 
             // Lazy-init local Android TTS only when needed, avoiding eager IPC binding at startup.
@@ -158,14 +277,37 @@ class TextToSpeechEngine(
                     tts?.let { engine ->
                         engine.setSpeechRate(config.ttsSpeechRate.coerceIn(0.6f, 1.8f))
                         engine.setPitch(config.ttsSpeechPitch.coerceIn(0.6f, 1.6f))
-                        val preferred = config.ttsPreferredVoiceName.trim()
-                        if (preferred.isNotEmpty()) {
-                            engine.voices?.firstOrNull { it.name == preferred }?.let { v ->
+                        val enginePkg = runCatching { engine.defaultEngine }.getOrNull().orEmpty()
+                        val descriptors = engine.voices.orEmpty().map { v ->
+                            val tag = v.locale?.toLanguageTag().orEmpty()
+                            InstalledVoiceDescriptor(
+                                name = v.name,
+                                enginePackage = enginePkg,
+                                localeTag = tag,
+                                displayLabel = tag,
+                                quality = v.quality,
+                                latency = v.latency,
+                                isNetworkRequired = v.isNetworkConnectionRequired,
+                                isInstalled = !v.features.orEmpty().contains("notInstalled")
+                            )
+                        }
+                        val requestedOverride = voiceOverrideName?.trim().orEmpty()
+                        val chosen = if (requestedOverride.isNotEmpty()) {
+                            descriptors.firstOrNull { it.name == requestedOverride && it.isInstalled && !it.isNetworkRequired }
+                        } else {
+                            LocalVoiceCatalog.selectBestVoice(
+                                voices = descriptors,
+                                userPreferredVoiceName = config.ttsPreferredVoiceName,
+                                detectedLanguageTag = SpokenTextPreparer.detectSpokenLanguageTag(preparedText)
+                            )
+                        }
+                        chosen?.let { desc ->
+                            engine.voices?.firstOrNull { it.name == desc.name }?.let { v ->
                                 engine.voice = v
                             }
                         }
                     }
-                    val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    val result = tts?.speak(preparedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                     if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
                         onCompletionListener?.invoke(utteranceId)
                     }
@@ -288,6 +430,7 @@ class TextToSpeechEngine(
         generation.incrementAndGet()
         inFlightCall?.cancel()
         scope.coroutineContext.cancelChildren()
+        kokoroTts?.stop()
         tts?.stop()
         synchronized(playerLock) { releasePlayerLocked() }
     }
@@ -299,6 +442,7 @@ class TextToSpeechEngine(
         initDeferred?.complete(false)
         initDeferred = null
         isInitialized = false
+        kokoroTts?.unload()
         tts?.shutdown()
         tts = null
         synchronized(playerLock) { releasePlayerLocked() }

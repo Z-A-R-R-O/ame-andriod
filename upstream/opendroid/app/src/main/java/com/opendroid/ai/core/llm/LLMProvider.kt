@@ -38,7 +38,10 @@ interface LLMProvider : AIProvider {
         messages: List<ChatMessage>,
         tools: List<ToolDefinition>
     ): Flow<StreamChunk> {
-        val systemPrompt = "You are an autonomous AI agent for Android."
+        val systemPrompt = com.opendroid.ai.core.personality.AmeIdentityCore.buildIdentityHeader(
+            activeProvider = name,
+            compact = false
+        )
         val request = LLMRequest(
             systemPrompt = systemPrompt,
             messages = messages,

@@ -193,7 +193,11 @@ class LiteRTLMProvider @Inject constructor(
             val modelPath = getModelFilePath(spec)
             checkModelReady(modelPath, spec)
 
-            val systemPrompt = "You are an autonomous AI agent for Android."
+            val systemPrompt = com.opendroid.ai.core.personality.AmeIdentityCore.buildIdentityHeader(
+                activeProvider = name,
+                activeModel = spec.id,
+                compact = true
+            )
             val prompt = buildPrompt(systemPrompt, messages, tools, spec, 512)
 
             val result = invokeLiteRTInference(modelPath, spec, prompt, 2000, 0.7f)

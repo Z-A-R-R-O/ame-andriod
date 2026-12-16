@@ -63,8 +63,9 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
  */
 @Serializable
 enum class VoiceOutputProvider(val label: String) {
-    AUTO("Auto (ElevenLabs if keyed, else Local TTS)"),
-    LOCAL_ANDROID("On-Device Android TTS"),
+    AUTO("Auto (Ame White Offline)"),
+    KOKORO_NEURAL("Ame White (Kokoro Neural)"),
+    LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")
 }
 

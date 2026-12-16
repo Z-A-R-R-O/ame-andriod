@@ -10,6 +10,9 @@ import com.opendroid.ai.core.llm.error.SecretRegistry
 import com.opendroid.ai.core.llm.providers.*
 import com.opendroid.ai.core.llm.providers.HybridOnDeviceProvider
 import com.opendroid.ai.core.llm.providers.LiteRTLMProvider
+import com.opendroid.ai.core.personality.AmeIdentityCore
+import com.opendroid.ai.core.security.ProfileStoreResult
+import com.opendroid.ai.core.security.UserProfileStore
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.selectedModelFor
 import com.opendroid.ai.data.repository.SettingsRepository
@@ -25,7 +28,7 @@ import javax.inject.Provider
 import javax.inject.Singleton
 
 @Singleton
-class LLMProviderFactory @Inject constructor(
+class LLMProviderFactory private constructor(
     private val claudeProvider: Provider<ClaudeProvider>,
     private val openAIProvider: Provider<OpenAIProvider>,
     private val geminiProvider: Provider<GeminiProvider>,
@@ -46,8 +49,108 @@ class LLMProviderFactory @Inject constructor(
     private val onDeviceLatencyTracker: OnDeviceLatencyTracker,
     private val actionDispatcher: dagger.Lazy<ActionDispatcher>,
     private val intentClassifier: dagger.Lazy<IntentClassifier>,
-    private val deviceStateProvider: DeviceStateProvider
+    private val deviceStateProvider: DeviceStateProvider,
+    private val userProfileStore: dagger.Lazy<UserProfileStore>?,
+    @Suppress("UNUSED_PARAMETER") hasProfileStore: Boolean
 ) {
+
+    @Inject
+    constructor(
+        claudeProvider: Provider<ClaudeProvider>,
+        openAIProvider: Provider<OpenAIProvider>,
+        geminiProvider: Provider<GeminiProvider>,
+        mistralProvider: Provider<MistralProvider>,
+        groqProvider: Provider<GroqProvider>,
+        ollamaProvider: Provider<OllamaProvider>,
+        openRouterProvider: Provider<OpenRouterProvider>,
+        togetherAIProvider: Provider<TogetherAIProvider>,
+        cohereProvider: Provider<CohereProvider>,
+        deepSeekProvider: Provider<DeepSeekProvider>,
+        copilotProvider: Provider<CopilotProvider>,
+        opencodeGoProvider: Provider<OpencodeGoProvider>,
+        customOpenAIProvider: Provider<CustomOpenAIProvider>,
+        gemmaProvider: Provider<GemmaProvider>,
+        liteRTLMProvider: Provider<LiteRTLMProvider>,
+        hybridOnDeviceProvider: Provider<HybridOnDeviceProvider>,
+        settingsRepository: SettingsRepository,
+        onDeviceLatencyTracker: OnDeviceLatencyTracker,
+        actionDispatcher: dagger.Lazy<ActionDispatcher>,
+        intentClassifier: dagger.Lazy<IntentClassifier>,
+        deviceStateProvider: DeviceStateProvider,
+        userProfileStore: dagger.Lazy<UserProfileStore>
+    ) : this(
+        claudeProvider = claudeProvider,
+        openAIProvider = openAIProvider,
+        geminiProvider = geminiProvider,
+        mistralProvider = mistralProvider,
+        groqProvider = groqProvider,
+        ollamaProvider = ollamaProvider,
+        openRouterProvider = openRouterProvider,
+        togetherAIProvider = togetherAIProvider,
+        cohereProvider = cohereProvider,
+        deepSeekProvider = deepSeekProvider,
+        copilotProvider = copilotProvider,
+        opencodeGoProvider = opencodeGoProvider,
+        customOpenAIProvider = customOpenAIProvider,
+        gemmaProvider = gemmaProvider,
+        liteRTLMProvider = liteRTLMProvider,
+        hybridOnDeviceProvider = hybridOnDeviceProvider,
+        settingsRepository = settingsRepository,
+        onDeviceLatencyTracker = onDeviceLatencyTracker,
+        actionDispatcher = actionDispatcher,
+        intentClassifier = intentClassifier,
+        deviceStateProvider = deviceStateProvider,
+        userProfileStore = userProfileStore,
+        hasProfileStore = true
+    )
+
+    constructor(
+        claudeProvider: Provider<ClaudeProvider>,
+        openAIProvider: Provider<OpenAIProvider>,
+        geminiProvider: Provider<GeminiProvider>,
+        mistralProvider: Provider<MistralProvider>,
+        groqProvider: Provider<GroqProvider>,
+        ollamaProvider: Provider<OllamaProvider>,
+        openRouterProvider: Provider<OpenRouterProvider>,
+        togetherAIProvider: Provider<TogetherAIProvider>,
+        cohereProvider: Provider<CohereProvider>,
+        deepSeekProvider: Provider<DeepSeekProvider>,
+        copilotProvider: Provider<CopilotProvider>,
+        opencodeGoProvider: Provider<OpencodeGoProvider>,
+        customOpenAIProvider: Provider<CustomOpenAIProvider>,
+        gemmaProvider: Provider<GemmaProvider>,
+        liteRTLMProvider: Provider<LiteRTLMProvider>,
+        hybridOnDeviceProvider: Provider<HybridOnDeviceProvider>,
+        settingsRepository: SettingsRepository,
+        onDeviceLatencyTracker: OnDeviceLatencyTracker,
+        actionDispatcher: dagger.Lazy<ActionDispatcher>,
+        intentClassifier: dagger.Lazy<IntentClassifier>,
+        deviceStateProvider: DeviceStateProvider
+    ) : this(
+        claudeProvider = claudeProvider,
+        openAIProvider = openAIProvider,
+        geminiProvider = geminiProvider,
+        mistralProvider = mistralProvider,
+        groqProvider = groqProvider,
+        ollamaProvider = ollamaProvider,
+        openRouterProvider = openRouterProvider,
+        togetherAIProvider = togetherAIProvider,
+        cohereProvider = cohereProvider,
+        deepSeekProvider = deepSeekProvider,
+        copilotProvider = copilotProvider,
+        opencodeGoProvider = opencodeGoProvider,
+        customOpenAIProvider = customOpenAIProvider,
+        gemmaProvider = gemmaProvider,
+        liteRTLMProvider = liteRTLMProvider,
+        hybridOnDeviceProvider = hybridOnDeviceProvider,
+        settingsRepository = settingsRepository,
+        onDeviceLatencyTracker = onDeviceLatencyTracker,
+        actionDispatcher = actionDispatcher,
+        intentClassifier = intentClassifier,
+        deviceStateProvider = deviceStateProvider,
+        userProfileStore = null,
+        hasProfileStore = false
+    )
 
     private val planningRequestRewriter = PlanningRequestRewriter(
         classifyComplexity = { intentClassifier.get().classifyComplexity(it) },
@@ -85,7 +188,10 @@ class LLMProviderFactory @Inject constructor(
         return WrappedLLMProvider(
             delegate = rawProvider,
             configProvider = { settingsRepository.llmConfig.first() },
-            requestRewriter = planningRequestRewriter::rewrite
+            requestRewriter = planningRequestRewriter::rewrite,
+            userNameProvider = {
+                (userProfileStore?.get()?.read() as? ProfileStoreResult.Success)?.value?.name
+            }
         )
     }
 
@@ -175,7 +281,8 @@ class WrappedLLMProvider(
     private val delegate: LLMProvider,
     private val configProvider: suspend () -> LLMConfig,
     private val requestRewriter: (LLMRequest) -> LLMRequest = { it },
-    private val retryRuntime: RetryRuntime = RetryRuntime()
+    private val retryRuntime: RetryRuntime = RetryRuntime(),
+    private val userNameProvider: () -> String? = { null }
 ) : LLMProvider {
     override val name: String get() = delegate.name
     override val availableModels: List<String> get() = delegate.availableModels
@@ -256,7 +363,17 @@ class WrappedLLMProvider(
             throw LLMErrorMapper.requestInvalid(provider, model)
         }
 
-        return requestRewriter(request).copy(
+        val rewritten = requestRewriter(request)
+        val ownerName = runCatching { userNameProvider() }.getOrNull()
+        val enforcedPrompt = AmeIdentityCore.enforceIdentityPrompt(
+            rawPrompt = rewritten.systemPrompt,
+            activeProvider = provider,
+            activeModel = model,
+            userName = ownerName,
+            compact = ProviderCatalog.isOnDevice(provider)
+        )
+        return rewritten.copy(
+            systemPrompt = enforcedPrompt,
             model = model,
             providerConfig = ProviderRequestConfig(apiKey = apiKey, endpoint = endpoint)
         )
