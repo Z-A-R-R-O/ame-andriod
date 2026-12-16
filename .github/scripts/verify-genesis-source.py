@@ -59,6 +59,21 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/androidTest/assets/wake_eval/v1_pos_ah_meh_1.wav",
         "app/src/androidTest/assets/wake_eval/v1_pos_hey_ah_meh.wav",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/SherpaOnnxWakeEngineInstrumentedTest.kt",
+        # AME-001 PULSE-05 multilingual speech intelligence & Operation Feather
+        "app/src/main/assets/vad/silero_vad.int8.onnx",
+        "app/src/main/java/com/opendroid/ai/core/voice/CloudWhisperSpeechProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/LocalWhisperSpeechProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/RoutedSpeechRecognitionEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SherpaOnnxSpeechEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpeechModelManager.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpeechRecognitionModels.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/SpeechRoutingAndModelTest.kt",
+        "app/src/androidTest/assets/asr_eval/en_02.wav",
+        "app/src/androidTest/assets/asr_eval/hi_01.wav",
+        "app/src/androidTest/assets/asr_eval/mix_en_hi.wav",
+        "app/src/androidTest/assets/asr_eval/ta_01.wav",
+        "app/src/androidTest/assets/asr_eval/tl_01.wav",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/SherpaOnnxSpeechEngineInstrumentedTest.kt",
     }
 )
 

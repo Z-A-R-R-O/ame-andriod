@@ -6,6 +6,10 @@ import com.opendroid.ai.core.llm.AIModel
 import com.opendroid.ai.core.llm.ClaudeModelCatalog
 import com.opendroid.ai.core.llm.ProviderCatalog
 import com.opendroid.ai.core.llm.OnDeviceLatencyProfile
+import com.opendroid.ai.core.voice.SpeechModelId
+import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.SpeechRecognitionOptions
+import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.WakeEngineConfig
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
@@ -63,6 +67,18 @@ data class LLMConfig(
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.BALANCED,
     val wakeCooldownMs: Long = WakeEngineConfig.DEFAULT_COOLDOWN_MS,
     val playWakeGreeting: Boolean = false,
+    val speechProviderMode: SpeechProviderMode = SpeechProviderMode.AUTO,
+    val speechLanguageCode: String = "",
+    val speechModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
+    val speechCustomVocabulary: List<String> = listOf("Ame", "Zarro"),
+    val allowCloudSpeechFallback: Boolean = false,
+    val cloudSpeechEndpoint: String = SpeechRecognitionOptions.DEFAULT_CLOUD_ENDPOINT,
+    val cloudSpeechModel: String = SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL,
+    val cloudSpeechProviderKeyName: String = "OpenAI",
+    val voiceOutputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO,
+    val ttsSpeechRate: Float = 0.96f,
+    val ttsSpeechPitch: Float = 1.04f,
+    val ttsPreferredVoiceName: String = "",
     val isDarkMode: Boolean = true,
     val lastModelFetch: Map<String, Long> = emptyMap(), // Provider -> last fetch timestamp
     val modelCache: Map<String, List<AIModel>> = emptyMap() // Provider -> cached AIModels list
@@ -75,6 +91,19 @@ fun LLMConfig.toWakeEngineConfig(): WakeEngineConfig = WakeEngineConfig(
     sensitivity = wakeSensitivity,
     cooldownMs = wakeCooldownMs.coerceIn(500L, 10_000L)
 )
+
+fun LLMConfig.toSpeechRecognitionOptions(isNetworkConnected: Boolean = true): SpeechRecognitionOptions =
+    SpeechRecognitionOptions(
+        mode = speechProviderMode,
+        languageCode = speechLanguageCode,
+        selectedModelId = speechModelId,
+        customVocabulary = speechCustomVocabulary,
+        allowCloudFallback = allowCloudSpeechFallback,
+        cloudEndpointUrl = cloudSpeechEndpoint.ifBlank { SpeechRecognitionOptions.DEFAULT_CLOUD_ENDPOINT },
+        cloudModel = cloudSpeechModel.ifBlank { SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL },
+        cloudApiKey = apiKeys[cloudSpeechProviderKeyName].orEmpty(),
+        isNetworkConnected = isNetworkConnected
+    )
 
 /** Bounds for the user-set Ollama read/write timeout, in seconds. */
 object OllamaTimeout {

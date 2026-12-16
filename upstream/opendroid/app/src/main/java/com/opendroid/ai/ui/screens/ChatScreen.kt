@@ -507,11 +507,17 @@ fun ChatScreen(
                                     .background(if (audioSnapshot.isMicActive) AccentRed else AccentCyan)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
+                            val backendTag = when (audioSnapshot.activeSpeechBackend) {
+                                com.opendroid.ai.core.voice.ActiveSpeechBackend.LOCAL_WHISPER -> " (Local Offline)"
+                                com.opendroid.ai.core.voice.ActiveSpeechBackend.CLOUD_WHISPER -> " (Cloud)"
+                                com.opendroid.ai.core.voice.ActiveSpeechBackend.ANDROID_SYSTEM -> " (System)"
+                                com.opendroid.ai.core.voice.ActiveSpeechBackend.NONE -> ""
+                            }
                             val audioStatusLabel = when {
                                 audioSnapshot.state == AudioSessionState.SPEAKING -> "Ame speaking"
-                                audioSnapshot.logicalOwner == LogicalAudioOwner.WAKE_STANDBY -> "Wake standby active"
-                                audioSnapshot.state == AudioSessionState.TRANSCRIBING -> "Transcribing audio"
-                                else -> "Microphone active"
+                                audioSnapshot.logicalOwner == LogicalAudioOwner.WAKE_STANDBY -> "Wake standby active (Local)"
+                                audioSnapshot.state == AudioSessionState.TRANSCRIBING -> "Transcribing audio$backendTag"
+                                else -> "Microphone active$backendTag"
                             }
                             Text(
                                 text = audioStatusLabel,

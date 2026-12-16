@@ -79,6 +79,15 @@ class TextToSpeechEngine(
         }
     }
 
+    fun getAvailableLocalVoices(): List<String> =
+        tts?.voices
+            ?.asSequence()
+            ?.filter { !it.isNetworkConnectionRequired }
+            ?.map { it.name }
+            ?.sorted()
+            ?.toList()
+            ?: emptyList()
+
     /**
      * Speaks [text] and returns [utteranceId], which [onCompletionListener] receives when
      * this utterance, and not some other one, finishes.
@@ -90,8 +99,9 @@ class TextToSpeechEngine(
             val config = settingsRepository.llmConfig.first()
             val apiKey = config.elevenLabsApiKey
             val voiceId = config.elevenLabsVoiceId.ifEmpty { "21m00Tcm4TlvDq8ikWAM" } // default Rachel voice
+            val tryElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID && apiKey.isNotEmpty()
 
-            if (apiKey.isNotEmpty()) {
+            if (tryElevenLabs) {
                 try {
                     val success = playElevenLabsTts(text, apiKey, voiceId, utteranceId, speechGeneration)
                     if (success) return@launch
@@ -104,6 +114,16 @@ class TextToSpeechEngine(
             // ElevenLabs fetch fails, and must not turn into local speech.
             if (isInitialized && generation.get() == speechGeneration) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    tts?.let { engine ->
+                        engine.setSpeechRate(config.ttsSpeechRate.coerceIn(0.6f, 1.8f))
+                        engine.setPitch(config.ttsSpeechPitch.coerceIn(0.6f, 1.6f))
+                        val preferred = config.ttsPreferredVoiceName.trim()
+                        if (preferred.isNotEmpty()) {
+                            engine.voices?.firstOrNull { it.name == preferred }?.let { v ->
+                                engine.voice = v
+                            }
+                        }
+                    }
                     val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                     if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
                         onCompletionListener?.invoke(utteranceId)

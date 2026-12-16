@@ -19,6 +19,7 @@ import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.ListeningMode
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
+import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.VoiceApprovalIntent
 import com.opendroid.ai.core.voice.VoiceApprovalParser
 import com.opendroid.ai.data.models.toWakeEngineConfig
@@ -49,6 +50,9 @@ class OpenDroidService : Service() {
 
     @Inject
     lateinit var localWakeWordDetector: LocalWakeWordDetector
+
+    @Inject
+    lateinit var routedSpeechEngine: RoutedSpeechRecognitionEngine
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var foregroundStarted = false
@@ -142,7 +146,7 @@ class OpenDroidService : Service() {
 
         mcpServer.start()
 
-        // Monitor wake configuration (opt-in toggle, phrase, pronunciation, sensitivity, cooldown).
+        // Monitor wake & speech routing configuration dynamically.
         serviceScope.launch {
             settingsRepository.llmConfig.collectLatest { config ->
                 localWakeWordDetector.updateConfig(config.toWakeEngineConfig())
@@ -150,6 +154,18 @@ class OpenDroidService : Service() {
                     if (config.playWakeGreeting) "Ame listening." else ""
                 )
                 audioSessionCoordinator.setWakeWordEnabled(!config.showFloatingButton)
+                audioSessionCoordinator.updateSpeechBackendStatus(
+                    mode = config.speechProviderMode,
+                    backend = routedSpeechEngine.diagnostics.value.activeBackend
+                )
+            }
+        }
+
+        // Surface concrete speech recognition backend (Local / Cloud / System) to AudioSessionCoordinator.
+        serviceScope.launch {
+            routedSpeechEngine.diagnostics.collectLatest { diag ->
+                val mode = audioSessionCoordinator.snapshot.value.speechProviderMode
+                audioSessionCoordinator.updateSpeechBackendStatus(mode, diag.activeBackend)
             }
         }
 

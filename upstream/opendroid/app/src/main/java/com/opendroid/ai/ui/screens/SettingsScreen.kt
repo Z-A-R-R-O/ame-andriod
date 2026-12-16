@@ -40,6 +40,11 @@ import com.opendroid.ai.data.models.OllamaTimeout
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
+import com.opendroid.ai.core.voice.SpeechLanguage
+import com.opendroid.ai.core.voice.SpeechModelAvailability
+import com.opendroid.ai.core.voice.SpeechModelId
+import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
 import com.opendroid.ai.core.voice.WakeSensitivity
@@ -2128,6 +2133,216 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(BorderColor)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // Multilingual Speech Recognition & Offline Whisper Model Manager
+                        val modelAvailability by viewModel.speechModelAvailability.collectAsState()
+                        val downloadProgress by viewModel.speechDownloadProgress.collectAsState()
+                        val speechModelError by viewModel.speechModelError.collectAsState()
+                        var vocabText by remember(config.speechCustomVocabulary) {
+                            mutableStateOf(config.speechCustomVocabulary.joinToString(", "))
+                        }
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Multilingual Speech Recognition",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = config.speechProviderMode.summary,
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SpeechProviderMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = config.speechProviderMode == mode,
+                                        onClick = { viewModel.updateSpeechProviderMode(mode) },
+                                        label = {
+                                            val short = when (mode) {
+                                                SpeechProviderMode.AUTO -> "Auto"
+                                                SpeechProviderMode.LOCAL -> "Local"
+                                                SpeechProviderMode.SYSTEM -> "System"
+                                                SpeechProviderMode.CLOUD -> "Cloud"
+                                            }
+                                            Text(short, fontSize = 11.sp)
+                                        }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Speech Language",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    SpeechLanguage.AUTO to "Auto",
+                                    SpeechLanguage.ENGLISH to "EN",
+                                    SpeechLanguage.TAMIL to "TA",
+                                    SpeechLanguage.HINDI to "HI",
+                                    SpeechLanguage.TAGALOG to "TL"
+                                ).forEach { (lang, short) ->
+                                    FilterChip(
+                                        selected = config.speechLanguageCode.equals(lang.code, ignoreCase = true),
+                                        onClick = { viewModel.updateSpeechLanguageCode(lang.code) },
+                                        label = { Text(short, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Allow Cloud Fallback",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Disabled keeps Local mode strictly on-device.",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.allowCloudSpeechFallback,
+                                    onCheckedChange = { viewModel.updateAllowCloudSpeechFallback(it) }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Offline Whisper Models (Downloadable, MIT)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            if (speechModelError != null) {
+                                Text(
+                                    text = speechModelError.orEmpty(),
+                                    fontSize = 11.sp,
+                                    color = AccentRed,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            SpeechModelId.entries.forEach { mId ->
+                                val status = modelAvailability[mId] ?: SpeechModelAvailability.NotInstalled
+                                val activeDownload = downloadProgress?.takeIf { it.modelId == mId }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${mId.displayName} (${mId.totalBytes / (1024 * 1024)} MB)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (config.speechModelId == mId) AccentCyan else TextPrimary,
+                                            modifier = Modifier.clickable { viewModel.updateSpeechModelId(mId) }
+                                        )
+                                        val statusLabel = when {
+                                            activeDownload != null ->
+                                                "Downloading ${(activeDownload.fraction * 100).toInt()}%"
+                                            status is SpeechModelAvailability.Installed -> "Installed & SHA-256 verified"
+                                            status is SpeechModelAvailability.Corrupted -> "Corrupted: ${status.reason}"
+                                            else -> "Not downloaded"
+                                        }
+                                        Text(statusLabel, fontSize = 11.sp, color = TextSecondary)
+                                    }
+                                    if (activeDownload != null) {
+                                        TextButton(onClick = { viewModel.cancelSpeechModelDownload() }) {
+                                            Text("Cancel", fontSize = 11.sp, color = AccentRed)
+                                        }
+                                    } else if (status is SpeechModelAvailability.Installed) {
+                                        Row {
+                                            if (config.speechModelId != mId) {
+                                                TextButton(onClick = { viewModel.updateSpeechModelId(mId) }) {
+                                                    Text("Select", fontSize = 11.sp, color = AccentCyan)
+                                                }
+                                            }
+                                            TextButton(onClick = { viewModel.deleteSpeechModel(mId) }) {
+                                                Text("Remove", fontSize = 11.sp, color = AccentRed)
+                                            }
+                                        }
+                                    } else {
+                                        TextButton(onClick = {
+                                            viewModel.updateSpeechModelId(mId)
+                                            viewModel.downloadSpeechModel(mId, consentConfirmed = true)
+                                        }) {
+                                            Text("Download", fontSize = 11.sp, color = AccentCyan)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = vocabText,
+                                onValueChange = {
+                                    vocabText = it
+                                    viewModel.updateSpeechCustomVocabulary(it)
+                                },
+                                label = { Text("Custom Vocabulary (comma-separated)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Voice Output Provider & Personality (Rate ${"%.2f".format(config.ttsSpeechRate)}x, Pitch ${"%.2f".format(config.ttsSpeechPitch)})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    VoiceOutputProvider.AUTO to "Auto",
+                                    VoiceOutputProvider.LOCAL_ANDROID to "On-device",
+                                    VoiceOutputProvider.ELEVENLABS to "ElevenLabs"
+                                ).forEach { (vp, short) ->
+                                    FilterChip(
+                                        selected = config.voiceOutputProvider == vp,
+                                        onClick = { viewModel.updateVoiceOutputProvider(vp) },
+                                        label = { Text(short, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = config.ttsSpeechRate,
+                                onValueChange = { viewModel.updateTtsSpeechRate(it) },
+                                valueRange = 0.7f..1.4f
+                            )
+                            Slider(
+                                value = config.ttsSpeechPitch,
+                                onValueChange = { viewModel.updateTtsSpeechPitch(it) },
+                                valueRange = 0.8f..1.3f
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))

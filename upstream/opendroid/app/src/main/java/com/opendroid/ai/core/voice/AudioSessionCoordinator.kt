@@ -67,6 +67,8 @@ class AudioSessionCoordinator(
     private var emergencyStopped = false
     private var screenLocked = false
     private var batterySaverActive = false
+    private var speechProviderMode = SpeechProviderMode.AUTO
+    private var activeSpeechBackend = ActiveSpeechBackend.NONE
 
     private var currentPriority = AudioPriority.IDLE
     private var speechSessionToken = 0L
@@ -204,6 +206,15 @@ class AudioSessionCoordinator(
      */
     fun setWakeGreeting(greeting: String) = runSerialized {
         wakeGreetingText = greeting
+    }
+
+    /**
+     * Exposes current speech provider mode & active backend transparency to UI consumers.
+     */
+    fun updateSpeechBackendStatus(mode: SpeechProviderMode, backend: ActiveSpeechBackend) = runSerialized {
+        speechProviderMode = mode
+        activeSpeechBackend = backend
+        publishSnapshotLocked()
     }
 
     /**
@@ -957,6 +968,7 @@ class AudioSessionCoordinator(
         val onErr = { err: String -> serviceWakeErrorHandler?.invoke(err) ?: Unit }
 
         if (wakeGreetingText.isNotBlank()) {
+            wakeWordEngine.consumeLastWakeAudioTail()?.fill(0f)
             val greetingId = UUID.randomUUID().toString()
             speakInternalLocked(
                 text = wakeGreetingText,
@@ -964,6 +976,7 @@ class AudioSessionCoordinator(
                 nextAction = PostSpeechAction.StartVoiceQuery(onQuery = onQuery, onError = onErr)
             )
         } else {
+            speechEngine.acceptWakePreRoll(wakeWordEngine.consumeLastWakeAudioTail())
             startSpeechSessionLocked(
                 mode = ListeningMode.VOICE_QUERY,
                 logicalOwner = LogicalAudioOwner.VOICE_QUERY,
@@ -1260,7 +1273,9 @@ class AudioSessionCoordinator(
             hasAudioFocus = lastAudioFocusStatus == AudioFocusStatus.GRANTED,
             audioFocusStatus = lastAudioFocusStatus,
             audioRoute = lastRoute,
-            emergencyStopped = emergencyStopped
+            emergencyStopped = emergencyStopped,
+            speechProviderMode = speechProviderMode,
+            activeSpeechBackend = activeSpeechBackend
         )
     }
 
@@ -1272,7 +1287,9 @@ class AudioSessionCoordinator(
             hasAudioFocus = lastAudioFocusStatus == AudioFocusStatus.GRANTED,
             audioFocusStatus = lastAudioFocusStatus,
             audioRoute = lastRoute,
-            emergencyStopped = emergencyStopped
+            emergencyStopped = emergencyStopped,
+            speechProviderMode = speechProviderMode,
+            activeSpeechBackend = activeSpeechBackend
         )
     }
 

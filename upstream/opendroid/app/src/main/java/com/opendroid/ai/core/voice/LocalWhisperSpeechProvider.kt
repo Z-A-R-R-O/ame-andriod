@@ -1,0 +1,396 @@
+package com.opendroid.ai.core.voice
+
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * Genuine on-device speech recognition provider using bounded volatile PCM buffers,
+ * Silero VAD endpointing, and lazy-loaded multilingual Whisper INT8 inference.
+ */
+class LocalWhisperSpeechProvider(
+    private val audioSource: WakeAudioCaptureSource,
+    private val vadPort: VadPort,
+    private val whisperDecoder: OfflineWhisperDecoderPort,
+    private val modelManager: SpeechModelManager,
+    private val hasMicPermission: () -> Boolean,
+    private val workerExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "AmeLocalAsrWorker").apply { isDaemon = true }
+    }
+) : SpeechRecognitionProvider {
+
+    override val backend: ActiveSpeechBackend = ActiveSpeechBackend.LOCAL_WHISPER
+
+    private val lock = ReentrantLock()
+    private var activeSessionId: Long = 0L
+    private var isCapturing: Boolean = false
+    private var currentOptions: SpeechRecognitionOptions = SpeechRecognitionOptions()
+
+    // Bounded utterance buffer in volatile RAM (capped at MAX_UTTERANCE_SAMPLES = 25s @ 16kHz).
+    private var pcmBuffer = FloatArray(INITIAL_BUFFER_CAPACITY)
+    private var pcmSize = 0
+    private var sawSpeech = false
+    private var silentSamplesBeforeSpeech = 0
+
+    private var onPartialCb: ((String) -> Unit)? = null
+    private var onEndOfSpeechCb: (() -> Unit)? = null
+    private var onResultCb: ((SpeechTranscriptResult) -> Unit)? = null
+    private var onErrorCb: ((String) -> Unit)? = null
+
+    override fun isAvailable(options: SpeechRecognitionOptions): Boolean =
+        modelManager.validateInstalledModel(options.selectedModelId) is SpeechModelAvailability.Installed
+
+    override fun unavailableReason(options: SpeechRecognitionOptions): String =
+        when (val status = modelManager.validateInstalledModel(options.selectedModelId)) {
+            SpeechModelAvailability.NotInstalled ->
+                "Offline model ${options.selectedModelId.displayName} is not downloaded"
+            is SpeechModelAvailability.Corrupted ->
+                "Offline model corrupted: ${status.reason}"
+            is SpeechModelAvailability.Installed ->
+                ""
+        }
+
+    override fun startCapture(
+        options: SpeechRecognitionOptions,
+        preBufferedPcm: FloatArray?,
+        onPartialResult: (String) -> Unit,
+        onEndOfSpeech: () -> Unit,
+        onResult: (SpeechTranscriptResult) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!hasMicPermission()) {
+            onError("Insufficient permissions")
+            return
+        }
+        val status = modelManager.validateInstalledModel(options.selectedModelId)
+        if (status !is SpeechModelAvailability.Installed) {
+            onError(unavailableReason(options))
+            return
+        }
+
+        val vadInit = vadPort.initialize()
+        if (vadInit.isFailure) {
+            onError(vadInit.exceptionOrNull()?.message ?: "Unable to initialize local VAD")
+            return
+        }
+
+        val sessionId: Long
+        lock.lock()
+        try {
+            stopInternalLocked(clearAudio = true)
+            activeSessionId += 1L
+            sessionId = activeSessionId
+            currentOptions = options
+            isCapturing = true
+            sawSpeech = false
+            silentSamplesBeforeSpeech = 0
+            onPartialCb = onPartialResult
+            onEndOfSpeechCb = onEndOfSpeech
+            onResultCb = onResult
+            onErrorCb = onError
+
+            vadPort.reset()
+            preBufferedPcm?.takeIf { it.isNotEmpty() }?.let { tail ->
+                appendBoundedPcmLocked(tail, tail.size)
+                feedVadLocked(tail, tail.size)
+                if (vadPort.isSpeechDetected()) {
+                    sawSpeech = true
+                }
+            }
+        } finally {
+            lock.unlock()
+        }
+
+        if (sawSpeech) {
+            onPartialResult("Listening...")
+        }
+
+        val started = audioSource.start(
+            sampleRateHz = BundledVadSpec.SAMPLE_RATE_HZ,
+            chunkSamples = BundledVadSpec.WINDOW_SIZE_SAMPLES,
+            onChunk = { samples, sampleCount ->
+                onAudioChunk(sessionId, samples, sampleCount)
+            },
+            onError = { err ->
+                failSession(sessionId, err)
+            }
+        )
+        if (!started) {
+            failSession(sessionId, "Failed to open local microphone capture")
+        }
+    }
+
+    internal fun onAudioChunk(sessionId: Long, samples: FloatArray, sampleCount: Int) {
+        var shouldFinalize = false
+        var notifySpeechStarted = false
+        var capturedCopyForVadSegment: FloatArray? = null
+        var permissionMissing = false
+
+        lock.lock()
+        try {
+            if (!isCapturing || sessionId != activeSessionId) return
+            if (!hasMicPermission()) {
+                permissionMissing = true
+            } else {
+                appendBoundedPcmLocked(samples, sampleCount)
+                feedVadLocked(samples, sampleCount)
+
+                if (vadPort.isSpeechDetected()) {
+                    if (!sawSpeech) {
+                        sawSpeech = true
+                        notifySpeechStarted = true
+                    }
+                    silentSamplesBeforeSpeech = 0
+                } else if (!sawSpeech) {
+                    silentSamplesBeforeSpeech += sampleCount
+                }
+
+                if (vadPort.hasSegment()) {
+                    capturedCopyForVadSegment = drainAllVadSegmentsLocked()
+                    shouldFinalize = true
+                } else if (!sawSpeech && silentSamplesBeforeSpeech >= MAX_INITIAL_SILENCE_SAMPLES) {
+                    // Timeout waiting for speech start
+                    isCapturing = false
+                    val errCb = onErrorCb
+                    clearCallbacksLocked()
+                    clearBufferLocked()
+                    activeSessionId += 1L
+                    lock.unlock()
+                    try {
+                        audioSource.stop()
+                        errCb?.invoke("Speech input timeout")
+                    } finally {
+                        lock.lock()
+                    }
+                    return
+                } else if (pcmSize >= MAX_UTTERANCE_SAMPLES) {
+                    capturedCopyForVadSegment = snapshotBufferLocked()
+                    shouldFinalize = true
+                }
+            }
+        } finally {
+            lock.unlock()
+        }
+
+        if (permissionMissing) {
+            failSession(sessionId, "Insufficient permissions")
+            return
+        }
+
+        if (notifySpeechStarted) {
+            onPartialCb?.invoke("Listening...")
+        }
+
+        if (shouldFinalize) {
+            triggerFinalize(sessionId, capturedCopyForVadSegment)
+        }
+    }
+
+    override fun stopCapture() {
+        var sessionToFinalize = -1L
+        lock.lock()
+        try {
+            if (!isCapturing) return
+            sessionToFinalize = activeSessionId
+        } finally {
+            lock.unlock()
+        }
+        if (sessionToFinalize >= 0L) {
+            triggerFinalize(sessionToFinalize, null)
+        }
+    }
+
+    override fun cancel() {
+        lock.lock()
+        try {
+            activeSessionId += 1L
+            stopInternalLocked(clearAudio = true)
+        } finally {
+            lock.unlock()
+        }
+        audioSource.stop()
+    }
+
+    override fun releaseResources() {
+        cancel()
+        vadPort.release()
+        whisperDecoder.unload()
+    }
+
+    private fun triggerFinalize(sessionId: Long, preExtractedSegment: FloatArray?) {
+        val endCb: (() -> Unit)?
+        val resCb: ((SpeechTranscriptResult) -> Unit)?
+        val errCb: ((String) -> Unit)?
+        val optionsSnapshot: SpeechRecognitionOptions
+        val pcmToDecode: FloatArray
+
+        lock.lock()
+        try {
+            if (!isCapturing || sessionId != activeSessionId) return
+            isCapturing = false
+            endCb = onEndOfSpeechCb
+            resCb = onResultCb
+            errCb = onErrorCb
+            optionsSnapshot = currentOptions
+            vadPort.flush()
+            val segment = preExtractedSegment ?: drainAllVadSegmentsLocked()
+            pcmToDecode = if (segment != null && segment.isNotEmpty()) {
+                segment
+            } else if (sawSpeech) {
+                snapshotBufferLocked()
+            } else {
+                FloatArray(0)
+            }
+            clearCallbacksLocked()
+            clearBufferLocked()
+        } finally {
+            lock.unlock()
+        }
+
+        audioSource.stop()
+        endCb?.invoke()
+
+        if (pcmToDecode.isEmpty()) {
+            errCb?.invoke("No speech detected")
+            return
+        }
+
+        workerExecutor.execute {
+            try {
+                if (sessionId != activeSessionId) {
+                    pcmToDecode.fill(0f)
+                    return@execute
+                }
+                val loadRes = whisperDecoder.ensureLoaded(
+                    optionsSnapshot.selectedModelId,
+                    optionsSnapshot.languageCode
+                )
+                if (loadRes.isFailure) {
+                    if (sessionId == activeSessionId) {
+                        errCb?.invoke(loadRes.exceptionOrNull()?.message ?: "Model load error")
+                    }
+                    return@execute
+                }
+                if (sessionId != activeSessionId) return@execute
+
+                val decoded = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
+                if (sessionId != activeSessionId) return@execute
+
+                decoded.fold(
+                    onSuccess = { result ->
+                        val normalized = PersonalVocabularyPostProcessor.apply(
+                            result.text,
+                            optionsSnapshot.customVocabulary
+                        )
+                        if (normalized.isBlank()) {
+                            errCb?.invoke("No transcription results found")
+                        } else {
+                            resCb?.invoke(result.copy(text = normalized))
+                        }
+                    },
+                    onFailure = { t ->
+                        errCb?.invoke(t.message ?: "Offline transcription failed")
+                    }
+                )
+            } finally {
+                pcmToDecode.fill(0f)
+                if (optionsSnapshot.unloadModelAfterResult) {
+                    whisperDecoder.unload()
+                }
+            }
+        }
+    }
+
+    private fun failSession(sessionId: Long, error: String) {
+        var errCb: ((String) -> Unit)? = null
+        lock.lock()
+        try {
+            if (sessionId != activeSessionId || !isCapturing) return
+            errCb = onErrorCb
+            activeSessionId += 1L
+            stopInternalLocked(clearAudio = true)
+        } finally {
+            lock.unlock()
+        }
+        audioSource.stop()
+        errCb?.invoke(error)
+    }
+
+    private fun feedVadLocked(samples: FloatArray, sampleCount: Int) {
+        val window = BundledVadSpec.WINDOW_SIZE_SAMPLES
+        var offset = 0
+        while (offset + window <= sampleCount) {
+            val slice = samples.copyOfRange(offset, offset + window)
+            vadPort.acceptWaveform(slice)
+            offset += window
+        }
+        if (offset < sampleCount) {
+            vadPort.acceptWaveform(samples.copyOfRange(offset, sampleCount))
+        }
+    }
+
+    private fun drainAllVadSegmentsLocked(): FloatArray? {
+        val chunks = mutableListOf<FloatArray>()
+        var total = 0
+        while (vadPort.hasSegment()) {
+            val seg = vadPort.popSegmentSamples() ?: break
+            chunks += seg
+            total += seg.size
+        }
+        if (total == 0) return null
+        val out = FloatArray(total)
+        var pos = 0
+        for (c in chunks) {
+            System.arraycopy(c, 0, out, pos, c.size)
+            pos += c.size
+        }
+        return out
+    }
+
+    private fun appendBoundedPcmLocked(samples: FloatArray, sampleCount: Int) {
+        val n = sampleCount.coerceIn(0, samples.size)
+        if (n == 0) return
+        val remaining = MAX_UTTERANCE_SAMPLES - pcmSize
+        val toCopy = minOf(n, remaining)
+        if (toCopy <= 0) return
+        val needed = pcmSize + toCopy
+        if (needed > pcmBuffer.size) {
+            val grown = minOf(MAX_UTTERANCE_SAMPLES, maxOf(pcmBuffer.size * 2, needed))
+            pcmBuffer = pcmBuffer.copyOf(grown)
+        }
+        System.arraycopy(samples, 0, pcmBuffer, pcmSize, toCopy)
+        pcmSize += toCopy
+    }
+
+    private fun snapshotBufferLocked(): FloatArray =
+        if (pcmSize <= 0) FloatArray(0) else pcmBuffer.copyOf(pcmSize)
+
+    private fun clearBufferLocked() {
+        pcmBuffer.fill(0f)
+        pcmSize = 0
+    }
+
+    private fun stopInternalLocked(clearAudio: Boolean) {
+        isCapturing = false
+        sawSpeech = false
+        silentSamplesBeforeSpeech = 0
+        clearCallbacksLocked()
+        if (clearAudio) {
+            clearBufferLocked()
+        }
+        runCatching { vadPort.reset() }
+    }
+
+    private fun clearCallbacksLocked() {
+        onPartialCb = null
+        onEndOfSpeechCb = null
+        onResultCb = null
+        onErrorCb = null
+    }
+
+    companion object {
+        const val MAX_UTTERANCE_SAMPLES = 16000 * 25 // 25s volatile cap (~1.6 MB)
+        private const val INITIAL_BUFFER_CAPACITY = 16000 * 4
+        private const val MAX_INITIAL_SILENCE_SAMPLES = 16000 * 6
+    }
+}

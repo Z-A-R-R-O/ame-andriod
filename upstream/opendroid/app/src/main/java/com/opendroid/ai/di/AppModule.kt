@@ -1,7 +1,10 @@
 package com.opendroid.ai.di
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.speech.SpeechRecognizer
 import com.opendroid.ai.core.security.AndroidProviderCredentialStore
 import com.opendroid.ai.core.security.AndroidSensitiveMemoryStore
 import com.opendroid.ai.core.security.AndroidUserProfileStore
@@ -13,17 +16,33 @@ import com.opendroid.ai.core.settings.AppSettingsStore
 import com.opendroid.ai.core.voice.AndroidAudioFocusController
 import com.opendroid.ai.core.voice.AndroidAudioRouteMonitor
 import com.opendroid.ai.core.voice.AndroidMicPermissionChecker
+import com.opendroid.ai.core.voice.AndroidWakeAudioSource
 import com.opendroid.ai.core.voice.AudioFocusController
 import com.opendroid.ai.core.voice.AudioRouteMonitor
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.CloudWhisperSpeechProvider
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
+import com.opendroid.ai.core.voice.LocalWhisperSpeechProvider
 import com.opendroid.ai.core.voice.MicPermissionChecker
+import com.opendroid.ai.core.voice.OfflineWhisperDecoderPort
+import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
+import com.opendroid.ai.core.voice.SherpaSileroVad
+import com.opendroid.ai.core.voice.SherpaWhisperDecoder
+import com.opendroid.ai.core.voice.SpeechModelManager
 import com.opendroid.ai.core.voice.SpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SpeechRecognitionPort
 import com.opendroid.ai.core.voice.TextToSpeechEngine
 import com.opendroid.ai.core.voice.TextToSpeechPort
+import com.opendroid.ai.core.voice.VadPort
 import com.opendroid.ai.core.voice.WakeWordEnginePort
+import com.opendroid.ai.data.models.LLMConfig
+import com.opendroid.ai.data.models.toSpeechRecognitionOptions
 import com.opendroid.ai.data.repository.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 import com.opendroid.ai.accessibility.AndroidCallFlowVerifier
 import com.opendroid.ai.accessibility.CallFlowVerifier
 import com.opendroid.ai.actions.AndroidMediaPlaybackVerifier
@@ -136,8 +155,83 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideSpeechRecognitionPort(@ApplicationContext context: Context): SpeechRecognitionPort =
-        SpeechRecognitionEngine(context)
+    fun provideOfflineWhisperDecoderPort(
+        @ApplicationContext context: Context,
+        okHttpClient: OkHttpClient
+    ): OfflineWhisperDecoderPort = SherpaWhisperDecoder(
+        modelManager = SpeechModelManager(context, okHttpClient)
+    )
+
+    @Provides
+    @Singleton
+    fun provideSpeechModelManager(
+        @ApplicationContext context: Context,
+        okHttpClient: OkHttpClient,
+        whisperDecoder: OfflineWhisperDecoderPort
+    ): SpeechModelManager = SpeechModelManager(
+        context = context,
+        okHttpClient = okHttpClient,
+        onBeforeDeleteModel = { modelId ->
+            if (whisperDecoder.loadedModelId == modelId) {
+                whisperDecoder.unload()
+            }
+        }
+    )
+
+    @Provides
+    @Singleton
+    fun provideVadPort(@ApplicationContext context: Context): VadPort =
+        SherpaSileroVad(context)
+
+    @Provides
+    @Singleton
+    fun provideRoutedSpeechRecognitionEngine(
+        @ApplicationContext context: Context,
+        okHttpClient: OkHttpClient,
+        settingsRepository: SettingsRepository,
+        speechModelManager: SpeechModelManager,
+        vadPort: VadPort,
+        whisperDecoder: OfflineWhisperDecoderPort,
+        micPermissionChecker: MicPermissionChecker
+    ): RoutedSpeechRecognitionEngine {
+        val latestConfig = AtomicReference(LLMConfig())
+        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            settingsRepository.llmConfig.collect { latestConfig.set(it) }
+        }
+        val localProvider = LocalWhisperSpeechProvider(
+            audioSource = AndroidWakeAudioSource(context),
+            vadPort = vadPort,
+            whisperDecoder = whisperDecoder,
+            modelManager = speechModelManager,
+            hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() }
+        )
+        val cloudProvider = CloudWhisperSpeechProvider(
+            audioSource = AndroidWakeAudioSource(context),
+            okHttpClient = okHttpClient,
+            hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() }
+        )
+        val systemProvider = SpeechRecognitionEngine(context)
+        return RoutedSpeechRecognitionEngine(
+            localProvider = localProvider,
+            cloudProvider = cloudProvider,
+            systemProvider = systemProvider,
+            isSystemProviderAvailable = {
+                runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+            },
+            optionsProvider = {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                latestConfig.get().toSpeechRecognitionOptions(isNetworkConnected = online)
+            }
+        )
+    }
+
+    @Provides
+    @Singleton
+    fun provideSpeechRecognitionPort(
+        routedEngine: RoutedSpeechRecognitionEngine
+    ): SpeechRecognitionPort = routedEngine
 
     @Provides
     @Singleton

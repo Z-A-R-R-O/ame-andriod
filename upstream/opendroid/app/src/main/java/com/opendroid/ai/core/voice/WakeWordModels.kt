@@ -243,6 +243,26 @@ class BoundedPcmRingBuffer(val capacitySamples: Int = WakeModelSpec.RING_BUFFER_
     @Synchronized
     fun size(): Int = count
 
+    /**
+     * Extracts up to [maxSamples] most recent samples chronologically into a volatile copy
+     * and immediately clears internal ring storage.
+     */
+    @Synchronized
+    fun snapshotTailAndClear(maxSamples: Int): FloatArray {
+        val take = maxSamples.coerceIn(0, count)
+        if (take == 0) {
+            clear()
+            return FloatArray(0)
+        }
+        val out = FloatArray(take)
+        val oldestAvailable = (writeIndex - take + capacitySamples) % capacitySamples
+        for (i in 0 until take) {
+            out[i] = storage[(oldestAvailable + i) % capacitySamples]
+        }
+        clear()
+        return out
+    }
+
     @Synchronized
     fun clear() {
         storage.fill(0f)

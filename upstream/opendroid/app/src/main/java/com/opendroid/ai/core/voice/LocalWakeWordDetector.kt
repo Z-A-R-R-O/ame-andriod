@@ -52,6 +52,7 @@ class LocalWakeWordDetector(
 
     private var onWakeDetectedCallback: (() -> Unit)? = null
     private var onFailureCallback: ((String) -> Unit)? = null
+    private var lastTriggerAudioTail: FloatArray? = null
 
     private val _diagnostics = MutableStateFlow(WakeDiagnostics())
     val diagnostics: StateFlow<WakeDiagnostics> = _diagnostics.asStateFlow()
@@ -227,6 +228,8 @@ class LocalWakeWordDetector(
                         } else {
                             lastTriggerTimeMs = now
                             callbackToInvoke = onWakeDetectedCallback
+                            lastTriggerAudioTail?.fill(0f)
+                            lastTriggerAudioTail = boundedBuffer.snapshotTailAndClear(MAX_HANDOFF_TAIL_SAMPLES)
                             stopListeningInternalLocked()
                             shouldStopCapture = true
                             _diagnostics.value = prev.copy(
@@ -279,9 +282,20 @@ class LocalWakeWordDetector(
         failCb?.invoke(errorMessage)
     }
 
+    override fun consumeLastWakeAudioTail(): FloatArray? {
+        lock.lock()
+        return try {
+            lastTriggerAudioTail.also { lastTriggerAudioTail = null }
+        } finally {
+            lock.unlock()
+        }
+    }
+
     override fun stopListening() {
         lock.lock()
         try {
+            lastTriggerAudioTail?.fill(0f)
+            lastTriggerAudioTail = null
             stopListeningInternalLocked()
         } finally {
             lock.unlock()
@@ -318,5 +332,9 @@ class LocalWakeWordDetector(
         boundedBuffer.clear()
         runCatching { kwsEngine.resetStream() }
         _diagnostics.value = _diagnostics.value.copy(bufferedSamples = 0)
+    }
+
+    private companion object {
+        const val MAX_HANDOFF_TAIL_SAMPLES = 4000 // 0.25s post-wake continuity tail @ 16kHz
     }
 }

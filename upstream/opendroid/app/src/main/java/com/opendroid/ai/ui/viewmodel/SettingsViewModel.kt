@@ -51,10 +51,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.opendroid.ai.core.voice.ModelDownloadProgress
+import com.opendroid.ai.core.voice.SpeechLanguage
+import com.opendroid.ai.core.voice.SpeechModelAvailability
+import com.opendroid.ai.core.voice.SpeechModelId
+import com.opendroid.ai.core.voice.SpeechModelManager
+import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.VoiceOutputProvider
 import kotlin.coroutines.coroutineContext
 
 @HiltViewModel
-class SettingsViewModel @Inject constructor(
+class SettingsViewModel private constructor(
     @ApplicationContext private val context: Context,
     val settingsRepository: SettingsRepository,
     val notificationDao: com.opendroid.ai.data.db.dao.NotificationDao,
@@ -63,11 +70,74 @@ class SettingsViewModel @Inject constructor(
     val modelRepository: com.opendroid.ai.data.repository.ModelRepository,
     private val okHttpClient: OkHttpClient,
     private val providerCredentialStore: ProviderCredentialStore,
-    // The verification timestamp says when a token was last checked, never what the token is,
-    // so it lives with ordinary settings rather than in encrypted storage.
     private val appSettingsStore: AppSettingsStore,
-    private val mcpConfigStore: McpConfigStore
+    private val mcpConfigStore: McpConfigStore,
+    private val speechModelManager: SpeechModelManager?,
+    @Suppress("UNUSED_PARAMETER") hasSpeechManager: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        settingsRepository: SettingsRepository,
+        notificationDao: com.opendroid.ai.data.db.dao.NotificationDao,
+        llmProviderFactory: Lazy<com.opendroid.ai.core.llm.LLMProviderFactory>,
+        modelFetcher: Lazy<com.opendroid.ai.core.llm.ModelFetcher>,
+        modelRepository: com.opendroid.ai.data.repository.ModelRepository,
+        okHttpClient: OkHttpClient,
+        providerCredentialStore: ProviderCredentialStore,
+        appSettingsStore: AppSettingsStore,
+        mcpConfigStore: McpConfigStore,
+        speechModelManager: SpeechModelManager
+    ) : this(
+        context = context,
+        settingsRepository = settingsRepository,
+        notificationDao = notificationDao,
+        llmProviderFactory = llmProviderFactory,
+        modelFetcher = modelFetcher,
+        modelRepository = modelRepository,
+        okHttpClient = okHttpClient,
+        providerCredentialStore = providerCredentialStore,
+        appSettingsStore = appSettingsStore,
+        mcpConfigStore = mcpConfigStore,
+        speechModelManager = speechModelManager,
+        hasSpeechManager = true
+    )
+
+    constructor(
+        @ApplicationContext context: Context,
+        settingsRepository: SettingsRepository,
+        notificationDao: com.opendroid.ai.data.db.dao.NotificationDao,
+        llmProviderFactory: Lazy<com.opendroid.ai.core.llm.LLMProviderFactory>,
+        modelFetcher: Lazy<com.opendroid.ai.core.llm.ModelFetcher>,
+        modelRepository: com.opendroid.ai.data.repository.ModelRepository,
+        okHttpClient: OkHttpClient,
+        providerCredentialStore: ProviderCredentialStore,
+        appSettingsStore: AppSettingsStore,
+        mcpConfigStore: McpConfigStore
+    ) : this(
+        context = context,
+        settingsRepository = settingsRepository,
+        notificationDao = notificationDao,
+        llmProviderFactory = llmProviderFactory,
+        modelFetcher = modelFetcher,
+        modelRepository = modelRepository,
+        okHttpClient = okHttpClient,
+        providerCredentialStore = providerCredentialStore,
+        appSettingsStore = appSettingsStore,
+        mcpConfigStore = mcpConfigStore,
+        speechModelManager = null,
+        hasSpeechManager = false
+    )
+
+    val speechModelAvailability: StateFlow<Map<SpeechModelId, SpeechModelAvailability>> =
+        speechModelManager?.availability ?: MutableStateFlow(emptyMap())
+
+    val speechDownloadProgress: StateFlow<ModelDownloadProgress?> =
+        speechModelManager?.downloadProgress ?: MutableStateFlow(null)
+
+    private val _speechModelError = MutableStateFlow<String?>(null)
+    val speechModelError: StateFlow<String?> = _speechModelError.asStateFlow()
 
     private val _huggingFaceToken = MutableStateFlow("")
     val huggingFaceToken: StateFlow<String> = _huggingFaceToken
@@ -892,6 +962,121 @@ class SettingsViewModel @Inject constructor(
                 current.copy(playWakeGreeting = enabled)
             }
         }
+    }
+
+    fun updateSpeechProviderMode(mode: SpeechProviderMode) {
+        _llmConfig.value = _llmConfig.value.copy(speechProviderMode = mode)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(speechProviderMode = stored.speechProviderMode) }
+            ) { current ->
+                current.copy(speechProviderMode = mode)
+            }
+        }
+    }
+
+    fun updateSpeechLanguageCode(code: String) {
+        val normalized = code.trim().lowercase()
+        _llmConfig.value = _llmConfig.value.copy(speechLanguageCode = normalized)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(speechLanguageCode = stored.speechLanguageCode) }
+            ) { current ->
+                current.copy(speechLanguageCode = normalized)
+            }
+        }
+    }
+
+    fun updateSpeechModelId(modelId: SpeechModelId) {
+        _llmConfig.value = _llmConfig.value.copy(speechModelId = modelId)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(speechModelId = stored.speechModelId) }
+            ) { current ->
+                current.copy(speechModelId = modelId)
+            }
+        }
+    }
+
+    fun updateAllowCloudSpeechFallback(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(allowCloudSpeechFallback = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(allowCloudSpeechFallback = stored.allowCloudSpeechFallback) }
+            ) { current ->
+                current.copy(allowCloudSpeechFallback = enabled)
+            }
+        }
+    }
+
+    fun updateSpeechCustomVocabulary(rawTerms: String) {
+        val list = rawTerms.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        _llmConfig.value = _llmConfig.value.copy(speechCustomVocabulary = list)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(speechCustomVocabulary = stored.speechCustomVocabulary) }
+            ) { current ->
+                current.copy(speechCustomVocabulary = list)
+            }
+        }
+    }
+
+    fun updateVoiceOutputProvider(provider: VoiceOutputProvider) {
+        _llmConfig.value = _llmConfig.value.copy(voiceOutputProvider = provider)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(voiceOutputProvider = stored.voiceOutputProvider) }
+            ) { current ->
+                current.copy(voiceOutputProvider = provider)
+            }
+        }
+    }
+
+    fun updateTtsSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.6f, 1.6f)
+        _llmConfig.value = _llmConfig.value.copy(ttsSpeechRate = clamped)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(ttsSpeechRate = stored.ttsSpeechRate) }
+            ) { current ->
+                current.copy(ttsSpeechRate = clamped)
+            }
+        }
+    }
+
+    fun updateTtsSpeechPitch(pitch: Float) {
+        val clamped = pitch.coerceIn(0.6f, 1.5f)
+        _llmConfig.value = _llmConfig.value.copy(ttsSpeechPitch = clamped)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(ttsSpeechPitch = stored.ttsSpeechPitch) }
+            ) { current ->
+                current.copy(ttsSpeechPitch = clamped)
+            }
+        }
+    }
+
+    fun downloadSpeechModel(modelId: SpeechModelId, consentConfirmed: Boolean) {
+        val mgr = speechModelManager ?: return
+        _speechModelError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mgr.downloadModel(modelId, consentConfirmed)
+            if (res.isFailure) {
+                _speechModelError.value = res.exceptionOrNull()?.message ?: "Download failed"
+            }
+        }
+    }
+
+    fun cancelSpeechModelDownload() {
+        speechModelManager?.cancelDownload()
+    }
+
+    fun deleteSpeechModel(modelId: SpeechModelId) {
+        speechModelManager?.deleteModel(modelId)
+        _speechModelError.value = null
     }
 
     fun updateDarkMode(enabled: Boolean) {

@@ -109,7 +109,9 @@ data class AudioSessionSnapshot(
     val hasAudioFocus: Boolean = false,
     val audioFocusStatus: AudioFocusStatus = AudioFocusStatus.NONE,
     val audioRoute: AudioRoute = AudioRoute.BUILTIN,
-    val emergencyStopped: Boolean = false
+    val emergencyStopped: Boolean = false,
+    val speechProviderMode: SpeechProviderMode = SpeechProviderMode.AUTO,
+    val activeSpeechBackend: ActiveSpeechBackend = ActiveSpeechBackend.NONE
 ) {
     /** True only when an Android microphone consumer currently holds capture ownership. */
     val hasAndroidMicOwnership: Boolean
@@ -126,6 +128,7 @@ data class AudioSessionSnapshot(
 interface WakeWordEnginePort {
     fun startListening(onWakeDetected: () -> Unit, onFailure: (String) -> Unit = {})
     fun stopListening()
+    fun consumeLastWakeAudioTail(): FloatArray? = null
     fun releaseResources() {}
     fun destroy()
 }
@@ -134,6 +137,7 @@ interface WakeWordEnginePort {
  * Port around foreground speech recognition sessions.
  */
 interface SpeechRecognitionPort {
+    fun acceptWakePreRoll(pcm16k: FloatArray?) {}
     fun startListening(
         onResult: (String) -> Unit,
         onPartialResult: (String) -> Unit = {},
