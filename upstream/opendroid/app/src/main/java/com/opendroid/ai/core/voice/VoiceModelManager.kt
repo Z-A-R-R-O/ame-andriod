@@ -16,18 +16,24 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 
+enum class TtsModelArchitecture {
+    KOKORO_82M,
+    KITTEN_V0_8
+}
+
 /**
- * Curated Kokoro-82M v1.0 voice presets for Operation White.
+ * Curated offline neural TTS voice presets (Kokoro-82M v1.0 & KittenTTS Nano v0.8 INT8).
  *
- * Speaker IDs come from Sherpa-ONNX `scripts/kokoro/v1.0/generate_voices_bin.py`:
- * `af_heart` = 3 (default everyday voice "Ame White"), `af_bella` = 2, `af_sky` = 10.
+ * Kokoro Speaker IDs: `af_heart` = 3 (default "Ame White"), `af_bella` = 2, `af_sky` = 10.
+ * KittenTTS v0.8 Speaker IDs: `expr-voice-4-f` = 5, `expr-voice-5-f` = 7, `expr-voice-2-f` = 1.
  */
 enum class KokoroVoiceProfile(
     val id: String,
     val speakerKey: String,
     val speakerId: Int,
     val displayName: String,
-    val subtitle: String
+    val subtitle: String,
+    val architecture: TtsModelArchitecture = TtsModelArchitecture.KOKORO_82M
 ) {
     AME_WHITE(
         id = "ame_white",
@@ -49,6 +55,30 @@ enum class KokoroVoiceProfile(
         speakerId = 10,
         displayName = "Sky",
         subtitle = "af_sky · Crisp, neutral alternative voice"
+    ),
+    AME_KITTEN_SPARK(
+        id = "ame_kitten_spark",
+        speakerKey = "expr-voice-4-f",
+        speakerId = 5,
+        displayName = "Ame Quick Spark",
+        subtitle = "Kitten v0.8 · Warm, expressive fast voice (~0.50x RTF on S24; Apache-2.0)",
+        architecture = TtsModelArchitecture.KITTEN_V0_8
+    ),
+    AME_KITTEN_CALM(
+        id = "ame_kitten_calm",
+        speakerKey = "expr-voice-5-f",
+        speakerId = 7,
+        displayName = "Ame Quick Calm",
+        subtitle = "Kitten v0.8 · Soft, ultra-low-latency voice (~0.46x RTF on S24; Apache-2.0)",
+        architecture = TtsModelArchitecture.KITTEN_V0_8
+    ),
+    AME_KITTEN_SOFT(
+        id = "ame_kitten_soft",
+        speakerKey = "expr-voice-2-f",
+        speakerId = 1,
+        displayName = "Ame Quick Soft",
+        subtitle = "Kitten v0.8 · Gentle everyday conversational voice (Apache-2.0)",
+        architecture = TtsModelArchitecture.KITTEN_V0_8
     );
 
     companion object {
@@ -99,7 +129,33 @@ object KokoroModelSpec {
 }
 
 /**
- * Manages downloadable, SHA-256 verified offline Kokoro-82M voice weights under `files/voice_models/`.
+ * Checksum-pinned metadata for fast offline KittenTTS Nano v0.8 INT8 (~29.8 MiB archive).
+ */
+object KittenModelSpec {
+    const val MODEL_ID = "kitten-nano-en-v0_8-int8"
+    const val DISPLAY_NAME = "KittenTTS Nano v0.8 Fast (INT8)"
+    const val LICENSE = "Apache License 2.0"
+    const val ARCHIVE_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kitten-nano-en-v0_8-int8.tar.bz2"
+    const val ARCHIVE_BYTES = 31_220_690L
+    const val ARCHIVE_SHA256 =
+        "6fa5be852612ce761094ba74ee6123b4fc4acfefa79bf64dc63acae4a83af2fd"
+    const val APPROX_EXTRACTED_MB = 34L
+    const val US_LEXICON_URL =
+        "https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_0/resolve/main/lexicon-us-en.txt"
+    const val US_LEXICON_BYTES = 5_956_885L
+    const val US_LEXICON_SHA256 =
+        "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"
+
+    val CORE_FILES: Map<String, Pair<Long, String>> = mapOf(
+        "model.int8.onnx" to (24_370_878L to "0ba1e21eda9c8bcc4a70ada7e0d27fefc9ba775aaa037547248ec71f9a3d9b7d"),
+        "voices.bin" to (3_276_800L to "d520519c4a3519d44fcfcd943ed0b1e3c5da5cee0eea501d922fac1a93cd24dc"),
+        "tokens.txt" to (1_064L to "934a4188addc7665dd3410256bb622169242357fbb99d840d9351209b486dabb")
+    )
+}
+
+/**
+ * Manages downloadable, SHA-256 verified offline voice weights (Kokoro-82M & KittenTTS v0.8) under `files/voice_models/`.
  */
 open class VoiceModelManager(
     private val modelsRootDir: File,
@@ -108,7 +164,8 @@ open class VoiceModelManager(
         dir.mkdirs()
         runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
     },
-    private val onBeforeDeleteModel: (() -> Unit)? = null
+    private val onBeforeDeleteModel: (() -> Unit)? = null,
+    private val appContext: Context? = null
 ) {
 
     constructor(
@@ -118,7 +175,8 @@ open class VoiceModelManager(
     ) : this(
         modelsRootDir = File(context.filesDir, "voice_models"),
         okHttpClient = okHttpClient,
-        onBeforeDeleteModel = onBeforeDeleteModel
+        onBeforeDeleteModel = onBeforeDeleteModel,
+        appContext = context.applicationContext
     )
 
     private val downloadLock = Any()
@@ -131,26 +189,85 @@ open class VoiceModelManager(
     private val _downloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
     val downloadProgress: StateFlow<VoiceDownloadProgress?> = _downloadProgress.asStateFlow()
 
+    private val _kittenAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
+    val kittenAvailability: StateFlow<VoiceModelAvailability> = _kittenAvailability.asStateFlow()
+
+    private val _kittenDownloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
+    val kittenDownloadProgress: StateFlow<VoiceDownloadProgress?> = _kittenDownloadProgress.asStateFlow()
+
     fun modelDirectory(): File = File(modelsRootDir, KokoroModelSpec.MODEL_ID)
 
+    fun kittenDirectory(): File = File(modelsRootDir, KittenModelSpec.MODEL_ID)
+
     fun refreshAvailability(): VoiceModelAvailability {
-        val status = validateInstalled()
-        _availability.value = status
-        return status
+        val kokoroStatus = validateInstalled()
+        _availability.value = kokoroStatus
+        _kittenAvailability.value = validateKittenInstalled()
+        return kokoroStatus
     }
 
-    open fun validateInstalled(): VoiceModelAvailability {
-        val dir = modelDirectory()
+    open fun validateInstalled(): VoiceModelAvailability =
+        validateDirectoryFiles(
+            dir = modelDirectory(),
+            coreFiles = KokoroModelSpec.CORE_FILES,
+            requireEspeakDir = true
+        )
+
+    open fun validateKittenInstalled(): VoiceModelAvailability =
+        validateDirectoryFiles(
+            dir = kittenDirectory(),
+            coreFiles = KittenModelSpec.CORE_FILES,
+            requireEspeakDir = false
+        )
+
+    /**
+     * Stages `assets/tts/lexicon-ame-custom.txt` (if bundled in APK) and returns comma-joined
+     * Sherpa lexicon paths (custom Ame/Zarro IPA first, then US/GB English lexicons).
+     */
+    fun resolveLexiconPaths(primaryDir: File): String {
+        val customLex = ensureCustomLexiconFile()
+        val usLex = listOf(primaryDir, modelDirectory(), kittenDirectory())
+            .map { File(it, "lexicon-us-en.txt") }
+            .firstOrNull { it.exists() }
+        val gbLex = listOf(primaryDir, modelDirectory(), kittenDirectory())
+            .map { File(it, "lexicon-gb-en.txt") }
+            .firstOrNull { it.exists() }
+        return listOfNotNull(customLex, usLex, gbLex)
+            .filter { it.exists() }
+            .distinctBy { it.absolutePath }
+            .joinToString(",") { it.absolutePath }
+    }
+
+    fun ensureCustomLexiconFile(): File? {
+        val ctx = appContext ?: return null
+        val target = File(modelsRootDir, "lexicon-ame-custom.txt")
+        modelsRootDir.mkdirs()
+        return runCatching {
+            val assetBytes = ctx.assets.open("tts/lexicon-ame-custom.txt").use { it.readBytes() }
+            if (!target.exists() || target.length().toInt() != assetBytes.size) {
+                target.writeBytes(assetBytes)
+            }
+            target
+        }.getOrNull()
+    }
+
+    private fun validateDirectoryFiles(
+        dir: File,
+        coreFiles: Map<String, Pair<Long, String>>,
+        requireEspeakDir: Boolean
+    ): VoiceModelAvailability {
         if (!dir.exists() || !dir.isDirectory) {
             return VoiceModelAvailability.NotInstalled
         }
-        val espeakDir = File(dir, "espeak-ng-data")
-        if (!espeakDir.exists() || !espeakDir.isDirectory) {
-            return VoiceModelAvailability.Corrupted("Missing espeak-ng-data directory")
+        if (requireEspeakDir) {
+            val espeakDir = File(dir, "espeak-ng-data")
+            if (!espeakDir.exists() || !espeakDir.isDirectory) {
+                return VoiceModelAvailability.Corrupted("Missing espeak-ng-data directory")
+            }
         }
 
         var totalBytes = 0L
-        for ((name, spec) in KokoroModelSpec.CORE_FILES) {
+        for ((name, spec) in coreFiles) {
             val file = File(dir, name)
             if (!file.exists() || !file.isFile) {
                 return VoiceModelAvailability.Corrupted("Missing $name")
@@ -171,10 +288,68 @@ open class VoiceModelManager(
         if (!consentConfirmed) {
             return Result.failure(IllegalStateException("Explicit owner consent is required before downloading Ame White voice weights."))
         }
+        return downloadAndInstallArchive(
+            modelId = KokoroModelSpec.MODEL_ID,
+            displayLabel = "Ame White voice",
+            archiveUrl = KokoroModelSpec.ARCHIVE_URL,
+            archiveBytes = KokoroModelSpec.ARCHIVE_BYTES,
+            archiveSha256 = KokoroModelSpec.ARCHIVE_SHA256,
+            targetDir = modelDirectory(),
+            progressSink = _downloadProgress,
+            validateAfter = ::validateInstalled
+        )
+    }
+
+    fun downloadKittenModel(consentConfirmed: Boolean): Result<VoiceModelAvailability.Installed> {
+        if (!consentConfirmed) {
+            return Result.failure(IllegalStateException("Explicit owner consent is required before downloading KittenTTS voice weights."))
+        }
+        val archiveRes = downloadAndInstallArchive(
+            modelId = KittenModelSpec.MODEL_ID,
+            displayLabel = "Ame Quick (Kitten v0.8) voice",
+            archiveUrl = KittenModelSpec.ARCHIVE_URL,
+            archiveBytes = KittenModelSpec.ARCHIVE_BYTES,
+            archiveSha256 = KittenModelSpec.ARCHIVE_SHA256,
+            targetDir = kittenDirectory(),
+            progressSink = _kittenDownloadProgress,
+            validateAfter = ::validateKittenInstalled
+        )
+        if (archiveRes.isFailure) return archiveRes
+
+        // KittenTTS v0.8 tarball omits lexicon-us-en.txt; ensure it is present if Kokoro is not installed.
+        val usInKokoro = File(modelDirectory(), "lexicon-us-en.txt")
+        val usInKitten = File(kittenDirectory(), "lexicon-us-en.txt")
+        if (!usInKokoro.exists() && (!usInKitten.exists() || usInKitten.length() != KittenModelSpec.US_LEXICON_BYTES)) {
+            val lexRes = downloadVerifiedSingleFile(
+                url = KittenModelSpec.US_LEXICON_URL,
+                destFile = usInKitten,
+                expectedBytes = KittenModelSpec.US_LEXICON_BYTES,
+                expectedSha256 = KittenModelSpec.US_LEXICON_SHA256,
+                progressLabel = "Downloading English IPA lexicon…",
+                progressSink = _kittenDownloadProgress
+            )
+            if (lexRes.isFailure) {
+                return Result.failure(lexRes.exceptionOrNull()!!)
+            }
+        }
+        refreshAvailability()
+        return archiveRes
+    }
+
+    private fun downloadAndInstallArchive(
+        modelId: String,
+        displayLabel: String,
+        archiveUrl: String,
+        archiveBytes: Long,
+        archiveSha256: String,
+        targetDir: File,
+        progressSink: MutableStateFlow<VoiceDownloadProgress?>,
+        validateAfter: () -> VoiceModelAvailability
+    ): Result<VoiceModelAvailability.Installed> {
         synchronized(downloadLock) {
             downloadCancelled = false
             modelsRootDir.mkdirs()
-            val minRequiredBytes = (KokoroModelSpec.ARCHIVE_BYTES * 3L) // archive + extracted headroom
+            val minRequiredBytes = (archiveBytes * 3L)
             val freeBytes = freeSpaceBytesProvider(modelsRootDir)
             if (freeBytes < minRequiredBytes) {
                 return Result.failure(
@@ -182,21 +357,20 @@ open class VoiceModelManager(
                 )
             }
 
-            val tmpArchive = File(modelsRootDir, "${KokoroModelSpec.MODEL_ID}.tar.bz2.tmp")
-            val stageDir = File(modelsRootDir, "${KokoroModelSpec.MODEL_ID}.staging")
-            val targetDir = modelDirectory()
+            val tmpArchive = File(modelsRootDir, "$modelId.tar.bz2.tmp")
+            val stageDir = File(modelsRootDir, "$modelId.staging")
             tmpArchive.delete()
             stageDir.deleteRecursively()
 
             return try {
-                val request = Request.Builder().url(KokoroModelSpec.ARCHIVE_URL).get().build()
+                val request = Request.Builder().url(archiveUrl).get().build()
                 val call = okHttpClient.newCall(request)
                 activeCall = call
                 call.execute().use { response ->
                     if (!response.isSuccessful) {
                         return Result.failure(IllegalStateException("Download failed with HTTP ${response.code}"))
                     }
-                    val total = response.body.contentLength().takeIf { it > 0L } ?: KokoroModelSpec.ARCHIVE_BYTES
+                    val total = response.body.contentLength().takeIf { it > 0L } ?: archiveBytes
                     var downloaded = 0L
                     response.body.byteStream().use { input ->
                         FileOutputStream(tmpArchive).use { output ->
@@ -209,8 +383,8 @@ open class VoiceModelManager(
                                 if (read <= 0) break
                                 output.write(buf, 0, read)
                                 downloaded += read
-                                _downloadProgress.value = VoiceDownloadProgress(
-                                    stageLabel = "Downloading Ame White voice…",
+                                progressSink.value = VoiceDownloadProgress(
+                                    stageLabel = "Downloading $displayLabel…",
                                     bytesProcessed = downloaded,
                                     totalBytes = total
                                 )
@@ -219,27 +393,27 @@ open class VoiceModelManager(
                     }
                 }
 
-                _downloadProgress.value = VoiceDownloadProgress(
+                progressSink.value = VoiceDownloadProgress(
                     stageLabel = "Verifying SHA-256 checksum…",
-                    bytesProcessed = KokoroModelSpec.ARCHIVE_BYTES,
-                    totalBytes = KokoroModelSpec.ARCHIVE_BYTES
+                    bytesProcessed = archiveBytes,
+                    totalBytes = archiveBytes
                 )
                 val archiveSha = computeSha256(tmpArchive)
-                if (!archiveSha.equals(KokoroModelSpec.ARCHIVE_SHA256, ignoreCase = true)) {
+                if (!archiveSha.equals(archiveSha256, ignoreCase = true)) {
                     tmpArchive.delete()
                     return Result.failure(IllegalStateException("Archive SHA-256 verification failed ($archiveSha)"))
                 }
 
-                _downloadProgress.value = VoiceDownloadProgress(
-                    stageLabel = "Extracting Kokoro-82M voice assets…",
-                    bytesProcessed = KokoroModelSpec.ARCHIVE_BYTES,
-                    totalBytes = KokoroModelSpec.ARCHIVE_BYTES
+                progressSink.value = VoiceDownloadProgress(
+                    stageLabel = "Extracting $displayLabel assets…",
+                    bytesProcessed = archiveBytes,
+                    totalBytes = archiveBytes
                 )
                 extractTarBz2Safely(tmpArchive, stageDir)
                 tmpArchive.delete()
 
-                val resolvedExtractedRoot = resolveExtractedModelRoot(stageDir)
-                    ?: return Result.failure(IllegalStateException("Extracted archive missing Kokoro model directory"))
+                val resolvedExtractedRoot = resolveExtractedModelRoot(stageDir, modelId)
+                    ?: return Result.failure(IllegalStateException("Extracted archive missing $modelId directory"))
 
                 onBeforeDeleteModel?.invoke()
                 if (targetDir.exists()) targetDir.deleteRecursively()
@@ -248,7 +422,8 @@ open class VoiceModelManager(
                 }
                 stageDir.deleteRecursively()
 
-                val validated = refreshAvailability()
+                val validated = validateAfter()
+                refreshAvailability()
                 if (validated is VoiceModelAvailability.Installed) {
                     Result.success(validated)
                 } else {
@@ -263,7 +438,71 @@ open class VoiceModelManager(
                 Result.failure(t)
             } finally {
                 activeCall = null
-                _downloadProgress.value = null
+                progressSink.value = null
+            }
+        }
+    }
+
+    private fun downloadVerifiedSingleFile(
+        url: String,
+        destFile: File,
+        expectedBytes: Long,
+        expectedSha256: String,
+        progressLabel: String,
+        progressSink: MutableStateFlow<VoiceDownloadProgress?>
+    ): Result<File> {
+        synchronized(downloadLock) {
+            val tmpFile = File(destFile.parentFile ?: modelsRootDir, "${destFile.name}.tmp")
+            tmpFile.delete()
+            return try {
+                val request = Request.Builder().url(url).get().build()
+                val call = okHttpClient.newCall(request)
+                activeCall = call
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return Result.failure(IllegalStateException("Lexicon download failed with HTTP ${response.code}"))
+                    }
+                    var downloaded = 0L
+                    response.body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                if (downloadCancelled) {
+                                    return Result.failure(IllegalStateException("Download cancelled"))
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                progressSink.value = VoiceDownloadProgress(
+                                    stageLabel = progressLabel,
+                                    bytesProcessed = downloaded,
+                                    totalBytes = expectedBytes
+                                )
+                            }
+                        }
+                    }
+                }
+                if (tmpFile.length() != expectedBytes) {
+                    tmpFile.delete()
+                    return Result.failure(IllegalStateException("Lexicon size mismatch"))
+                }
+                val sha = computeSha256(tmpFile)
+                if (!sha.equals(expectedSha256, ignoreCase = true)) {
+                    tmpFile.delete()
+                    return Result.failure(IllegalStateException("Lexicon SHA-256 checksum mismatch"))
+                }
+                if (!tmpFile.renameTo(destFile)) {
+                    tmpFile.copyTo(destFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                Result.success(destFile)
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                Result.failure(t)
+            } finally {
+                activeCall = null
+                progressSink.value = null
             }
         }
     }
@@ -273,19 +512,22 @@ open class VoiceModelManager(
         activeCall?.cancel()
     }
 
-    fun deleteModel(): Boolean {
+    fun deleteModel(): Boolean = deleteDirectory(modelDirectory())
+
+    fun deleteKittenModel(): Boolean = deleteDirectory(kittenDirectory())
+
+    private fun deleteDirectory(dir: File): Boolean {
         synchronized(downloadLock) {
             onBeforeDeleteModel?.invoke()
-            val dir = modelDirectory()
             val removed = !dir.exists() || dir.deleteRecursively()
             refreshAvailability()
             return removed
         }
     }
 
-    private fun resolveExtractedModelRoot(stageDir: File): File? {
+    private fun resolveExtractedModelRoot(stageDir: File, modelId: String): File? {
         if (File(stageDir, "model.int8.onnx").exists()) return stageDir
-        val nested = File(stageDir, KokoroModelSpec.MODEL_ID)
+        val nested = File(stageDir, modelId)
         if (nested.exists() && File(nested, "model.int8.onnx").exists()) return nested
         return stageDir.listFiles()?.firstOrNull { it.isDirectory && File(it, "model.int8.onnx").exists() }
     }

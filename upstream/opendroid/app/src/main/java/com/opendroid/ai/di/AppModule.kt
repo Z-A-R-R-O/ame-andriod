@@ -29,11 +29,16 @@ import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
 import com.opendroid.ai.core.voice.OfflineWhisperDecoderPort
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SherpaKokoroTtsEngine
+import com.opendroid.ai.core.voice.SherpaOnlineSpeechDenoiser
 import com.opendroid.ai.core.voice.SherpaSileroVad
+import com.opendroid.ai.core.voice.SherpaStreamingZipformerEngine
 import com.opendroid.ai.core.voice.SherpaWhisperDecoder
+import com.opendroid.ai.core.voice.SpeechDenoiserPort
+import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechModelManager
 import com.opendroid.ai.core.voice.SpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SpeechRecognitionPort
+import com.opendroid.ai.core.voice.StreamingPartialAsrPort
 import com.opendroid.ai.core.voice.TextToSpeechEngine
 import com.opendroid.ai.core.voice.TextToSpeechPort
 import com.opendroid.ai.core.voice.VadPort
@@ -184,17 +189,35 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideSpeechDenoiserPort(@ApplicationContext context: Context): SpeechDenoiserPort =
+        SherpaOnlineSpeechDenoiser(context)
+
+    @Provides
+    @Singleton
+    fun provideStreamingPartialAsrPort(
+        speechModelManager: SpeechModelManager
+    ): StreamingPartialAsrPort = SherpaStreamingZipformerEngine(
+        modelManager = speechModelManager
+    )
+
+    @Provides
+    @Singleton
     fun provideSpeechModelManager(
         @ApplicationContext context: Context,
         okHttpClient: OkHttpClient,
-        whisperDecoder: dagger.Lazy<OfflineWhisperDecoderPort>
+        whisperDecoder: dagger.Lazy<OfflineWhisperDecoderPort>,
+        streamingAsr: dagger.Lazy<StreamingPartialAsrPort>
     ): SpeechModelManager = SpeechModelManager(
         context = context,
         okHttpClient = okHttpClient,
         onBeforeDeleteModel = { modelId ->
-            val decoder = whisperDecoder.get()
-            if (decoder.loadedModelId == modelId) {
-                decoder.unload()
+            if (modelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+                streamingAsr.get().unload()
+            } else {
+                val decoder = whisperDecoder.get()
+                if (decoder.loadedModelId == modelId) {
+                    decoder.unload()
+                }
             }
         }
     )
@@ -213,6 +236,8 @@ object AppModule {
         speechModelManager: SpeechModelManager,
         vadPort: VadPort,
         whisperDecoder: OfflineWhisperDecoderPort,
+        speechDenoiser: SpeechDenoiserPort,
+        streamingAsr: StreamingPartialAsrPort,
         micPermissionChecker: MicPermissionChecker,
         amplitudeMonitor: AudioAmplitudeMonitor,
         handoffBridge: WakeAudioHandoffBridge,
@@ -228,7 +253,9 @@ object AppModule {
             whisperDecoder = whisperDecoder,
             modelManager = speechModelManager,
             hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() },
-            pipelineTracer = pipelineTracer
+            pipelineTracer = pipelineTracer,
+            speechDenoiser = speechDenoiser,
+            streamingAsr = streamingAsr
         )
         val cloudProvider = CloudWhisperSpeechProvider(
             audioSource = AndroidWakeAudioSource(context, amplitudeMonitor, handoffBridge),

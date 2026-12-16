@@ -280,7 +280,30 @@ open class SpeechModelManager(
         fun validateBundledVadAsset(assetManager: AssetManager): VadIntegrityResult =
             validateVadStream { assetManager.open(BundledVadSpec.ASSET_PATH) }
 
-        fun validateVadStream(openStream: () -> java.io.InputStream): VadIntegrityResult {
+        fun validateVadStream(openStream: () -> java.io.InputStream): VadIntegrityResult =
+            validateAssetStream(
+                assetPath = BundledVadSpec.ASSET_PATH,
+                expectedBytes = BundledVadSpec.EXPECTED_BYTES,
+                expectedSha256 = BundledVadSpec.EXPECTED_SHA256,
+                label = "VAD",
+                openStream = openStream
+            )
+
+        fun validateBundledDenoiserAsset(assetManager: AssetManager): VadIntegrityResult =
+            validateAssetStream(
+                assetPath = BundledDenoiserSpec.ASSET_PATH,
+                expectedBytes = BundledDenoiserSpec.EXPECTED_BYTES,
+                expectedSha256 = BundledDenoiserSpec.EXPECTED_SHA256,
+                label = "Denoiser"
+            ) { assetManager.open(BundledDenoiserSpec.ASSET_PATH) }
+
+        fun validateAssetStream(
+            assetPath: String,
+            expectedBytes: Long,
+            expectedSha256: String,
+            label: String,
+            openStream: () -> java.io.InputStream
+        ): VadIntegrityResult {
             val digest = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
             try {
@@ -294,16 +317,16 @@ open class SpeechModelManager(
                     }
                 }
             } catch (e: Exception) {
-                return VadIntegrityResult.Invalid("Missing VAD asset ${BundledVadSpec.ASSET_PATH}")
+                return VadIntegrityResult.Invalid("Missing $label asset $assetPath")
             }
-            if (totalBytes != BundledVadSpec.EXPECTED_BYTES) {
+            if (totalBytes != expectedBytes) {
                 return VadIntegrityResult.Invalid(
-                    "Corrupted VAD asset size: expected ${BundledVadSpec.EXPECTED_BYTES}, got $totalBytes"
+                    "Corrupted $label asset size: expected $expectedBytes, got $totalBytes"
                 )
             }
             val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualHash.equals(BundledVadSpec.EXPECTED_SHA256, ignoreCase = true)) {
-                return VadIntegrityResult.Invalid("VAD SHA-256 checksum mismatch")
+            if (!actualHash.equals(expectedSha256, ignoreCase = true)) {
+                return VadIntegrityResult.Invalid("$label SHA-256 checksum mismatch")
             }
             return VadIntegrityResult.Valid
         }

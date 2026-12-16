@@ -15,6 +15,8 @@ class LocalWhisperSpeechProvider(
     private val modelManager: SpeechModelManager,
     private val hasMicPermission: () -> Boolean,
     private val pipelineTracer: VoicePipelineTracer? = null,
+    private val speechDenoiser: SpeechDenoiserPort? = null,
+    private val streamingAsr: StreamingPartialAsrPort? = null,
     private val workerExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AmeLocalAsrWorker").apply { isDaemon = true }
     }
@@ -33,6 +35,9 @@ class LocalWhisperSpeechProvider(
     private var sawSpeech = false
     private var silentSamplesBeforeSpeech = 0
     private var usedWakePreRoll = false
+    private var denoiserActive = false
+    private var streamingActive = false
+    private var lastEmittedPartial = ""
 
     private var onPartialCb: ((String) -> Unit)? = null
     private var onEndOfSpeechCb: (() -> Unit)? = null
@@ -40,7 +45,12 @@ class LocalWhisperSpeechProvider(
     private var onErrorCb: ((String) -> Unit)? = null
 
     override fun isAvailable(options: SpeechRecognitionOptions): Boolean =
-        modelManager.validateInstalledModel(options.selectedModelId) is SpeechModelAvailability.Installed
+        if (options.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+            streamingAsr?.isModelInstalled == true ||
+                modelManager.validateInstalledModel(options.selectedModelId) is SpeechModelAvailability.Installed
+        } else {
+            modelManager.validateInstalledModel(options.selectedModelId) is SpeechModelAvailability.Installed
+        }
 
     override fun unavailableReason(options: SpeechRecognitionOptions): String =
         when (val status = modelManager.validateInstalledModel(options.selectedModelId)) {
@@ -80,7 +90,19 @@ class LocalWhisperSpeechProvider(
             return
         }
 
+        val supportsEnglishStreaming =
+            options.languageCode.isBlank() || options.languageCode.equals("en", ignoreCase = true)
+        val wantStreamingCompanion = streamingAsr != null &&
+            supportsEnglishStreaming &&
+            (options.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN || streamingAsr.isModelInstalled)
+        val denoiserReady = if (speechDenoiser != null && options.enableNeuralNoiseSuppression) {
+            speechDenoiser.prepare().isSuccess
+        } else {
+            false
+        }
+
         val sessionId: Long
+        var initialPartial: String? = null
         lock.lock()
         try {
             stopInternalLocked(clearAudio = true)
@@ -90,25 +112,54 @@ class LocalWhisperSpeechProvider(
             isCapturing = true
             sawSpeech = false
             silentSamplesBeforeSpeech = 0
+            denoiserActive = denoiserReady
+            lastEmittedPartial = ""
             onPartialCb = onPartialResult
             onEndOfSpeechCb = onEndOfSpeech
             onResultCb = onResult
             onErrorCb = onError
 
             vadPort.reset()
+            streamingActive = if (wantStreamingCompanion && streamingAsr != null && streamingAsr.isLoaded) {
+                streamingAsr.startStream()
+            } else {
+                false
+            }
             usedWakePreRoll = preBufferedPcm?.isNotEmpty() == true
-            preBufferedPcm?.takeIf { it.isNotEmpty() }?.let { tail ->
-                appendBoundedPcmLocked(tail, tail.size)
-                feedVadLocked(tail, tail.size)
-                if (vadPort.isSpeechDetected()) {
-                    sawSpeech = true
+            preBufferedPcm?.takeIf { it.isNotEmpty() }?.let { rawTail ->
+                val tail = if (denoiserActive && speechDenoiser != null) speechDenoiser.processFrame(rawTail) else rawTail
+                if (tail.isNotEmpty()) {
+                    appendBoundedPcmLocked(tail, tail.size)
+                    feedVadLocked(tail, tail.size)
+                    if (streamingActive) {
+                        val partial = streamingAsr?.acceptAudio(tail)
+                        if (!partial.isNullOrBlank()) {
+                            initialPartial = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+                                partial, options.customVocabulary
+                            )
+                            lastEmittedPartial = initialPartial.orEmpty()
+                        }
+                    }
+                    if (vadPort.isSpeechDetected()) {
+                        sawSpeech = true
+                    }
                 }
             }
         } finally {
             lock.unlock()
         }
 
-        if (sawSpeech) {
+        if (wantStreamingCompanion && streamingAsr != null && !streamingAsr.isLoaded) {
+            // Warm Zipformer asynchronously so subsequent frames/turns stream without stalling mic start.
+            workerExecutor.execute {
+                streamingAsr.ensureLoaded(numThreads = 2)
+            }
+        }
+
+        val pendingInitial = initialPartial
+        if (!pendingInitial.isNullOrBlank()) {
+            onPartialResult(pendingInitial)
+        } else if (sawSpeech) {
             onPartialResult("Listening...")
         }
 
@@ -130,6 +181,7 @@ class LocalWhisperSpeechProvider(
     internal fun onAudioChunk(sessionId: Long, samples: FloatArray, sampleCount: Int) {
         var shouldFinalize = false
         var notifySpeechStarted = false
+        var streamingPartialUpdate: String? = null
         var capturedCopyForVadSegment: FloatArray? = null
         var permissionMissing = false
 
@@ -139,8 +191,29 @@ class LocalWhisperSpeechProvider(
             if (!hasMicPermission()) {
                 permissionMissing = true
             } else {
-                appendBoundedPcmLocked(samples, sampleCount)
-                feedVadLocked(samples, sampleCount)
+                val n = sampleCount.coerceIn(0, samples.size)
+                val rawSlice = if (n == samples.size) samples else samples.copyOf(n)
+                val cleaned = if (denoiserActive && speechDenoiser != null) {
+                    speechDenoiser.processFrame(rawSlice)
+                } else {
+                    rawSlice
+                }
+                if (cleaned.isNotEmpty()) {
+                    appendBoundedPcmLocked(cleaned, cleaned.size)
+                    feedVadLocked(cleaned, cleaned.size)
+                    if (streamingActive && streamingAsr != null) {
+                        val rawPartial = streamingAsr.acceptAudio(cleaned)
+                        if (!rawPartial.isNullOrBlank()) {
+                            val formatted = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+                                rawPartial, currentOptions.customVocabulary
+                            )
+                            if (formatted.isNotBlank() && formatted != lastEmittedPartial) {
+                                lastEmittedPartial = formatted
+                                streamingPartialUpdate = formatted
+                            }
+                        }
+                    }
+                }
 
                 if (vadPort.isSpeechDetected()) {
                     if (!sawSpeech) {
@@ -185,7 +258,10 @@ class LocalWhisperSpeechProvider(
             return
         }
 
-        if (notifySpeechStarted) {
+        val partialText = streamingPartialUpdate
+        if (!partialText.isNullOrBlank()) {
+            onPartialCb?.invoke(partialText)
+        } else if (notifySpeechStarted && lastEmittedPartial.isBlank()) {
             onPartialCb?.invoke("Listening...")
         }
 
@@ -223,6 +299,8 @@ class LocalWhisperSpeechProvider(
         cancel()
         vadPort.release()
         whisperDecoder.unload()
+        streamingAsr?.unload()
+        speechDenoiser?.release()
     }
 
     private fun triggerFinalize(sessionId: Long, preExtractedSegment: FloatArray?) {
@@ -232,6 +310,8 @@ class LocalWhisperSpeechProvider(
         val optionsSnapshot: SpeechRecognitionOptions
         val pcmToDecode: FloatArray
         val wakePreRollSession: Boolean
+        val streamTranscript: String
+        val hadStreamingSession: Boolean
 
         lock.lock()
         try {
@@ -243,6 +323,26 @@ class LocalWhisperSpeechProvider(
             optionsSnapshot = currentOptions
             wakePreRollSession = usedWakePreRoll
             usedWakePreRoll = false
+            hadStreamingSession = streamingActive
+            streamingActive = false
+            val flushedDenoised = if (denoiserActive && speechDenoiser != null) {
+                speechDenoiser.flush()
+            } else {
+                FloatArray(0)
+            }
+            denoiserActive = false
+            if (flushedDenoised.isNotEmpty()) {
+                appendBoundedPcmLocked(flushedDenoised, flushedDenoised.size)
+                feedVadLocked(flushedDenoised, flushedDenoised.size)
+                if (hadStreamingSession) {
+                    streamingAsr?.acceptAudio(flushedDenoised)
+                }
+            }
+            streamTranscript = if (hadStreamingSession && streamingAsr != null) {
+                streamingAsr.finishStream()
+            } else {
+                ""
+            }
             vadPort.flush()
             val segment = preExtractedSegment ?: drainAllVadSegmentsLocked()
             pcmToDecode = if (segment != null && segment.isNotEmpty()) {
@@ -273,6 +373,57 @@ class LocalWhisperSpeechProvider(
                     pcmToDecode.fill(0f)
                     return@execute
                 }
+                val preferStreamingFinal =
+                    optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN ||
+                        (hadStreamingSession &&
+                            optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST &&
+                            optionsSnapshot.languageCode.equals("en", ignoreCase = true))
+
+                if (preferStreamingFinal) {
+                    val rawStreamText = if (streamTranscript.isNotBlank()) {
+                        streamTranscript
+                    } else if (streamingAsr != null && optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+                        val loadStream = streamingAsr.ensureLoaded(optionsSnapshot.qualityProfile.whisperThreads)
+                        if (loadStream.isFailure) {
+                            if (sessionId == activeSessionId) {
+                                errCb?.invoke(loadStream.exceptionOrNull()?.message ?: "Streaming ASR load error")
+                            }
+                            return@execute
+                        }
+                        if (streamingAsr.startStream()) {
+                            streamingAsr.acceptAudio(pcmToDecode)
+                            streamingAsr.finishStream()
+                        } else ""
+                    } else {
+                        ""
+                    }
+
+                    val formatted = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+                        rawText = rawStreamText,
+                        customVocabulary = optionsSnapshot.customVocabulary,
+                        stripLeadingWakePrefix = false
+                    )
+                    if (formatted.isNotBlank() || optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+                        pcmToDecode.fill(0f)
+                        if (optionsSnapshot.unloadModelAfterResult) streamingAsr?.unload()
+                        if (formatted.isBlank()) {
+                            errCb?.invoke("No transcription results found")
+                        } else {
+                            val durMs = (pcmToDecode.size * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
+                            resCb?.invoke(
+                                SpeechTranscriptResult(
+                                    text = formatted,
+                                    detectedLanguage = "en",
+                                    backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
+                                    inferenceMs = 0L,
+                                    audioDurationMs = durMs
+                                )
+                            )
+                        }
+                        return@execute
+                    }
+                }
+
                 val wasLoaded = whisperDecoder.isLoaded
                 val loadRes = whisperDecoder.ensureLoaded(
                     optionsSnapshot.selectedModelId,
@@ -400,11 +551,16 @@ class LocalWhisperSpeechProvider(
         isCapturing = false
         sawSpeech = false
         silentSamplesBeforeSpeech = 0
+        streamingActive = false
+        denoiserActive = false
+        lastEmittedPartial = ""
         clearCallbacksLocked()
         if (clearAudio) {
             clearBufferLocked()
         }
         runCatching { vadPort.reset() }
+        runCatching { streamingAsr?.resetStream() }
+        runCatching { speechDenoiser?.reset() }
     }
 
     private fun clearCallbacksLocked() {

@@ -231,19 +231,18 @@ class TextToSpeechEngine(
                     val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(prepared)
                     val wantElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
                         config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
+                        config.voiceOutputProvider != VoiceOutputProvider.KITTEN_FAST &&
                         config.elevenLabsApiKey.isNotEmpty()
-                    val wantKokoro = !wantElevenLabs &&
-                        detectedLang == null &&
-                        config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
-                        kokoroTts != null &&
-                        kokoroTts.isModelAvailable()
-
+                    val resolvedNeuralProfile = if (!wantElevenLabs && detectedLang == null) {
+                        resolveNeuralProfileForTurn(config, overrideProfile = null)
+                    } else {
+                        null
+                    }
                     turn.routeDecided = true
                     turn.useElevenLabs = wantElevenLabs
-                    if (wantKokoro && kokoroTts != null) {
-                        val profile = KokoroVoiceProfile.fromId(config.voiceProfileId)
-                        val session = kokoroTts.openStreamingSession(
-                            speakerId = profile.speakerId,
+                    if (resolvedNeuralProfile != null) {
+                        val session = kokoroTts?.openStreamingSessionForProfile(
+                            profile = resolvedNeuralProfile,
                             speed = config.ttsSpeechRate
                         ) { _ ->
                             synchronized(streamLock) {
@@ -454,6 +453,7 @@ class TextToSpeechEngine(
                 !isExplicitAndroidPreview &&
                 config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
                 config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
+                config.voiceOutputProvider != VoiceOutputProvider.KITTEN_FAST &&
                 apiKey.isNotEmpty()
 
             if (tryElevenLabs) {
@@ -465,18 +465,17 @@ class TextToSpeechEngine(
                 }
             }
 
-            // Primary Offline Signature Voice: Kokoro-82M INT8 (Ame White af_heart by default)
-            val tryKokoro = !isExplicitAndroidPreview &&
-                detectedLang == null &&
-                config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
-                kokoroTts != null &&
-                kokoroTts.isModelAvailable()
+            // Primary Offline Signature Voice: Kokoro-82M (Ame White) or Fast KittenTTS v0.8
+            val targetProfile = if (!isExplicitAndroidPreview && detectedLang == null) {
+                resolveNeuralProfileForTurn(config, requestedKokoroProfile)
+            } else {
+                null
+            }
 
-            if (tryKokoro && generation.get() == speechGeneration) {
-                val targetProfile = requestedKokoroProfile ?: KokoroVoiceProfile.fromId(config.voiceProfileId)
-                val played = kokoroTts.speakStreaming(
+            if (targetProfile != null && kokoroTts != null && generation.get() == speechGeneration) {
+                val played = kokoroTts.speakStreamingForProfile(
                     text = preparedText,
-                    speakerId = targetProfile.speakerId,
+                    profile = targetProfile,
                     speed = config.ttsSpeechRate
                 ) { _ ->
                     mainHandler.post {
@@ -656,6 +655,44 @@ class TextToSpeechEngine(
         context.cacheDir.listFiles { file ->
             file.name.startsWith(CLIP_PREFIX) && file.name.endsWith(CLIP_SUFFIX)
         }?.forEach { it.delete() }
+    }
+
+    private fun resolveNeuralProfileForTurn(
+        config: com.opendroid.ai.data.models.LLMConfig,
+        overrideProfile: KokoroVoiceProfile?
+    ): KokoroVoiceProfile? {
+        val tts = kokoroTts ?: return null
+        if (config.voiceOutputProvider == VoiceOutputProvider.LOCAL_ANDROID) return null
+        if (overrideProfile != null) {
+            return overrideProfile.takeIf { tts.isArchitectureAvailable(it.architecture) }
+        }
+        val configured = KokoroVoiceProfile.fromId(config.voiceProfileId)
+        val hasKokoro = tts.isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M)
+        val hasKitten = tts.isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8)
+        return when (config.voiceOutputProvider) {
+            VoiceOutputProvider.KITTEN_FAST -> when {
+                hasKitten -> if (configured.architecture == TtsModelArchitecture.KITTEN_V0_8) configured else KokoroVoiceProfile.AME_KITTEN_SPARK
+                hasKokoro -> KokoroVoiceProfile.AME_WHITE
+                else -> null
+            }
+            VoiceOutputProvider.KOKORO_NEURAL -> when {
+                hasKokoro -> if (configured.architecture == TtsModelArchitecture.KOKORO_82M) configured else KokoroVoiceProfile.AME_WHITE
+                else -> null
+            }
+            VoiceOutputProvider.AUTO -> when {
+                tts.isArchitectureAvailable(configured.architecture) -> configured
+                hasKokoro -> KokoroVoiceProfile.AME_WHITE
+                hasKitten -> KokoroVoiceProfile.AME_KITTEN_SPARK
+                else -> null
+            }
+            VoiceOutputProvider.ELEVENLABS -> when {
+                tts.isArchitectureAvailable(configured.architecture) -> configured
+                hasKokoro -> KokoroVoiceProfile.AME_WHITE
+                hasKitten -> KokoroVoiceProfile.AME_KITTEN_SPARK
+                else -> null
+            }
+            VoiceOutputProvider.LOCAL_ANDROID -> null
+        }
     }
 
     /** Silences speech in progress and drops any ElevenLabs clip still being fetched. */

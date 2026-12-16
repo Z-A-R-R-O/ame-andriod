@@ -102,10 +102,10 @@ fun SpeechModelManagerPanel(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = if (isRecommended) {
-                                "Recommended default · $sizeMb MB · MIT License"
-                            } else {
-                                "Compact option · $sizeMb MB · MIT License"
+                            text = when {
+                                isRecommended -> "Recommended default · $sizeMb MB · ${modelId.licenseSpdx} License"
+                                modelId.isStreamingCompanion -> "Live streaming companion · $sizeMb MB · ${modelId.licenseSpdx} License"
+                                else -> "$sizeMb MB · ${modelId.licenseSpdx} License"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
@@ -131,17 +131,19 @@ fun SpeechModelManagerPanel(
                 Spacer(modifier = Modifier.height(AmeSpacing.sm))
 
                 Text(
-                    text = if (isRecommended) {
-                        "Balanced offline accuracy for English; multilingual decoding (Hindi, Tamil, Tagalog) supported best-effort."
-                    } else {
-                        "Smaller memory & storage footprint; faster loads on tight hardware with lower noisy-speech accuracy."
-                    },
+                    text = modelId.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
 
                 Text(
-                    text = "Limitation: Non-English and rapid code-switching accuracy are not yet benchmark-certified on this device.",
+                    text = if (modelId == SpeechModelId.OMNILINGUAL_300M_INT8) {
+                        "Note: Mixed-language code-switching (e.g. EN+HI) works best on Whisper Small."
+                    } else if (modelId.isStreamingCompanion) {
+                        "English live-word streaming; runs alongside multilingual models or as fast EN finalizer."
+                    } else {
+                        "Limitation: Non-English and rapid code-switching accuracy vary with background noise."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary.copy(alpha = 0.85f),
                     modifier = Modifier.padding(top = AmeSpacing.xxs)
@@ -213,7 +215,7 @@ fun SpeechModelManagerPanel(
         val sizeMb = modelId.totalBytes / (1024L * 1024L)
         AmeConfirmDialog(
             title = "Download ${modelId.displayName}?",
-            message = "This downloads approximately $sizeMb MB of INT8 ONNX weights (MIT license) from GitHub Releases and verifies SHA-256 checksums before enabling offline transcription.\n\nEnglish speech recognition works reliably offline. Tamil, Hindi, and mixed code-switching have higher error rates in noisy audio.",
+            message = "This downloads approximately $sizeMb MB of INT8 ONNX weights (${modelId.licenseSpdx} license) and verifies SHA-256 checksums before enabling offline transcription.\n\n${modelId.description}",
             confirmLabel = "Download ($sizeMb MB)",
             onConfirm = {
                 onSelectModel(modelId)

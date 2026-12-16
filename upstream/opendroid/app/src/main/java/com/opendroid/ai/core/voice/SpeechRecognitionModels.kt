@@ -94,9 +94,17 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
 @Serializable
 enum class VoiceOutputProvider(val label: String) {
     AUTO("Auto (Ame White Offline)"),
+    KITTEN_FAST("Ame Quick (Kitten v0.8 Fast)"),
     KOKORO_NEURAL("Ame White (Kokoro Neural)"),
     LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")
+}
+
+@Serializable
+enum class SpeechModelArchitecture {
+    WHISPER,
+    OMNILINGUAL_CTC,
+    STREAMING_ZIPFORMER
 }
 
 /**
@@ -109,7 +117,9 @@ enum class SpeechModelId(
     val description: String,
     val licenseSpdx: String,
     val totalBytes: Long,
-    val files: List<SpeechModelFileSpec>
+    val files: List<SpeechModelFileSpec>,
+    val architecture: SpeechModelArchitecture = SpeechModelArchitecture.WHISPER,
+    val isStreamingCompanion: Boolean = false
 ) {
     WHISPER_BASE_INT8(
         id = "whisper-base-int8",
@@ -191,11 +201,69 @@ enum class SpeechModelId(
                 downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-tokens.txt"
             )
         )
+    ),
+    OMNILINGUAL_300M_INT8(
+        id = "omnilingual-300m-int8",
+        displayName = "Omnilingual 300M CTC (INT8)",
+        description = "Fast multilingual CTC (~348 MiB). ~2-5x faster than Whisper Small on S24; native Devanagari Hindi, Tamil & Tagalog.",
+        licenseSpdx = "Apache-2.0",
+        totalBytes = 365_438_543L,
+        files = listOf(
+            SpeechModelFileSpec(
+                fileName = "model.int8.onnx",
+                expectedBytes = 365_352_120L,
+                expectedSha256 = "e7c4e54ee4c4c47829cc6667d5d00ed8ea7bef1dcfeef0fce766f77752a2726c",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/main/model.int8.onnx"
+            ),
+            SpeechModelFileSpec(
+                fileName = "tokens.txt",
+                expectedBytes = 86_423L,
+                expectedSha256 = "a7a044c52cb29cbe8b0dc1953e92cefd4ca16b0ed968177b6beab21f9a7d0b31",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/main/tokens.txt"
+            )
+        ),
+        architecture = SpeechModelArchitecture.OMNILINGUAL_CTC
+    ),
+    ZIPFORMER_STREAMING_EN(
+        id = "zipformer-en-streaming",
+        displayName = "Streaming Zipformer English (INT8)",
+        description = "Real-time word-by-word English streaming companion (~70 MiB). Live partial transcripts (~116 ms first word on S24).",
+        licenseSpdx = "Apache-2.0",
+        totalBytes = 73_440_167L,
+        files = listOf(
+            SpeechModelFileSpec(
+                fileName = "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                expectedBytes = 71_083_163L,
+                expectedSha256 = "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+            ),
+            SpeechModelFileSpec(
+                fileName = "decoder-epoch-99-avg-1-chunk-16-left-128.onnx",
+                expectedBytes = 2_092_621L,
+                expectedSha256 = "7bf787f90b194b307e5a4ad6a34fadb4e748304c35f78a8d66358a05b13ee6ef",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/decoder-epoch-99-avg-1-chunk-16-left-128.onnx"
+            ),
+            SpeechModelFileSpec(
+                fileName = "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                expectedBytes = 259_335L,
+                expectedSha256 = "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx"
+            ),
+            SpeechModelFileSpec(
+                fileName = "tokens.txt",
+                expectedBytes = 5_048L,
+                expectedSha256 = "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/tokens.txt"
+            )
+        ),
+        architecture = SpeechModelArchitecture.STREAMING_ZIPFORMER,
+        isStreamingCompanion = true
     );
 
-    val encoderFileName: String get() = files[0].fileName
-    val decoderFileName: String get() = files[1].fileName
-    val tokensFileName: String get() = files[2].fileName
+    val encoderFileName: String get() = files.first().fileName
+    val decoderFileName: String get() = files.getOrNull(1)?.fileName.orEmpty()
+    val joinerFileName: String get() = files.getOrNull(2)?.fileName.orEmpty()
+    val tokensFileName: String get() = files.last().fileName
 }
 
 @Serializable
@@ -219,6 +287,18 @@ object BundledVadSpec {
 }
 
 /**
+ * Bundled lightweight GTCRN neural speech denoiser specification (~523 KiB in base APK assets).
+ */
+object BundledDenoiserSpec {
+    const val ASSET_PATH = "enhancement/gtcrn_simple.onnx"
+    const val EXPECTED_BYTES = 535_638L
+    const val EXPECTED_SHA256 = "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534"
+    const val LICENSE_SPDX = "Apache-2.0 / MIT"
+    const val SAMPLE_RATE_HZ = 16000
+    const val FRAME_SHIFT_SAMPLES = 256
+}
+
+/**
  * Runtime options passed cleanly on each recognition request.
  */
 data class SpeechRecognitionOptions(
@@ -233,7 +313,8 @@ data class SpeechRecognitionOptions(
     val cloudApiKey: String = "",
     val isNetworkConnected: Boolean = true,
     val unloadModelAfterResult: Boolean = false,
-    val enableNoiseSuppressor: Boolean = true
+    val enableNoiseSuppressor: Boolean = true,
+    val enableNeuralNoiseSuppression: Boolean = true
 ) {
     companion object {
         const val DEFAULT_CLOUD_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
@@ -306,8 +387,27 @@ interface VadPort {
     fun release()
 }
 
+interface SpeechDenoiserPort {
+    fun prepare(): Result<Unit>
+    fun processFrame(pcm16k: FloatArray): FloatArray
+    fun flush(): FloatArray
+    fun reset()
+    fun release()
+}
+
+interface StreamingPartialAsrPort {
+    val isModelInstalled: Boolean
+    val isLoaded: Boolean
+    fun ensureLoaded(numThreads: Int = 2): Result<Unit>
+    fun startStream(): Boolean
+    fun acceptAudio(pcm16k: FloatArray): String?
+    fun finishStream(): String
+    fun resetStream()
+    fun unload()
+}
+
 /**
- * Abstraction around Sherpa-ONNX OfflineRecognizer (Whisper INT8) for testing and lazy JNI loading.
+ * Abstraction around Sherpa-ONNX OfflineRecognizer (Whisper INT8 / Omnilingual CTC INT8) for testing and lazy JNI loading.
  */
 interface OfflineWhisperDecoderPort {
     val isLoaded: Boolean
@@ -366,5 +466,24 @@ object PersonalVocabularyPostProcessor {
             text = wordRegex.replace(text, Regex.escapeReplacement(cleaned))
         }
         return text
+    }
+
+    /** Normalizes uppercase streaming Zipformer transcripts into clean sentence case before vocabulary casing. */
+    fun formatStreamingTranscript(
+        rawText: String,
+        customVocabulary: List<String>,
+        stripLeadingWakePrefix: Boolean = false
+    ): String {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return ""
+        val letters = trimmed.filter { it.isLetter() }
+        val isAllCaps = letters.isNotEmpty() && letters.all { it.isUpperCase() }
+        val normalized = if (isAllCaps) {
+            val lower = trimmed.lowercase()
+            lower.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        } else {
+            trimmed
+        }
+        return apply(normalized, customVocabulary, stripLeadingWakePrefix)
     }
 }

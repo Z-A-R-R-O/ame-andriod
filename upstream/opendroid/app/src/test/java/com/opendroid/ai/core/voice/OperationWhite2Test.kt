@@ -19,6 +19,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -213,5 +219,165 @@ class OperationWhite2Test {
         val encoded = Json.encodeToString(cfg)
         val decoded = Json.decodeFromString<LLMConfig>(encoded)
         assertEquals(SpeechRecognitionQualityProfile.ACCURATE, decoded.speechQualityProfile)
+    }
+
+    @Test
+    fun upgradedAsrAndKittenModelSpecsHaveExactFileTotalsAndIntegrityValidation() {
+        val omni = SpeechModelId.OMNILINGUAL_300M_INT8
+        assertEquals(SpeechModelArchitecture.OMNILINGUAL_CTC, omni.architecture)
+        assertEquals(omni.totalBytes, omni.files.sumOf { it.expectedBytes })
+        assertEquals("tokens.txt", omni.tokensFileName)
+
+        val zipformer = SpeechModelId.ZIPFORMER_STREAMING_EN
+        assertEquals(SpeechModelArchitecture.STREAMING_ZIPFORMER, zipformer.architecture)
+        assertTrue(zipformer.isStreamingCompanion)
+        assertEquals(zipformer.totalBytes, zipformer.files.sumOf { it.expectedBytes })
+        assertEquals("tokens.txt", zipformer.tokensFileName)
+
+        // Verify BundledDenoiserSpec checksum helper rejects bad sizes & hashes
+        val badLen = SpeechModelManager.validateAssetStream(
+            assetPath = BundledDenoiserSpec.ASSET_PATH,
+            expectedBytes = BundledDenoiserSpec.EXPECTED_BYTES,
+            expectedSha256 = BundledDenoiserSpec.EXPECTED_SHA256,
+            label = "Denoiser"
+        ) { ByteArrayInputStream(ByteArray(128)) }
+        assertTrue(badLen is VadIntegrityResult.Invalid)
+
+        val sample = "ok-asset".toByteArray()
+        val sampleSha = MessageDigest.getInstance("SHA-256").digest(sample).joinToString("") { "%02x".format(it) }
+        val ok = SpeechModelManager.validateAssetStream(
+            assetPath = "test.onnx",
+            expectedBytes = sample.size.toLong(),
+            expectedSha256 = sampleSha,
+            label = "Test"
+        ) { ByteArrayInputStream(sample) }
+        assertEquals(VadIntegrityResult.Valid, ok)
+
+        // Kitten voice presets preserve Kokoro Ame White default while offering fast Kitten v0.8 profiles
+        assertEquals(KokoroVoiceProfile.AME_WHITE, KokoroVoiceProfile.DEFAULT)
+        assertEquals(TtsModelArchitecture.KOKORO_82M, KokoroVoiceProfile.AME_WHITE.architecture)
+        assertEquals(TtsModelArchitecture.KITTEN_V0_8, KokoroVoiceProfile.AME_KITTEN_SPARK.architecture)
+        assertEquals(TtsModelArchitecture.KITTEN_V0_8, KokoroVoiceProfile.AME_KITTEN_CALM.architecture)
+
+        // All-caps Zipformer transcript formatting preserves personal vocabulary
+        assertEquals(
+            "Check my calendar with Ame and Zarro",
+            PersonalVocabularyPostProcessor.formatStreamingTranscript(
+                rawText = "CHECK MY CALENDAR WITH AME AND ZARRO",
+                customVocabulary = listOf("Ame", "Zarro")
+            )
+        )
+    }
+
+    @Test
+    fun localWhisperProviderWiresNeuralDenoiserAndLiveStreamingZipformerPartials() {
+        val tempDir = Files.createTempDirectory("ame_white2_hear").toFile()
+        try {
+            val omniDir = File(tempDir, SpeechModelId.OMNILINGUAL_300M_INT8.id).apply { mkdirs() }
+            val fakeMgr = object : SpeechModelManager(tempDir) {
+                override fun validateInstalledModel(modelId: SpeechModelId) =
+                    if (modelId == SpeechModelId.OMNILINGUAL_300M_INT8 || modelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+                        SpeechModelAvailability.Installed(omniDir, modelId.totalBytes)
+                    } else {
+                        SpeechModelAvailability.NotInstalled
+                    }
+            }
+            val fakeCapture = object : WakeAudioCaptureSource {
+                var onChunkCb: ((FloatArray, Int) -> Unit)? = null
+                override fun start(sampleRateHz: Int, chunkSamples: Int, onChunk: (FloatArray, Int) -> Unit, onError: (String) -> Unit): Boolean {
+                    onChunkCb = onChunk
+                    return true
+                }
+                override fun stop() {}
+            }
+            val fakeVad = object : VadPort {
+                override val isInitialized = true
+                private var segReady = false
+                private val collected = mutableListOf<FloatArray>()
+                override fun initialize() = Result.success(Unit)
+                override fun acceptWaveform(samples: FloatArray) { collected += samples.copyOf() }
+                override fun isSpeechDetected() = true
+                override fun flush() { segReady = true }
+                override fun hasSegment() = segReady && collected.isNotEmpty()
+                override fun popSegmentSamples(): FloatArray? {
+                    if (!hasSegment()) return null
+                    val total = collected.sumOf { it.size }
+                    val merged = FloatArray(total)
+                    var pos = 0
+                    collected.forEach { System.arraycopy(it, 0, merged, pos, it.size); pos += it.size }
+                    collected.clear()
+                    return merged
+                }
+                override fun reset() { segReady = false; collected.clear() }
+                override fun release() {}
+            }
+            var denoisedFrames = 0
+            val fakeDenoiser = object : SpeechDenoiserPort {
+                override fun prepare() = Result.success(Unit)
+                override fun processFrame(pcm16k: FloatArray): FloatArray {
+                    denoisedFrames += 1
+                    return FloatArray(pcm16k.size) { 0.25f }
+                }
+                override fun flush() = FloatArray(0)
+                override fun reset() {}
+                override fun release() {}
+            }
+            val fakeStreaming = object : StreamingPartialAsrPort {
+                override val isModelInstalled = true
+                override val isLoaded = true
+                override fun ensureLoaded(numThreads: Int) = Result.success(Unit)
+                override fun startStream() = true
+                override fun acceptAudio(pcm16k: FloatArray) = "OPEN SETTINGS WITH AME"
+                override fun finishStream() = "OPEN SETTINGS WITH AME"
+                override fun resetStream() {}
+                override fun unload() {}
+            }
+            val fakeDecoder = object : OfflineWhisperDecoderPort {
+                override val isLoaded = true
+                override val loadedModelId = SpeechModelId.OMNILINGUAL_300M_INT8
+                override val lastLoadDurationMs = 5L
+                override fun ensureLoaded(modelId: SpeechModelId, languageCode: String) = Result.success(Unit)
+                override fun decode(pcm16k: FloatArray, languageCode: String) =
+                    Result.success(SpeechTranscriptResult(text = "Open settings with Ame", backendUsed = ActiveSpeechBackend.LOCAL_WHISPER))
+                override fun unload() {}
+            }
+
+            val provider = LocalWhisperSpeechProvider(
+                audioSource = fakeCapture,
+                vadPort = fakeVad,
+                whisperDecoder = fakeDecoder,
+                modelManager = fakeMgr,
+                hasMicPermission = { true },
+                speechDenoiser = fakeDenoiser,
+                streamingAsr = fakeStreaming
+            )
+
+            // 1. FAST + en with streaming companion finalizes fast and runs GTCRN denoiser
+            val partials = mutableListOf<String>()
+            var resultText: String? = null
+            val latch = CountDownLatch(1)
+            provider.startCapture(
+                options = SpeechRecognitionOptions(
+                    mode = SpeechProviderMode.LOCAL,
+                    languageCode = "en",
+                    selectedModelId = SpeechModelId.OMNILINGUAL_300M_INT8,
+                    qualityProfile = SpeechRecognitionQualityProfile.FAST,
+                    enableNeuralNoiseSuppression = true
+                ),
+                preBufferedPcm = null,
+                onPartialResult = { partials += it },
+                onEndOfSpeech = {},
+                onResult = { resultText = it.text; latch.countDown() },
+                onError = { latch.countDown() }
+            )
+            fakeCapture.onChunkCb?.invoke(FloatArray(512) { 0.1f }, 512)
+            provider.stopCapture()
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertTrue("Expected live formatted streaming partial", partials.contains("Open settings with Ame"))
+            assertEquals("Open settings with Ame", resultText)
+            assertTrue("Expected GTCRN denoiser to process audio frame", denoisedFrames >= 1)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

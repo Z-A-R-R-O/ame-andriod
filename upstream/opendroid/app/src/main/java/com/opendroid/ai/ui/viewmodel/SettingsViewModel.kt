@@ -162,6 +162,12 @@ class SettingsViewModel private constructor(
     val voiceDownloadProgress: StateFlow<VoiceDownloadProgress?> =
         voiceModelManager?.downloadProgress ?: MutableStateFlow(null)
 
+    val kittenVoiceAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.kittenAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
+    val kittenDownloadProgress: StateFlow<VoiceDownloadProgress?> =
+        voiceModelManager?.kittenDownloadProgress ?: MutableStateFlow(null)
+
     private val _voiceModelError = MutableStateFlow<String?>(null)
     val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
 
@@ -1052,6 +1058,17 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun updateEnableNeuralNoiseSuppression(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(enableNeuralNoiseSuppression = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(enableNeuralNoiseSuppression = stored.enableNeuralNoiseSuppression) }
+            ) { current ->
+                current.copy(enableNeuralNoiseSuppression = enabled)
+            }
+        }
+    }
+
     fun updateSpeechCustomVocabulary(rawTerms: String) {
         val list = rawTerms.split(",")
             .map { it.trim() }
@@ -1154,6 +1171,22 @@ class SettingsViewModel private constructor(
 
     fun deleteKokoroVoiceModel() {
         voiceModelManager?.deleteModel()
+        _voiceModelError.value = null
+    }
+
+    fun downloadKittenVoiceModel(consentConfirmed: Boolean) {
+        val mgr = voiceModelManager ?: return
+        _voiceModelError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mgr.downloadKittenModel(consentConfirmed)
+            if (res.isFailure) {
+                _voiceModelError.value = res.exceptionOrNull()?.message ?: "Kitten voice download failed"
+            }
+        }
+    }
+
+    fun deleteKittenVoiceModel() {
+        voiceModelManager?.deleteKittenModel()
         _voiceModelError.value = null
     }
 

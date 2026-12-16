@@ -6,9 +6,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,8 +52,10 @@ import com.opendroid.ai.data.models.OllamaTimeout
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
+import com.opendroid.ai.core.voice.KittenModelSpec
 import com.opendroid.ai.core.voice.KokoroModelSpec
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.TtsModelArchitecture
 import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelAvailability
@@ -142,6 +146,8 @@ fun SettingsScreen(
     val speechModelError by viewModel.speechModelError.collectAsState()
     val voiceModelAvailability by viewModel.voiceModelAvailability.collectAsState()
     val voiceDownloadProgress by viewModel.voiceDownloadProgress.collectAsState()
+    val kittenVoiceAvailability by viewModel.kittenVoiceAvailability.collectAsState()
+    val kittenDownloadProgress by viewModel.kittenDownloadProgress.collectAsState()
     val voiceModelError by viewModel.voiceModelError.collectAsState()
     val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
@@ -2001,6 +2007,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val isKokoroReady = voiceModelAvailability is VoiceModelAvailability.Installed
+                        val isKittenReady = kittenVoiceAvailability is VoiceModelAvailability.Installed
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2090,7 +2097,46 @@ fun SettingsScreen(
                             )
                         }
 
-                        // Kokoro Speaker Presets (Ame White default, af_bella, af_sky)
+                        // Compact Fast Neural Voice Engine (KittenTTS Nano v0.8 INT8, ~30 MB)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(DarkSurface)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Fast Neural Voice · KittenTTS v0.8",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "${KittenModelSpec.LICENSE} · ~30 MB · ~2x real-time on S24",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            if (kittenDownloadProgress != null) {
+                                val kp = kittenDownloadProgress!!
+                                TextButton(onClick = { viewModel.cancelKokoroVoiceDownload() }) {
+                                    Text("${(kp.fraction * 100).toInt()}% Cancel", color = AccentRed, fontSize = 11.sp)
+                                }
+                            } else if (!isKittenReady) {
+                                TextButton(onClick = { viewModel.downloadKittenVoiceModel(consentConfirmed = true) }) {
+                                    Text("Download (30 MB)", color = AccentCyan, fontSize = 11.sp)
+                                }
+                            } else {
+                                TextButton(onClick = { viewModel.deleteKittenVoiceModel() }) {
+                                    Text("Remove", color = AccentRed, fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        // Neural Voice Presets (Kokoro Ame White + Kitten v0.8 Spark/Calm/Soft)
                         Text(
                             text = "Signature Voice Presets",
                             fontSize = 12.sp,
@@ -2100,6 +2146,10 @@ fun SettingsScreen(
                         KokoroVoiceProfile.entries.forEach { profile ->
                             val selected = config.voiceProfileId == profile.id
                             val previewing = previewingVoiceKey == profile.id
+                            val profileReady = when (profile.architecture) {
+                                TtsModelArchitecture.KOKORO_82M -> isKokoroReady
+                                TtsModelArchitecture.KITTEN_V0_8 -> isKittenReady
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2122,7 +2172,7 @@ fun SettingsScreen(
                                         color = TextSecondary
                                     )
                                 }
-                                if (isKokoroReady) {
+                                if (profileReady) {
                                     TextButton(
                                         onClick = {
                                             if (previewing) viewModel.stopVoicePreview()
@@ -2698,6 +2748,31 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
+                                        text = "Neural Noise Suppression (GTCRN)",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Bundled offline speech enhancement; reduces fan/street noise before ASR.",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.enableNeuralNoiseSuppression,
+                                    onCheckedChange = { viewModel.updateEnableNeuralNoiseSuppression(it) }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
                                         text = "Allow Cloud Fallback",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
@@ -2717,7 +2792,7 @@ fun SettingsScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Offline Whisper Models (Downloadable, MIT)",
+                                text = "Offline Speech Models (SHA-256 Verified)",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = TextSecondary
@@ -2803,10 +2878,14 @@ fun SettingsScreen(
                                 color = TextSecondary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 listOf(
                                     VoiceOutputProvider.AUTO to "Auto",
                                     VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
+                                    VoiceOutputProvider.KITTEN_FAST to "Quick",
                                     VoiceOutputProvider.LOCAL_ANDROID to "Device",
                                     VoiceOutputProvider.ELEVENLABS to "Cloud"
                                 ).forEach { (vp, short) ->

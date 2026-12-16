@@ -10,6 +10,7 @@ import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsKittenModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import java.io.File
@@ -43,18 +44,31 @@ interface OfflineKokoroTtsPort {
     val lastLoadDurationMs: Long
     val sampleRateHz: Int
     fun isModelAvailable(): Boolean
+    fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean = isModelAvailable()
     fun openStreamingSession(
         speakerId: Int,
         speed: Float,
         onPlaybackStarted: (() -> Unit)? = null,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? = null
+    fun openStreamingSessionForProfile(
+        profile: KokoroVoiceProfile,
+        speed: Float,
+        onPlaybackStarted: (() -> Unit)? = null,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): KokoroStreamSession? = openStreamingSession(profile.speakerId, speed, onPlaybackStarted, onCompleted)
     fun speakStreaming(
         text: String,
         speakerId: Int,
         speed: Float,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): Boolean
+    fun speakStreamingForProfile(
+        text: String,
+        profile: KokoroVoiceProfile,
+        speed: Float,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): Boolean = speakStreaming(text, profile.speakerId, speed, onCompleted)
     fun stop()
     fun unload()
 }
@@ -106,6 +120,7 @@ class SherpaKokoroTtsEngine(
 
     @Volatile private var offlineTts: OfflineTts? = null
     @Volatile private var loadedModelDirPath: String? = null
+    @Volatile private var loadedArchitecture: TtsModelArchitecture? = null
     @Volatile private var cachedSampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ
     @Volatile private var loadDurationMsInternal: Long = 0L
     @Volatile private var activeSession: ActiveKokoroStreamSession? = null
@@ -124,18 +139,33 @@ class SherpaKokoroTtsEngine(
     override val sampleRateHz: Int
         get() = cachedSampleRateHz
 
-    override fun isModelAvailable(): Boolean =
-        voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
+    override fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean =
+        when (architecture) {
+            TtsModelArchitecture.KOKORO_82M ->
+                voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
+            TtsModelArchitecture.KITTEN_V0_8 ->
+                voiceModelManager.validateKittenInstalled() is VoiceModelAvailability.Installed
+        }
 
-    fun ensureLoaded(): Result<Unit> {
+    override fun isModelAvailable(): Boolean =
+        isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M) ||
+            isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8)
+
+    fun ensureLoaded(architecture: TtsModelArchitecture = TtsModelArchitecture.KOKORO_82M): Result<Unit> {
         cancelIdleUnloadTimer()
         synchronized(engineLock) {
-            val availability = voiceModelManager.validateInstalled()
+            val availability = when (architecture) {
+                TtsModelArchitecture.KOKORO_82M -> voiceModelManager.validateInstalled()
+                TtsModelArchitecture.KITTEN_V0_8 -> voiceModelManager.validateKittenInstalled()
+            }
             if (availability !is VoiceModelAvailability.Installed) {
-                return Result.failure(IllegalStateException("Kokoro voice model is not installed ($availability)"))
+                return Result.failure(IllegalStateException("${architecture.name} voice model is not installed ($availability)"))
             }
             val dir = availability.modelDir
-            if (offlineTts != null && loadedModelDirPath == dir.absolutePath) {
+            if (offlineTts != null &&
+                loadedArchitecture == architecture &&
+                loadedModelDirPath == dir.absolutePath
+            ) {
                 pipelineTracer?.markTtsInit(cold = false, durationMs = 0L)
                 return Result.success(Unit)
             }
@@ -143,27 +173,38 @@ class SherpaKokoroTtsEngine(
 
             val t0 = SystemClock.elapsedRealtime()
             return try {
-                val lexiconFiles = listOf("lexicon-us-en.txt", "lexicon-gb-en.txt")
-                    .map { File(dir, it) }
-                    .filter { it.exists() }
-                    .joinToString(",") { it.absolutePath }
+                val lexiconFiles = voiceModelManager.resolveLexiconPaths(dir)
 
-                val kokoroConfig = OfflineTtsKokoroModelConfig(
-                    model = File(dir, "model.int8.onnx").absolutePath,
-                    voices = File(dir, "voices.bin").absolutePath,
-                    tokens = File(dir, "tokens.txt").absolutePath,
-                    dataDir = File(dir, "espeak-ng-data").absolutePath,
-                    lexicon = lexiconFiles,
-                    lang = "en",
-                    dictDir = "",
-                    lengthScale = 1.0f
-                )
-                val modelConfig = OfflineTtsModelConfig(
-                    kokoro = kokoroConfig,
-                    numThreads = optimalThreadCount(),
-                    debug = false,
-                    provider = "cpu"
-                )
+                val modelConfig = when (architecture) {
+                    TtsModelArchitecture.KOKORO_82M -> OfflineTtsModelConfig(
+                        kokoro = OfflineTtsKokoroModelConfig(
+                            model = File(dir, "model.int8.onnx").absolutePath,
+                            voices = File(dir, "voices.bin").absolutePath,
+                            tokens = File(dir, "tokens.txt").absolutePath,
+                            dataDir = File(dir, "espeak-ng-data").absolutePath,
+                            lexicon = lexiconFiles,
+                            lang = "en",
+                            dictDir = "",
+                            lengthScale = 1.0f
+                        ),
+                        numThreads = optimalThreadCount(),
+                        debug = false,
+                        provider = "cpu"
+                    )
+                    TtsModelArchitecture.KITTEN_V0_8 -> OfflineTtsModelConfig(
+                        kitten = OfflineTtsKittenModelConfig(
+                            model = File(dir, "model.int8.onnx").absolutePath,
+                            voices = File(dir, "voices.bin").absolutePath,
+                            tokens = File(dir, "tokens.txt").absolutePath,
+                            dataDir = "",
+                            lengthScale = 1.0f,
+                            lexicon = lexiconFiles
+                        ),
+                        numThreads = optimalThreadCount(),
+                        debug = false,
+                        provider = "cpu"
+                    )
+                }
                 val config = OfflineTtsConfig(
                     model = modelConfig,
                     ruleFsts = "",
@@ -173,6 +214,7 @@ class SherpaKokoroTtsEngine(
                 )
                 val created = OfflineTts(assetManager = null, config = config)
                 offlineTts = created
+                loadedArchitecture = architecture
                 loadedModelDirPath = dir.absolutePath
                 cachedSampleRateHz = created.sampleRate().takeIf { it > 0 } ?: DEFAULT_SAMPLE_RATE_HZ
                 val loadMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
@@ -193,9 +235,11 @@ class SherpaKokoroTtsEngine(
     fun synthesizePcm(
         text: String,
         speakerId: Int = KokoroVoiceProfile.AME_WHITE.speakerId,
-        speed: Float = KokoroModelSpec.DEFAULT_SPEED
+        speed: Float = KokoroModelSpec.DEFAULT_SPEED,
+        architecture: TtsModelArchitecture = KokoroVoiceProfile.entries
+            .firstOrNull { it.speakerId == speakerId }?.architecture ?: TtsModelArchitecture.KOKORO_82M
     ): Result<KokoroSynthesisBenchmarkResult> {
-        val loaded = ensureLoaded()
+        val loaded = ensureLoaded(architecture)
         if (loaded.isFailure) return Result.failure(loaded.exceptionOrNull()!!)
         val engine = offlineTts ?: return Result.failure(IllegalStateException("OfflineTts unavailable"))
 
@@ -236,8 +280,36 @@ class SherpaKokoroTtsEngine(
         speed: Float,
         onPlaybackStarted: (() -> Unit)?,
         onCompleted: (completedNaturally: Boolean) -> Unit
+    ): KokoroStreamSession? = openStreamingSessionInternal(
+        architecture = KokoroVoiceProfile.entries
+            .firstOrNull { it.speakerId == speakerId }?.architecture ?: TtsModelArchitecture.KOKORO_82M,
+        speakerId = speakerId,
+        speed = speed,
+        onPlaybackStarted = onPlaybackStarted,
+        onCompleted = onCompleted
+    )
+
+    override fun openStreamingSessionForProfile(
+        profile: KokoroVoiceProfile,
+        speed: Float,
+        onPlaybackStarted: (() -> Unit)?,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): KokoroStreamSession? = openStreamingSessionInternal(
+        architecture = profile.architecture,
+        speakerId = profile.speakerId,
+        speed = speed,
+        onPlaybackStarted = onPlaybackStarted,
+        onCompleted = onCompleted
+    )
+
+    private fun openStreamingSessionInternal(
+        architecture: TtsModelArchitecture,
+        speakerId: Int,
+        speed: Float,
+        onPlaybackStarted: (() -> Unit)?,
+        onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? {
-        if (!isModelAvailable()) return null
+        if (!isArchitectureAvailable(architecture)) return null
         val myGen = generation.incrementAndGet()
         activeSession?.abort()
         cancelIdleUnloadTimer()
@@ -256,6 +328,7 @@ class SherpaKokoroTtsEngine(
 
         val session = ActiveKokoroStreamSession(
             myGen = myGen,
+            architecture = architecture,
             sampleRate = sr,
             speakerId = speakerId,
             clampedSpeed = speed.coerceIn(0.65f, 1.5f),
@@ -269,8 +342,30 @@ class SherpaKokoroTtsEngine(
         return session
     }
 
+    override fun speakStreamingForProfile(
+        text: String,
+        profile: KokoroVoiceProfile,
+        speed: Float,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): Boolean = speakStreamingInternal(text, profile.architecture, profile.speakerId, speed, onCompleted)
+
     override fun speakStreaming(
         text: String,
+        speakerId: Int,
+        speed: Float,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): Boolean = speakStreamingInternal(
+        text = text,
+        architecture = KokoroVoiceProfile.entries
+            .firstOrNull { it.speakerId == speakerId }?.architecture ?: TtsModelArchitecture.KOKORO_82M,
+        speakerId = speakerId,
+        speed = speed,
+        onCompleted = onCompleted
+    )
+
+    private fun speakStreamingInternal(
+        text: String,
+        architecture: TtsModelArchitecture,
         speakerId: Int,
         speed: Float,
         onCompleted: (completedNaturally: Boolean) -> Unit
@@ -280,11 +375,13 @@ class SherpaKokoroTtsEngine(
             onCompleted(true)
             return true
         }
-        if (ensureLoaded().isFailure) return false
+        if (ensureLoaded(architecture).isFailure) return false
 
-        val session = openStreamingSession(
+        val session = openStreamingSessionInternal(
+            architecture = architecture,
             speakerId = speakerId,
             speed = speed,
+            onPlaybackStarted = null,
             onCompleted = onCompleted
         ) ?: return false
 
@@ -368,6 +465,7 @@ class SherpaKokoroTtsEngine(
     private fun releaseTtsLocked() {
         runCatching { offlineTts?.release() }
         offlineTts = null
+        loadedArchitecture = null
         loadedModelDirPath = null
         loadDurationMsInternal = 0L
     }
@@ -384,6 +482,7 @@ class SherpaKokoroTtsEngine(
 
     private inner class ActiveKokoroStreamSession(
         private val myGen: Long,
+        private val architecture: TtsModelArchitecture,
         private val sampleRate: Int,
         private val speakerId: Int,
         private val clampedSpeed: Float,
@@ -449,7 +548,7 @@ class SherpaKokoroTtsEngine(
         private fun runProducer() {
             try {
                 if (generation.get() != myGen) return
-                if (ensureLoaded().isFailure) {
+                if (ensureLoaded(architecture).isFailure) {
                     producerFailed.set(true)
                     return
                 }
