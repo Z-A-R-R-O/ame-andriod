@@ -108,12 +108,31 @@ class CopilotProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
+        val config = settingsRepository.llmConfig.first()
+        val baseUrl = UrlUtils.formatBaseUrl(
+            request.providerConfig?.endpoint?.takeIf { it.isNotBlank() } ?: config.copilotUrl,
+            ""
+        )
+        if (baseUrl.isEmpty()) {
+            throw IllegalStateException("Copilot server URL is not configured. Set it in Settings.")
         }
+        val endpoint = when {
+            baseUrl.endsWith("/v1/chat/completions") || baseUrl.endsWith("/chat/completions") -> baseUrl
+            baseUrl.endsWith("/v1") -> "$baseUrl/chat/completions"
+            else -> "$baseUrl/v1/chat/completions"
+        }
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: "gpt-4o"
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() } ?: config.apiKeys[name]
+        SseStreamHelper.streamOpenAiChat(
+            client = client,
+            endpointUrl = endpoint,
+            request = request,
+            selectedModel = selectedModel,
+            providerName = name,
+            apiKey = apiKey,
+            errorProvider = ProviderErrorDetail.Provider.COPILOT,
+            emptyErrorMessage = "Empty streaming response body from Copilot API"
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

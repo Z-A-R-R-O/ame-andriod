@@ -155,6 +155,11 @@ interface SpeechRecognitionPort {
 interface TextToSpeechPort {
     var onCompletionListener: ((utteranceId: String) -> Unit)?
     fun speak(text: String, utteranceId: String = java.util.UUID.randomUUID().toString()): String
+    fun beginSpeechStream(utteranceId: String = java.util.UUID.randomUUID().toString()): Boolean = true
+    fun enqueueSpeechClause(utteranceId: String, clauseText: String) {}
+    fun finishSpeechStream(utteranceId: String) {
+        onCompletionListener?.invoke(utteranceId)
+    }
     fun speakLocalPreview(
         text: String,
         voiceName: String? = null,

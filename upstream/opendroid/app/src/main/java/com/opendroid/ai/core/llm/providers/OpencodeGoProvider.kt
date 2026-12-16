@@ -135,12 +135,26 @@ class OpencodeGoProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for ((index, word) in words.withIndex()) {
-            emit(if (index == words.lastIndex) word else "$word ")
-            kotlinx.coroutines.delay(50)
-        }
+        val config = settingsRepository.llmConfig.first()
+        val apiKey = request.providerConfig?.apiKey?.takeIf(String::isNotBlank)
+            ?: config.apiKeys[name]?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("API Key for $name is not set.")
+        val configuredEndpoint = request.providerConfig?.endpoint?.takeIf(String::isNotBlank)
+            ?: config.customEndpoints[name]?.takeIf(String::isNotBlank)
+        val baseUrl = UrlUtils.formatBaseUrl(configuredEndpoint, OpencodeGoProtocol.DEFAULT_BASE_URL)
+        val selectedModel = request.model?.takeIf(String::isNotBlank)
+            ?: OpencodeGoProtocol.DEFAULT_MODEL
+        com.opendroid.ai.core.llm.SseStreamHelper.streamOpenAiChat(
+            client = client,
+            endpointUrl = "$baseUrl/chat/completions",
+            request = request,
+            selectedModel = selectedModel,
+            providerName = name,
+            apiKey = apiKey,
+            errorProvider = ProviderErrorDetail.Provider.OPENCODE_GO,
+            extraHeaders = OpencodeGoProtocol.headers(apiKey),
+            emptyErrorMessage = "Empty streaming response body from $name"
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

@@ -88,16 +88,20 @@ class OpenAIProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        // Fallback simple streaming mock or raw API line-by-line stream.
-        // For simplicity and completeness, we will fetch complete first and emit,
-        // or parse SSE streams if needed. Let's execute complete and stream it.
-        val response = complete(request)
-        // Stream chunks
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
-        }
+        val config = settingsRepository.llmConfig.first()
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() }
+            ?: config.apiKeys[name]
+            ?: throw IllegalStateException("API Key for $name is not set.")
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: "gpt-4o"
+        SseStreamHelper.streamOpenAiChat(
+            client = client,
+            endpointUrl = "https://api.openai.com/v1/chat/completions",
+            request = request,
+            selectedModel = selectedModel,
+            providerName = name,
+            apiKey = apiKey,
+            errorProvider = ProviderErrorDetail.Provider.OPENAI
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

@@ -9,6 +9,7 @@ import com.opendroid.ai.core.llm.OnDeviceLatencyProfile
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechProviderMode
 import com.opendroid.ai.core.voice.SpeechRecognitionOptions
+import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.WakeEngineConfig
 import com.opendroid.ai.core.voice.WakePhraseMode
@@ -70,6 +71,7 @@ data class LLMConfig(
     val speechProviderMode: SpeechProviderMode = SpeechProviderMode.AUTO,
     val speechLanguageCode: String = "",
     val speechModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
+    val speechQualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
     val speechCustomVocabulary: List<String> = listOf("Ame", "Zarro"),
     val allowCloudSpeechFallback: Boolean = false,
     val cloudSpeechEndpoint: String = SpeechRecognitionOptions.DEFAULT_CLOUD_ENDPOINT,
@@ -98,6 +100,7 @@ fun LLMConfig.toSpeechRecognitionOptions(isNetworkConnected: Boolean = true): Sp
         mode = speechProviderMode,
         languageCode = speechLanguageCode,
         selectedModelId = speechModelId,
+        qualityProfile = speechQualityProfile,
         customVocabulary = speechCustomVocabulary,
         allowCloudFallback = allowCloudSpeechFallback,
         cloudEndpointUrl = cloudSpeechEndpoint.ifBlank { SpeechRecognitionOptions.DEFAULT_CLOUD_ENDPOINT },

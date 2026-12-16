@@ -51,6 +51,22 @@ class TextToSpeechEngine(
     private var mediaPlayer: MediaPlayer? = null
     private var currentClip: File? = null
 
+    private data class ActiveStreamTurn(
+        val utteranceId: String,
+        val speechGeneration: Long,
+        var kokoroSession: KokoroStreamSession? = null,
+        var routeDecided: Boolean = false,
+        var useElevenLabs: Boolean = false,
+        var useKokoro: Boolean = false,
+        var finishedRequested: Boolean = false,
+        val bufferedFallbackClauses: MutableList<String> = mutableListOf(),
+        val pendingAndroidClauseIds: MutableSet<String> = mutableSetOf(),
+        var androidClauseSeq: Int = 0
+    )
+
+    private val streamLock = Any()
+    private var activeStream: ActiveStreamTurn? = null
+
     // deleteOnExit never runs on Android, so clips from earlier processes are still here.
     // speak() waits for this so it cannot delete a clip that is about to play.
     private val staleClipCleanup = scope.launch { deleteCachedClips() }
@@ -71,14 +87,14 @@ class TextToSpeechEngine(
                         override fun onStart(utteranceId: String?) {}
                         override fun onDone(utteranceId: String?) {
                             mainHandler.post {
-                                onCompletionListener?.invoke(utteranceId.orEmpty())
+                                handleAndroidUtteranceDone(utteranceId.orEmpty())
                             }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             mainHandler.post {
-                                onCompletionListener?.invoke(utteranceId.orEmpty())
+                                handleAndroidUtteranceDone(utteranceId.orEmpty())
                             }
                         }
                     })
@@ -179,6 +195,223 @@ class TextToSpeechEngine(
             forceLocal = false,
             voiceOverrideName = null
         )
+
+    override fun beginSpeechStream(utteranceId: String): Boolean {
+        val gen = generation.get()
+        synchronized(streamLock) {
+            activeStream?.kokoroSession?.abort()
+            activeStream = ActiveStreamTurn(
+                utteranceId = utteranceId,
+                speechGeneration = gen
+            )
+        }
+        return true
+    }
+
+    override fun enqueueSpeechClause(utteranceId: String, clauseText: String) {
+        val prepared = SpokenTextPreparer.prepareForSpeech(clauseText)
+        if (prepared.isBlank()) return
+
+        val turn = synchronized(streamLock) {
+            activeStream?.takeIf { it.utteranceId == utteranceId && !it.finishedRequested }
+        } ?: return
+
+        scope.launch {
+            staleClipCleanup.join()
+            if (generation.get() != turn.speechGeneration) return@launch
+
+            val config = settingsRepository.llmConfig.first()
+            var directKokoroSession: KokoroStreamSession? = null
+            var queueAndroidClause: String? = null
+            var androidClauseId: String? = null
+
+            synchronized(streamLock) {
+                if (activeStream !== turn || generation.get() != turn.speechGeneration) return@launch
+                if (!turn.routeDecided) {
+                    val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(prepared)
+                    val wantElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
+                        config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
+                        config.elevenLabsApiKey.isNotEmpty()
+                    val wantKokoro = !wantElevenLabs &&
+                        detectedLang == null &&
+                        config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
+                        kokoroTts != null &&
+                        kokoroTts.isModelAvailable()
+
+                    turn.routeDecided = true
+                    turn.useElevenLabs = wantElevenLabs
+                    if (wantKokoro && kokoroTts != null) {
+                        val profile = KokoroVoiceProfile.fromId(config.voiceProfileId)
+                        val session = kokoroTts.openStreamingSession(
+                            speakerId = profile.speakerId,
+                            speed = config.ttsSpeechRate
+                        ) { _ ->
+                            synchronized(streamLock) {
+                                if (activeStream === turn) activeStream = null
+                            }
+                            mainHandler.post {
+                                if (generation.get() == turn.speechGeneration) {
+                                    onCompletionListener?.invoke(turn.utteranceId)
+                                }
+                            }
+                        }
+                        if (session != null) {
+                            turn.useKokoro = true
+                            turn.kokoroSession = session
+                        }
+                    }
+                }
+
+                when {
+                    turn.useElevenLabs -> {
+                        turn.bufferedFallbackClauses += prepared
+                    }
+                    turn.useKokoro && turn.kokoroSession != null -> {
+                        directKokoroSession = turn.kokoroSession
+                    }
+                    else -> {
+                        turn.androidClauseSeq += 1
+                        val cid = "${turn.utteranceId}__c${turn.androidClauseSeq}"
+                        turn.pendingAndroidClauseIds += cid
+                        androidClauseId = cid
+                        queueAndroidClause = prepared
+                    }
+                }
+            }
+
+            directKokoroSession?.enqueueClause(prepared)
+            val aClause = queueAndroidClause
+            val aId = androidClauseId
+            if (aClause != null && aId != null) {
+                speakSingleAndroidClause(aClause, aId, config, turn.speechGeneration)
+            }
+        }
+    }
+
+    override fun finishSpeechStream(utteranceId: String) {
+        val turn = synchronized(streamLock) {
+            activeStream?.takeIf { it.utteranceId == utteranceId }
+        } ?: run {
+            mainHandler.post { onCompletionListener?.invoke(utteranceId) }
+            return
+        }
+
+        scope.launch {
+            if (generation.get() != turn.speechGeneration) return@launch
+            var kokoroSession: KokoroStreamSession? = null
+            var elevenLabsText: String? = null
+            var completeNow = false
+
+            synchronized(streamLock) {
+                if (activeStream !== turn || generation.get() != turn.speechGeneration) return@launch
+                turn.finishedRequested = true
+                when {
+                    turn.useElevenLabs -> {
+                        val joined = turn.bufferedFallbackClauses.joinToString(" ").trim()
+                        if (joined.isNotEmpty()) {
+                            elevenLabsText = joined
+                        } else {
+                            completeNow = true
+                            activeStream = null
+                        }
+                    }
+                    turn.useKokoro && turn.kokoroSession != null -> {
+                        kokoroSession = turn.kokoroSession
+                    }
+                    else -> {
+                        if (turn.pendingAndroidClauseIds.isEmpty()) {
+                            completeNow = true
+                            activeStream = null
+                        }
+                    }
+                }
+            }
+
+            if (completeNow) {
+                mainHandler.post {
+                    if (generation.get() == turn.speechGeneration) {
+                        onCompletionListener?.invoke(turn.utteranceId)
+                    }
+                }
+                return@launch
+            }
+
+            if (kokoroSession != null) {
+                kokoroSession?.finish()
+                return@launch
+            }
+
+            val elText = elevenLabsText
+            if (elText != null) {
+                val config = settingsRepository.llmConfig.first()
+                try {
+                    val ok = playElevenLabsTts(
+                        text = elText,
+                        apiKey = config.elevenLabsApiKey,
+                        voiceId = config.elevenLabsVoiceId.ifEmpty { "21m00Tcm4TlvDq8ikWAM" },
+                        utteranceId = turn.utteranceId,
+                        speechGeneration = turn.speechGeneration
+                    )
+                    if (!ok && generation.get() == turn.speechGeneration) {
+                        speakSingleAndroidClause(elText, turn.utteranceId, config, turn.speechGeneration)
+                    }
+                } catch (_: Exception) {
+                    if (generation.get() == turn.speechGeneration) {
+                        speakSingleAndroidClause(elText, turn.utteranceId, config, turn.speechGeneration)
+                    }
+                } finally {
+                    synchronized(streamLock) {
+                        if (activeStream === turn) activeStream = null
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun speakSingleAndroidClause(
+        clause: String,
+        clauseUtteranceId: String,
+        config: com.opendroid.ai.data.models.LLMConfig,
+        speechGeneration: Long
+    ) {
+        if (!isInitialized && generation.get() == speechGeneration) {
+            val ready = withTimeoutOrNull(1500L) {
+                ensureLocalTtsCreated().await()
+            } ?: false
+            if (!ready && generation.get() == speechGeneration) {
+                mainHandler.post { handleAndroidUtteranceDone(clauseUtteranceId) }
+                return
+            }
+        }
+        if (isInitialized && generation.get() == speechGeneration) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                tts?.let { engine ->
+                    engine.setSpeechRate(config.ttsSpeechRate.coerceIn(0.6f, 1.8f))
+                    engine.setPitch(config.ttsSpeechPitch.coerceIn(0.6f, 1.6f))
+                }
+                val result = tts?.speak(clause, TextToSpeech.QUEUE_ADD, null, clauseUtteranceId)
+                if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
+                    handleAndroidUtteranceDone(clauseUtteranceId)
+                }
+            }
+        }
+    }
+
+    private fun handleAndroidUtteranceDone(completedId: String) {
+        if (completedId.isBlank()) return
+        var streamCompleteId: String? = null
+        synchronized(streamLock) {
+            val turn = activeStream
+            if (turn != null && turn.pendingAndroidClauseIds.remove(completedId)) {
+                if (turn.finishedRequested && turn.pendingAndroidClauseIds.isEmpty() && !turn.useKokoro) {
+                    streamCompleteId = turn.utteranceId
+                    activeStream = null
+                }
+                if (streamCompleteId == null) return
+            }
+        }
+        onCompletionListener?.invoke(streamCompleteId ?: completedId)
+    }
 
     override fun speakLocalPreview(text: String, voiceName: String?, utteranceId: String): String =
         executeSpeak(
@@ -430,6 +663,10 @@ class TextToSpeechEngine(
         generation.incrementAndGet()
         inFlightCall?.cancel()
         scope.coroutineContext.cancelChildren()
+        synchronized(streamLock) {
+            activeStream?.kokoroSession?.abort()
+            activeStream = null
+        }
         kokoroTts?.stop()
         tts?.stop()
         synchronized(playerLock) { releasePlayerLocked() }
@@ -439,6 +676,10 @@ class TextToSpeechEngine(
         generation.incrementAndGet()
         inFlightCall?.cancel()
         scope.cancel()
+        synchronized(streamLock) {
+            activeStream?.kokoroSession?.abort()
+            activeStream = null
+        }
         initDeferred?.complete(false)
         initDeferred = null
         isInitialized = false

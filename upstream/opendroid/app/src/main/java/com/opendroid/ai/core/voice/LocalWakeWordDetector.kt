@@ -257,7 +257,7 @@ class LocalWakeWordDetector(
         }
 
         if (shouldStopCapture) {
-            audioSource.stop()
+            audioSource.parkForImmediateHandoff()
         }
         val msg = failureMessage
         if (msg != null) {
@@ -300,6 +300,7 @@ class LocalWakeWordDetector(
         } finally {
             lock.unlock()
         }
+        audioSource.abortParkedHandoff()
         audioSource.stop()
     }
 
@@ -335,6 +336,6 @@ class LocalWakeWordDetector(
     }
 
     private companion object {
-        const val MAX_HANDOFF_TAIL_SAMPLES = 4000 // 0.25s post-wake continuity tail @ 16kHz
+        const val MAX_HANDOFF_TAIL_SAMPLES = 1600 // 0.10s micro-overlap paired with 0ms WakeAudioHandoffBridge
     }
 }

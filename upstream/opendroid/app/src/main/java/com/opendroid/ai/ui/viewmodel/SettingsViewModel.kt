@@ -62,6 +62,7 @@ import com.opendroid.ai.core.voice.SpeechModelAvailability
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechModelManager
 import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceDownloadProgress
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceModelManager
@@ -1025,6 +1026,17 @@ class SettingsViewModel private constructor(
                 revert = { stored -> copy(speechModelId = stored.speechModelId) }
             ) { current ->
                 current.copy(speechModelId = modelId)
+            }
+        }
+    }
+
+    fun updateSpeechQualityProfile(profile: SpeechRecognitionQualityProfile) {
+        _llmConfig.value = _llmConfig.value.copy(speechQualityProfile = profile)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(speechQualityProfile = stored.speechQualityProfile) }
+            ) { current ->
+                current.copy(speechQualityProfile = profile)
             }
         }
     }

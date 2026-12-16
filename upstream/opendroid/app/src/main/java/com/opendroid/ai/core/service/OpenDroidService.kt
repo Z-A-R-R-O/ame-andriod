@@ -54,6 +54,9 @@ class OpenDroidService : Service() {
     @Inject
     lateinit var routedSpeechEngine: RoutedSpeechRecognitionEngine
 
+    @Inject
+    lateinit var voicePipelineTracer: com.opendroid.ai.core.voice.VoicePipelineTracer
+
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var foregroundStarted = false
     private var lifecycleReceiver: BroadcastReceiver? = null
@@ -112,12 +115,22 @@ class OpenDroidService : Service() {
             }
         )
 
-        // Bind Agent Loop TTS to the unified coordinator.
+        // Bind Agent Loop TTS (both single-shot and Operation FLOW clause streaming) to the coordinator.
+        agentLoop.voicePipelineTracer = voicePipelineTracer
         agentLoop.onSpeakCallback = { text ->
             val spokenId = audioSessionCoordinator.speak(text)
             if (spokenId.isEmpty() && agentLoop.agentState.value is AgentState.Speaking) {
                 agentLoop.setAgentState(AgentState.Idle)
             }
+        }
+        agentLoop.onSpeakStreamStartCallback = {
+            audioSessionCoordinator.beginSpeechStream()
+        }
+        agentLoop.onSpeakClauseCallback = { utteranceId, clause ->
+            audioSessionCoordinator.enqueueSpeechClause(utteranceId, clause)
+        }
+        agentLoop.onSpeakStreamFinishCallback = { utteranceId ->
+            audioSessionCoordinator.finishSpeechStream(utteranceId)
         }
         // Stop and Clear cancel the task; speech already playing or still being fetched
         // must stop with it.

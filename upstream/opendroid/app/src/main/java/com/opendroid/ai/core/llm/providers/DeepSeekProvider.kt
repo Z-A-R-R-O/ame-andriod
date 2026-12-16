@@ -84,12 +84,20 @@ class DeepSeekProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
-        }
+        val config = settingsRepository.llmConfig.first()
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() }
+            ?: config.apiKeys[name]
+            ?: throw IllegalStateException("API Key for $name is not set.")
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: "deepseek-chat"
+        SseStreamHelper.streamOpenAiChat(
+            client = client,
+            endpointUrl = "https://api.deepseek.com/chat/completions",
+            request = request,
+            selectedModel = selectedModel,
+            providerName = name,
+            apiKey = apiKey,
+            errorProvider = ProviderErrorDetail.Provider.DEEPSEEK
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

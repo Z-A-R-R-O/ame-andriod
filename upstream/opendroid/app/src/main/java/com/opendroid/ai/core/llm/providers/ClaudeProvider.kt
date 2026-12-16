@@ -126,29 +126,85 @@ class ClaudeProvider @Inject constructor(
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
         try {
-            val response = complete(request)
-            val words = response.content.split(" ")
-            for (word in words) {
-                emit("$word ")
-                kotlinx.coroutines.delay(50)
+            val config = settingsRepository.llmConfig.first()
+            val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() }
+                ?: config.apiKeys[name]
+                ?: throw IllegalStateException("API Key for $name is not set.")
+            val requestedModel = request.model?.takeIf { it.isNotBlank() }
+            val selectedModel = if (requestedModel == null) {
+                ClaudeModelCatalog.defaultModelId
+            } else {
+                config.resolveClaudeModelOrNull(requestedModel)
+                    ?: throw IllegalStateException(
+                        "The selected Claude model \"$requestedModel\" is no longer supported. " +
+                            "Please pick another model in Settings."
+                    )
             }
+            val messagesList = request.messages.map { msg ->
+                val role = if (msg.sender == com.opendroid.ai.data.models.ChatMessage.Sender.USER) "user" else "assistant"
+                if (msg.imageBase64 != null && role == "user") {
+                    mapOf(
+                        "role" to role,
+                        "content" to listOf(
+                            mapOf("type" to "text", "text" to msg.text),
+                            mapOf(
+                                "type" to "image",
+                                "source" to mapOf(
+                                    "type" to "base64",
+                                    "media_type" to "image/jpeg",
+                                    "data" to msg.imageBase64
+                                )
+                            )
+                        )
+                    )
+                } else {
+                    mapOf("role" to role, "content" to msg.text)
+                }
+            }
+            val requestBodyMap = mutableMapOf<String, Any>(
+                "model" to selectedModel,
+                "system" to request.systemPrompt,
+                "messages" to messagesList,
+                "max_tokens" to request.maxTokens,
+                "stream" to true
+            )
+            if (ClaudeModelCatalog.acceptsSamplingParameters(selectedModel)) {
+                requestBodyMap["temperature"] = request.temperature
+            }
+            val httpRequest = Request.Builder()
+                .url("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", apiKey)
+                .header("anthropic-version", "2023-06-01")
+                .header("content-type", "application/json")
+                .header("Accept", "text/event-stream")
+                .post(gson.toJson(requestBodyMap).toRequestBody(mediaType))
+                .build()
+
+            SseStreamHelper.streamSseOrJsonFallback(
+                client = client,
+                httpRequest = httpRequest,
+                onHttpError = { response ->
+                    response.toSafeProviderException(
+                        provider = ProviderErrorDetail.Provider.CLAUDE,
+                        request = request,
+                        knownSecrets = listOf(apiKey)
+                    )
+                },
+                extractSseDelta = SseStreamHelper::extractClaudeSseDelta,
+                extractFallbackJson = { body ->
+                    ProviderResponseParser.claudeMessage(body, name, selectedModel).content
+                },
+                emptyErrorMessage = "Empty streaming response body from Claude"
+            ).collect { emit(it) }
         } catch (e: CancellationException) {
-            // Never convert cancellation into a failure: it must propagate so the
-            // collecting coroutine unwinds normally.
             throw e
         } catch (e: LLMException) {
-            // Typed API errors (rate limit, invalid key, server errors) must reach
-            // AgentLoop's LLMException handlers unchanged; wrapping them in IOException
-            // would bypass publishChatError and the structured error card.
             throw e
         } catch (e: IllegalStateException) {
-            // Configuration failures belong in AgentLoop's Error state, not in
-            // persisted assistant content that looks like a Claude response.
             throw e
         } catch (e: IOException) {
             throw IOException("Claude streaming failed.", e)
         } catch (e: Exception) {
-            // Not an I/O failure, so it must not reach the caller as a network error.
             throw LLMErrorMapper.fromThrowable(name, request.model.orEmpty(), e)
         }
     }

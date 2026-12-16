@@ -517,6 +517,12 @@ class AgentLoop @Inject constructor(
     // Speak callback to be implemented by TTS service
     var onSpeakCallback: ((String) -> Unit)? = null
 
+    // Incremental Operation FLOW streaming TTS callbacks (clause-by-clause before LLM finishes).
+    var onSpeakStreamStartCallback: (() -> String)? = null
+    var onSpeakClauseCallback: ((utteranceId: String, clauseText: String) -> Unit)? = null
+    var onSpeakStreamFinishCallback: ((utteranceId: String) -> Unit)? = null
+    var voicePipelineTracer: com.opendroid.ai.core.voice.VoicePipelineTracer? = null
+
     // Silences speech in progress; set by the TTS service and called from cancelCurrentTask.
     var onStopSpeakingCallback: (() -> Unit)? = null
 
@@ -930,7 +936,12 @@ class AgentLoop @Inject constructor(
                 sender = ChatMessage.Sender.AGENT,
                 modelBadge = provider.name
             )
+            val streamSpeakingEnabled = onSpeakStreamStartCallback != null && onSpeakClauseCallback != null && onSpeakStreamFinishCallback != null
+            val clauseSegmenter = if (streamSpeakingEnabled) com.opendroid.ai.core.voice.SpokenClauseSegmenter() else null
+            var activeSpeakStreamId = ""
+            var queuedAnyClause = false
 
+            voicePipelineTracer?.markAiRequestSubmitted()
             try {
                 provider.streamComplete(
                     LLMRequest(
@@ -942,11 +953,28 @@ class AgentLoop @Inject constructor(
                     )
                 ).collect { chunk ->
                     if (chunk.isEmpty()) return@collect
+                    voicePipelineTracer?.markFirstAiToken()
                     currentReplyText += chunk
                     conversationRepository.insertMessage(sessionId, replyMsg.copy(text = currentReplyText))
                     inserted = true
+                    if (clauseSegmenter != null) {
+                        val readyClauses = clauseSegmenter.appendDelta(chunk)
+                        for (clause in readyClauses) {
+                            if (activeSpeakStreamId.isEmpty()) {
+                                voicePipelineTracer?.markFirstSpeakableClause()
+                                activeSpeakStreamId = onSpeakStreamStartCallback?.invoke().orEmpty()
+                            }
+                            if (activeSpeakStreamId.isNotEmpty()) {
+                                queuedAnyClause = true
+                                onSpeakClauseCallback?.invoke(activeSpeakStreamId, clause)
+                            }
+                        }
+                    }
                 }
             } catch (streamError: CancellationException) {
+                if (activeSpeakStreamId.isNotEmpty()) {
+                    onStopSpeakingCallback?.invoke()
+                }
                 if (inserted && currentReplyText.isNotBlank()) {
                     // This coroutine is already cancelled; without NonCancellable the
                     // suspend insert would abort immediately and the "Stopped" partial
@@ -960,6 +988,9 @@ class AgentLoop @Inject constructor(
                 }
                 throw streamError
             } catch (streamError: LLMException) {
+                if (activeSpeakStreamId.isNotEmpty()) {
+                    onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
+                }
                 val partialId = if (inserted && currentReplyText.isNotBlank()) {
                     incompleteMessageIds.add(replyId)
                     conversationRepository.insertMessage(sessionId, replyMsg.copy(text = currentReplyText))
@@ -980,6 +1011,9 @@ class AgentLoop @Inject constructor(
             }
 
             if (!inserted || currentReplyText.isBlank()) {
+                if (activeSpeakStreamId.isNotEmpty()) {
+                    onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
+                }
                 publishChatError(
                     ChatErrorUiState.fromException(
                         sessionId = sessionId,
@@ -998,8 +1032,30 @@ class AgentLoop @Inject constructor(
             conversationRepository.insertMessage(sessionId, finalReplyMsg)
             memoryManager.storeMessage(finalReplyMsg, sessionId)
             _chatError.value = null
-            _agentState.value = AgentState.Speaking(finalReplyMsg.text)
-            onSpeakCallback?.invoke(finalReplyMsg.text)
+
+            if (clauseSegmenter != null) {
+                val tailClauses = clauseSegmenter.flush()
+                for (clause in tailClauses) {
+                    if (activeSpeakStreamId.isEmpty()) {
+                        voicePipelineTracer?.markFirstSpeakableClause()
+                        activeSpeakStreamId = onSpeakStreamStartCallback?.invoke().orEmpty()
+                    }
+                    if (activeSpeakStreamId.isNotEmpty()) {
+                        queuedAnyClause = true
+                        onSpeakClauseCallback?.invoke(activeSpeakStreamId, clause)
+                    }
+                }
+                if (activeSpeakStreamId.isNotEmpty()) {
+                    _agentState.value = AgentState.Speaking(finalReplyMsg.text)
+                    onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
+                } else if (!queuedAnyClause) {
+                    _agentState.value = AgentState.Speaking(finalReplyMsg.text)
+                    onSpeakCallback?.invoke(finalReplyMsg.text)
+                }
+            } else {
+                _agentState.value = AgentState.Speaking(finalReplyMsg.text)
+                onSpeakCallback?.invoke(finalReplyMsg.text)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: LLMException) {

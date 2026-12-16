@@ -80,12 +80,41 @@ class CohereProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
-        }
+        val config = settingsRepository.llmConfig.first()
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() }
+            ?: config.apiKeys[name]
+            ?: throw IllegalStateException("API Key for $name is not set.")
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: "command-r-plus"
+        val bodyJson = gson.toJson(
+            mapOf(
+                "model" to selectedModel,
+                "messages" to request.messages.toOpenAIMessages(request.systemPrompt),
+                "stream" to true
+            )
+        )
+        val httpRequest = Request.Builder()
+            .url("https://api.cohere.ai/v2/chat")
+            .header("Authorization", "Bearer $apiKey")
+            .header("content-type", "application/json")
+            .header("Accept", "text/event-stream")
+            .post(bodyJson.toRequestBody(mediaType))
+            .build()
+        SseStreamHelper.streamSseOrJsonFallback(
+            client = client,
+            httpRequest = httpRequest,
+            onHttpError = { response ->
+                response.toSafeProviderException(
+                    provider = ProviderErrorDetail.Provider.COHERE,
+                    request = request,
+                    knownSecrets = listOf(apiKey)
+                )
+            },
+            extractSseDelta = SseStreamHelper::extractCohereSseDelta,
+            extractFallbackJson = { body ->
+                ProviderResponseParser.cohereMessage(body, name, selectedModel).content
+            },
+            emptyErrorMessage = "Empty streaming response body from Cohere"
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

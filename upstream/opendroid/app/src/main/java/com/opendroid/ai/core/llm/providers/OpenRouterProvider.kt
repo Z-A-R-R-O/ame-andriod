@@ -86,12 +86,21 @@ class OpenRouterProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
-        }
+        val config = settingsRepository.llmConfig.first()
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() }
+            ?: config.apiKeys[name]
+            ?: throw IllegalStateException("API Key for $name is not set.")
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: "google/gemini-2.0-flash-exp:free"
+        SseStreamHelper.streamOpenAiChat(
+            client = client,
+            endpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            request = request,
+            selectedModel = selectedModel,
+            providerName = name,
+            apiKey = apiKey,
+            errorProvider = ProviderErrorDetail.Provider.OPENROUTER,
+            extraHeaders = mapOf("HTTP-Referer" to "https://opendroid.ai", "X-Title" to "Ame")
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

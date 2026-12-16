@@ -7,21 +7,181 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+
+/**
+ * Lightweight capture quality & hardware-effect telemetry without storing audio data.
+ */
+data class AudioCaptureStats(
+    val noiseSuppressorAttached: Boolean = false,
+    val clippedFrames: Long = 0L,
+    val seamlessWakeHandoffUsed: Boolean = false
+)
+
+/**
+ * Coordinates a 0 ms wake-to-query hardware [AudioRecord] transfer between wake standby
+ * and foreground command capture so continuous phrases ("Hey Ame, remind me...") never
+ * drop syllables across stop/reopen boundaries. Automatically expires after 180 ms if unclaimed.
+ */
+class WakeAudioHandoffBridge {
+    internal class ParkedCapture(
+        val sampleRateHz: Int,
+        val audioRecord: AudioRecord,
+        val noiseSuppressor: NoiseSuppressor?,
+        val running: AtomicBoolean,
+        val threadRef: Thread,
+        val chunkSink: AtomicReference<(FloatArray, Int) -> Unit>,
+        val errorSink: AtomicReference<(String) -> Unit>,
+        val activeFrames: AtomicInteger,
+        val cleanupCallback: () -> Unit
+    ) {
+        private val lock = Any()
+        private val bridgeQueue = ArrayDeque<FloatArray>(MAX_BRIDGE_CHUNKS)
+        private var claimed = false
+        private var aborted = false
+
+        fun enqueueBridgeChunk(samples: FloatArray, count: Int) {
+            synchronized(lock) {
+                if (aborted) return
+                if (claimed) {
+                    chunkSink.get().invoke(samples, count)
+                    return
+                }
+                while (bridgeQueue.size >= MAX_BRIDGE_CHUNKS) {
+                    val dropped = bridgeQueue.removeFirst()
+                    dropped.fill(0f)
+                }
+                bridgeQueue.addLast(samples.copyOf(count))
+                activeFrames.incrementAndGet()
+            }
+        }
+
+        fun claimInto(
+            expectedSampleRateHz: Int,
+            newChunkCb: (FloatArray, Int) -> Unit,
+            newErrorCb: (String) -> Unit
+        ): List<FloatArray>? {
+            synchronized(lock) {
+                if (aborted || claimed || !running.get() || sampleRateHz != expectedSampleRateHz) {
+                    return null
+                }
+                claimed = true
+                val drained = bridgeQueue.toList()
+                bridgeQueue.clear()
+                errorSink.set(newErrorCb)
+                chunkSink.set(newChunkCb)
+                return drained
+            }
+        }
+
+        fun abortIfUnclaimed(): Boolean {
+            val shouldStop = synchronized(lock) {
+                if (claimed || aborted) return false
+                aborted = true
+                for (arr in bridgeQueue) arr.fill(0f)
+                bridgeQueue.clear()
+                true
+            }
+            if (shouldStop) {
+                cleanupCallback()
+            }
+            return shouldStop
+        }
+
+        companion object {
+            private const val MAX_BRIDGE_CHUNKS = 12
+        }
+    }
+
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "AmeWakeHandoffWatchdog").apply { isDaemon = true }
+    }
+    private val slotLock = Any()
+    private var parked: ParkedCapture? = null
+    private var timeoutTask: ScheduledFuture<*>? = null
+
+    internal fun park(capture: ParkedCapture, timeoutMs: Long = HANDOFF_TIMEOUT_MS) {
+        var staleToRelease: ParkedCapture? = null
+        synchronized(slotLock) {
+            timeoutTask?.cancel(false)
+            staleToRelease = parked
+            parked = capture
+            timeoutTask = scheduler.schedule({
+                abortUnclaimed()
+            }, timeoutMs, TimeUnit.MILLISECONDS)
+        }
+        staleToRelease?.abortIfUnclaimed()
+    }
+
+    internal fun claim(
+        sampleRateHz: Int,
+        onChunk: (FloatArray, Int) -> Unit,
+        onError: (String) -> Unit
+    ): Pair<ParkedCapture, List<FloatArray>>? {
+        val candidate: ParkedCapture
+        synchronized(slotLock) {
+            candidate = parked ?: return null
+            parked = null
+            timeoutTask?.cancel(false)
+            timeoutTask = null
+        }
+        val drained = candidate.claimInto(sampleRateHz, onChunk, onError)
+        if (drained == null) {
+            candidate.abortIfUnclaimed()
+            return null
+        }
+        return candidate to drained
+    }
+
+    fun abortUnclaimed() {
+        val stale: ParkedCapture?
+        synchronized(slotLock) {
+            stale = parked
+            parked = null
+            timeoutTask?.cancel(false)
+            timeoutTask = null
+        }
+        stale?.abortIfUnclaimed()
+    }
+
+    private companion object {
+        const val HANDOFF_TIMEOUT_MS = 180L
+    }
+}
 
 /**
  * Low-allocation Android [AudioRecord] capture loop reading 16 kHz mono PCM16 into reusable
- * volatile buffers. Never persists microphone audio to disk and fails closed without permission.
+ * volatile buffers. Attaches hardware [NoiseSuppressor] when available, tracks clipping stats,
+ * supports seamless wake-to-query handoff via [WakeAudioHandoffBridge], and never writes audio to disk.
  */
 class AndroidWakeAudioSource(
     private val context: Context,
-    private val amplitudeMonitor: AudioAmplitudeMonitor? = null
+    private val amplitudeMonitor: AudioAmplitudeMonitor? = null,
+    private val handoffBridge: WakeAudioHandoffBridge? = null,
+    private val enableNoiseSuppressor: Boolean = true
 ) : WakeAudioCaptureSource {
 
     private val running = AtomicBoolean(false)
+    private var workerRunningFlag: AtomicBoolean? = null
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var captureThread: Thread? = null
+    private var activeSampleRateHz = 16000
+    private var activeChunkSink: AtomicReference<(FloatArray, Int) -> Unit>? = null
+    private var activeErrorSink: AtomicReference<(String) -> Unit>? = null
+    private var activeParkedCapture: WakeAudioHandoffBridge.ParkedCapture? = null
+
+    @Volatile
+    var captureStats: AudioCaptureStats = AudioCaptureStats()
+        private set
 
     @SuppressLint("MissingPermission")
     override fun start(
@@ -37,6 +197,33 @@ class AndroidWakeAudioSource(
         ) {
             onError("Microphone permission required")
             return false
+        }
+
+        // Fast path: claim already-running AudioRecord from wake handoff with 0 ms gap.
+        val reclaimed = handoffBridge?.claim(sampleRateHz, onChunk, onError)
+        if (reclaimed != null) {
+            val (parked, bridgedChunks) = reclaimed
+            stopOwnStateWithoutReleasingReclaimed()
+            activeSampleRateHz = sampleRateHz
+            audioRecord = parked.audioRecord
+            noiseSuppressor = parked.noiseSuppressor
+            workerRunningFlag = parked.running
+            running.set(true)
+            captureThread = parked.threadRef
+            activeChunkSink = parked.chunkSink
+            activeErrorSink = parked.errorSink
+            captureStats = captureStats.copy(
+                noiseSuppressorAttached = parked.noiseSuppressor != null,
+                seamlessWakeHandoffUsed = true
+            )
+            // Deliver the few milliseconds buffered while coordinator transitioned to LISTENING.
+            for (chunk in bridgedChunks) {
+                if (!running.get()) break
+                amplitudeMonitor?.updateFromNormalizedPcm(chunk, chunk.size)
+                onChunk(chunk, chunk.size)
+                chunk.fill(0f)
+            }
+            return true
         }
 
         stop()
@@ -72,32 +259,62 @@ class AndroidWakeAudioSource(
             return false
         }
 
+        val ns = if (enableNoiseSuppressor && runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)) {
+            runCatching {
+                NoiseSuppressor.create(record.audioSessionId)?.apply {
+                    enabled = true
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
         return try {
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                runCatching { ns?.release() }
                 runCatching { record.release() }
                 onError("AudioRecord failed to enter recording state")
                 return false
             }
+            activeSampleRateHz = sampleRateHz
             audioRecord = record
+            noiseSuppressor = ns
+            val localRunning = AtomicBoolean(true)
+            workerRunningFlag = localRunning
             running.set(true)
+            val sinkRef = AtomicReference(onChunk)
+            val errRef = AtomicReference(onError)
+            activeChunkSink = sinkRef
+            activeErrorSink = errRef
+            captureStats = AudioCaptureStats(
+                noiseSuppressorAttached = ns != null,
+                clippedFrames = 0L,
+                seamlessWakeHandoffUsed = false
+            )
 
             val pcmShort = ShortArray(chunkSamples)
             val normalizedFloat = FloatArray(chunkSamples)
 
             val worker = Thread({
                 try {
-                    while (running.get()) {
+                    while (localRunning.get()) {
                         val read = record.read(pcmShort, 0, chunkSamples, AudioRecord.READ_BLOCKING)
-                        if (!running.get()) break
+                        if (!localRunning.get()) break
                         if (read > 0) {
+                            var clipped = false
                             for (i in 0 until read) {
-                                normalizedFloat[i] = pcmShort[i] / PCM16_SCALE
+                                val s = pcmShort[i]
+                                if (abs(s.toInt()) >= 32760) clipped = true
+                                normalizedFloat[i] = s / PCM16_SCALE
+                            }
+                            if (clipped) {
+                                captureStats = captureStats.copy(clippedFrames = captureStats.clippedFrames + 1L)
                             }
                             amplitudeMonitor?.updateFromNormalizedPcm(normalizedFloat, read)
-                            onChunk(normalizedFloat, read)
+                            sinkRef.get().invoke(normalizedFloat, read)
                         } else if (read < 0) {
-                            onError("AudioRecord read error ($read)")
+                            errRef.get().invoke("AudioRecord read error ($read)")
                             break
                         }
                     }
@@ -112,19 +329,81 @@ class AndroidWakeAudioSource(
             true
         } catch (e: SecurityException) {
             running.set(false)
+            runCatching { ns?.release() }
             runCatching { record.release() }
             onError("Microphone permission denied")
             false
         } catch (e: Exception) {
             running.set(false)
+            runCatching { ns?.release() }
             runCatching { record.release() }
             onError("Audio capture failure: ${e.message}")
             false
         }
     }
 
+    override fun parkForImmediateHandoff() {
+        val bridge = handoffBridge
+        val record = audioRecord
+        val sinkRef = activeChunkSink
+        val errRef = activeErrorSink
+        val thread = captureThread
+        val sharedRun = workerRunningFlag
+        if (bridge == null || record == null || sinkRef == null || errRef == null || thread == null || sharedRun == null || !sharedRun.get()) {
+            stop()
+            return
+        }
+        val ns = noiseSuppressor
+        val parked = WakeAudioHandoffBridge.ParkedCapture(
+            sampleRateHz = activeSampleRateHz,
+            audioRecord = record,
+            noiseSuppressor = ns,
+            running = sharedRun,
+            threadRef = thread,
+            chunkSink = sinkRef,
+            errorSink = errRef,
+            activeFrames = AtomicInteger(0),
+            cleanupCallback = {
+                sharedRun.set(false)
+                running.set(false)
+                runCatching { ns?.release() }
+                runCatching { record.stop() }
+                runCatching { record.release() }
+                if (thread !== Thread.currentThread()) {
+                    runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
+                }
+            }
+        )
+        // Detach this instance's references so WakeWordDetector cannot stop the transferred AudioRecord,
+        // while keeping bridge watchdog ownership to force-close within 180 ms if unclaimed.
+        audioRecord = null
+        noiseSuppressor = null
+        captureThread = null
+        workerRunningFlag = null
+        activeChunkSink = null
+        activeErrorSink = null
+        activeParkedCapture = parked
+        sinkRef.set { samples, count -> parked.enqueueBridgeChunk(samples, count) }
+        bridge.park(parked)
+    }
+
+    override fun abortParkedHandoff() {
+        activeParkedCapture?.abortIfUnclaimed()
+        activeParkedCapture = null
+        handoffBridge?.abortUnclaimed()
+    }
+
     override fun stop() {
+        activeParkedCapture?.abortIfUnclaimed()
+        activeParkedCapture = null
+        workerRunningFlag?.set(false)
+        workerRunningFlag = null
         running.set(false)
+        val ns = noiseSuppressor
+        noiseSuppressor = null
+        if (ns != null) {
+            runCatching { ns.release() }
+        }
         val record = audioRecord
         audioRecord = null
         if (record != null) {
@@ -133,9 +412,31 @@ class AndroidWakeAudioSource(
         }
         val thread = captureThread
         captureThread = null
+        activeChunkSink = null
+        activeErrorSink = null
         if (thread != null && thread !== Thread.currentThread()) {
             runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
         }
+    }
+
+    private fun stopOwnStateWithoutReleasingReclaimed() {
+        val oldRecord = audioRecord
+        if (oldRecord != null) {
+            workerRunningFlag?.set(false)
+            workerRunningFlag = null
+            running.set(false)
+            runCatching { noiseSuppressor?.release() }
+            runCatching { oldRecord.stop() }
+            runCatching { oldRecord.release() }
+            val oldThread = captureThread
+            if (oldThread != null && oldThread !== Thread.currentThread()) {
+                runCatching { oldThread.join(STOP_JOIN_TIMEOUT_MS) }
+            }
+        }
+        noiseSuppressor = null
+        audioRecord = null
+        captureThread = null
+        workerRunningFlag = null
     }
 
     private companion object {

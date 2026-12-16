@@ -121,6 +121,23 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/test/java/com/opendroid/ai/core/personality/AmeIdentityCoreAndVoiceTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/SherpaKokoroTtsInstrumentedTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/TtsVoiceInventoryInstrumentationTest.kt",
+        # AME-001 PULSE Extension Operation WHITE II (Flow, Hear & Latency Optimization)
+        "app/src/main/java/com/opendroid/ai/core/llm/SseStreamHelper.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/ClaudeProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/CohereProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/CopilotProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/CustomOpenAIProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/DeepSeekProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/GroqProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/MistralProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/OllamaProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/OpenAIProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/OpencodeGoProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/TogetherAIProvider.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpokenClauseSegmenter.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/VoicePipelineLatency.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/OperationWhite2Test.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/OperationWhite2BenchmarkInstrumentedTest.kt",
     }
 )
 

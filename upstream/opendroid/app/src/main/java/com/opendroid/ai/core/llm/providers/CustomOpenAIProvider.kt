@@ -89,12 +89,22 @@ class CustomOpenAIProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
-        }
+        val config = settingsRepository.llmConfig.first()
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() } ?: config.apiKeys[name] ?: ""
+        val baseUrl = request.providerConfig?.endpoint?.takeIf { it.isNotBlank() }
+            ?.let { UrlUtils.formatBaseUrl(it, "https://api.openai.com/v1") }
+            ?: UrlUtils.formatBaseUrl(config.customEndpoints[name] ?: "", "https://api.openai.com/v1")
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: "gpt-4o"
+        SseStreamHelper.streamOpenAiChat(
+            client = client,
+            endpointUrl = "$baseUrl/chat/completions",
+            request = request,
+            selectedModel = selectedModel,
+            providerName = name,
+            apiKey = apiKey,
+            errorProvider = ProviderErrorDetail.Provider.CUSTOM_OPENAI,
+            emptyErrorMessage = "Empty streaming response body from Custom OpenAI provider"
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

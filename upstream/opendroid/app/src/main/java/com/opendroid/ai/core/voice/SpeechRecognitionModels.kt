@@ -26,6 +26,36 @@ enum class SpeechProviderMode(val label: String, val summary: String) {
 }
 
 /**
+ * User-selectable accuracy vs. responsiveness trade-off for offline speech recognition.
+ */
+@Serializable
+enum class SpeechRecognitionQualityProfile(
+    val label: String,
+    val summary: String,
+    val endpointSilenceSeconds: Float,
+    val whisperThreads: Int
+) {
+    FAST(
+        label = "Fast",
+        summary = "Snappiest response (~420 ms endpointing, 4 CPU threads).",
+        endpointSilenceSeconds = 0.42f,
+        whisperThreads = 4
+    ),
+    BALANCED(
+        label = "Balanced",
+        summary = "Natural pause tolerance (~550 ms endpointing, 4 CPU threads).",
+        endpointSilenceSeconds = 0.55f,
+        whisperThreads = 4
+    ),
+    ACCURATE(
+        label = "Accurate",
+        summary = "Generous thinking pause (~780 ms endpointing, 6 threads for multilingual speech).",
+        endpointSilenceSeconds = 0.78f,
+        whisperThreads = 6
+    )
+}
+
+/**
  * Identifies the concrete speech recognition backend executing a session.
  */
 enum class ActiveSpeechBackend(val label: String) {
@@ -134,6 +164,33 @@ enum class SpeechModelId(
                 downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt"
             )
         )
+    ),
+    WHISPER_SMALL_INT8(
+        id = "whisper-small-int8",
+        displayName = "Whisper Small Multilingual (INT8)",
+        description = "High-accuracy optional model (~358 MiB). Improved Tamil, Hindi & accented English; requires owner consent to download.",
+        licenseSpdx = "MIT",
+        totalBytes = 375_485_327L,
+        files = listOf(
+            SpeechModelFileSpec(
+                fileName = "small-encoder.int8.onnx",
+                expectedBytes = 112_442_483L,
+                expectedSha256 = "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-encoder.int8.onnx"
+            ),
+            SpeechModelFileSpec(
+                fileName = "small-decoder.int8.onnx",
+                expectedBytes = 262_226_114L,
+                expectedSha256 = "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-decoder.int8.onnx"
+            ),
+            SpeechModelFileSpec(
+                fileName = "small-tokens.txt",
+                expectedBytes = 816_730L,
+                expectedSha256 = "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+                downloadUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-tokens.txt"
+            )
+        )
     );
 
     val encoderFileName: String get() = files[0].fileName
@@ -168,13 +225,15 @@ data class SpeechRecognitionOptions(
     val mode: SpeechProviderMode = SpeechProviderMode.AUTO,
     val languageCode: String = "",
     val selectedModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
+    val qualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
     val customVocabulary: List<String> = listOf("Ame", "Zarro"),
     val allowCloudFallback: Boolean = false,
     val cloudEndpointUrl: String = DEFAULT_CLOUD_ENDPOINT,
     val cloudModel: String = DEFAULT_CLOUD_MODEL,
     val cloudApiKey: String = "",
     val isNetworkConnected: Boolean = true,
-    val unloadModelAfterResult: Boolean = true
+    val unloadModelAfterResult: Boolean = false,
+    val enableNoiseSuppressor: Boolean = true
 ) {
     companion object {
         const val DEFAULT_CLOUD_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"
@@ -236,6 +295,7 @@ interface SpeechRecognitionProvider {
  */
 interface VadPort {
     val isInitialized: Boolean
+    fun configure(minSilenceDurationSec: Float = 0.55f, speechThreshold: Float = 0.42f) {}
     fun initialize(): Result<Unit>
     fun acceptWaveform(samples: FloatArray)
     fun isSpeechDetected(): Boolean
@@ -254,6 +314,8 @@ interface OfflineWhisperDecoderPort {
     val loadedModelId: SpeechModelId?
     val lastLoadDurationMs: Long
 
+    fun ensureLoaded(modelId: SpeechModelId, languageCode: String, numThreads: Int): Result<Unit> =
+        ensureLoaded(modelId, languageCode)
     fun ensureLoaded(modelId: SpeechModelId, languageCode: String): Result<Unit>
     fun decode(pcm16k: FloatArray, languageCode: String): Result<SpeechTranscriptResult>
     fun unload()
@@ -265,7 +327,10 @@ interface OfflineWhisperDecoderPort {
  */
 object PersonalVocabularyPostProcessor {
 
-    private val AME_MISRECOGNITIONS = Regex("""\b(hey[, ]+aim|hey[, ]+am\s+i|hey[, ]+i['’]?m|ah[\s-]+meh|ah[\s-]+may)\b""", RegexOption.IGNORE_CASE)
+    private val AME_MISRECOGNITIONS = Regex(
+        """\b(hey[, ]+aim|hey[, ]+am\s+i|hey[, ]+i['’]?m|hey[, ]+am+e|hey[, ]+ami|ah[\s-]+meh|ah[\s-]+may|am+e|ami)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val BLANK_MARKERS = Regex("""^\s*(\[BLANK_AUDIO]|\(silence\)|\[Pause]|\[Music]|\.\.\.)\s*$""", RegexOption.IGNORE_CASE)
     private val LEADING_WAKE_PREFIX = Regex("""^(hey[, ]+ame|ame)[,:\s]+(?=\S)""", RegexOption.IGNORE_CASE)
 

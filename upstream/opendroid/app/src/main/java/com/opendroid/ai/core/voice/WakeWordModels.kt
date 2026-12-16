@@ -282,6 +282,12 @@ interface WakeAudioCaptureSource {
         onError: (String) -> Unit
     ): Boolean
 
+    fun parkForImmediateHandoff() {
+        stop()
+    }
+
+    fun abortParkedHandoff() {}
+
     fun stop()
 }
 

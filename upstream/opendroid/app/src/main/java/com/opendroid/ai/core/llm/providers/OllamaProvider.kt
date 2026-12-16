@@ -117,12 +117,50 @@ class OllamaProvider @Inject constructor(
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
         try {
-            val response = complete(request)
-            val words = response.content.split(" ")
-            for (word in words) {
-                emit("$word ")
-                kotlinx.coroutines.delay(50)
+            val config = settingsRepository.llmConfig.first()
+            val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: ProviderCatalog.defaultModel(name)
+            val baseUrl = UrlUtils.formatBaseUrl(
+                request.providerConfig?.endpoint?.takeIf { it.isNotBlank() } ?: config.ollamaUrl,
+                ""
+            )
+            if (baseUrl.isEmpty()) {
+                throw IllegalStateException("Ollama server URL is not configured. Set it in Settings.")
             }
+            val bodyMap = mapOf(
+                "model" to selectedModel,
+                "messages" to request.messages.toOpenAIMessages(request.systemPrompt),
+                "stream" to true,
+                "options" to mapOf(
+                    "temperature" to request.temperature,
+                    "num_predict" to request.maxTokens
+                )
+            )
+            val reqBuilder = Request.Builder()
+                .url("$baseUrl/api/chat")
+                .post(gson.toJson(bodyMap).toRequestBody(mediaType))
+            val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() } ?: config.apiKeys[name]
+            if (!apiKey.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $apiKey")
+            }
+            SseStreamHelper.streamNdjsonOrJsonFallback(
+                client = httpClientFor(config),
+                httpRequest = reqBuilder.build(),
+                onHttpError = { response ->
+                    response.toSafeProviderException(
+                        provider = ProviderErrorDetail.Provider.OLLAMA,
+                        request = request,
+                        knownSecrets = listOfNotNull(apiKey)
+                    )
+                },
+                extractNdjsonDelta = SseStreamHelper::extractOllamaNdjsonDelta,
+                extractFallbackJson = { body ->
+                    val jsonResponse = gson.fromJson(body, JsonObject::class.java)
+                    jsonResponse.getAsJsonObject("message")?.get("content")?.asString.orEmpty()
+                },
+                emptyErrorMessage = "Empty streaming response body from Ollama"
+            ).collect { emit(it) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit("Error streaming Ollama: ${NetworkErrorFormatter.toUserMessage(e)}")
         }

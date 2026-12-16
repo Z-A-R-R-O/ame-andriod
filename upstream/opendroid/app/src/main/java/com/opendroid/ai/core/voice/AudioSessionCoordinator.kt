@@ -29,7 +29,8 @@ class AudioSessionCoordinator(
     private val approvalListenGate: ApprovalListenGate = ApprovalListenGate(),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
-    private val amplitudeMonitor: AudioAmplitudeMonitor? = null
+    private val amplitudeMonitor: AudioAmplitudeMonitor? = null,
+    private val pipelineTracer: VoicePipelineTracer? = null
 ) {
 
     private sealed class PostSpeechAction {
@@ -63,6 +64,8 @@ class AudioSessionCoordinator(
 
     private val fallbackAmplitude = MutableStateFlow(0f)
     val micRmsLevel: StateFlow<Float> = amplitudeMonitor?.rmsLevel ?: fallbackAmplitude.asStateFlow()
+    val voiceLatencySnapshot: StateFlow<VoiceLatencySnapshot?> =
+        pipelineTracer?.latestSnapshot ?: MutableStateFlow<VoiceLatencySnapshot?>(null).asStateFlow()
 
     // Serialized runtime bookkeeping guarded strictly by [executionLock].
     private var serviceActive = false
@@ -426,6 +429,32 @@ class AudioSessionCoordinator(
             )
         }
         return acceptedId
+    }
+
+    /**
+     * Opens an incremental streaming speech session synchronized under coordinator ownership
+     * so AI clauses can begin neural synthesis and playback before generation completes.
+     */
+    fun beginSpeechStream(utteranceId: String = UUID.randomUUID().toString()): String {
+        var acceptedId = ""
+        runSerialized {
+            acceptedId = beginSpeechStreamLocked(utteranceId)
+        }
+        return acceptedId
+    }
+
+    fun enqueueSpeechClause(utteranceId: String, clauseText: String) = runSerialized {
+        if (emergencyStopped || utteranceId.isBlank() || utteranceId != activeTtsUtteranceId || !ttsPlaybackActive) {
+            return@runSerialized
+        }
+        ttsEngine.enqueueSpeechClause(utteranceId, clauseText)
+    }
+
+    fun finishSpeechStream(utteranceId: String) = runSerialized {
+        if (utteranceId.isBlank() || utteranceId != activeTtsUtteranceId) {
+            return@runSerialized
+        }
+        ttsEngine.finishSpeechStream(utteranceId)
     }
 
     /**
@@ -798,6 +827,7 @@ class AudioSessionCoordinator(
             priority = priority,
             partialTranscript = ""
         )
+        pipelineTracer?.markMicActivated()
 
         speechEngine.startListening(
             onPartialResult = { partial ->
@@ -816,6 +846,7 @@ class AudioSessionCoordinator(
                 runSerialized {
                     if (sessionId != speechSessionToken) return@runSerialized
                     if (_state.value == AudioSessionState.LISTENING) {
+                        pipelineTracer?.markSpeechEndpoint()
                         transitionToLocked(
                             target = AudioSessionState.TRANSCRIBING,
                             reason = "end_of_speech",
@@ -834,6 +865,7 @@ class AudioSessionCoordinator(
                     if (_state.value !in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)) {
                         return@runSerialized
                     }
+                    pipelineTracer?.markFinalTranscript()
                     speechSessionToken += 1L
                     audioFocusController.abandonFocus()
                     lastAudioFocusStatus = AudioFocusStatus.NONE
@@ -906,6 +938,42 @@ class AudioSessionCoordinator(
         } else {
             ttsEngine.speak(text, utteranceId)
         }
+    }
+
+    private fun beginSpeechStreamLocked(utteranceId: String): String {
+        if (emergencyStopped) return ""
+        if (currentPriority.level > AudioPriority.SPEECH_OUTPUT.level &&
+            _state.value in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)
+        ) {
+            return ""
+        }
+        stopWakeEngineLocked()
+        if (_state.value in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)) {
+            speechSessionToken += 1L
+            speechEngine.cancel()
+        }
+        val focusGranted = audioFocusController.requestFocus(forSpeechOutput = true) { status ->
+            onAudioFocusChanged(status)
+        }
+        lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
+        if (!focusGranted) {
+            recordErrorTransitionLocked("tts_focus_denied", "Unable to acquire audio focus for streaming speech output")
+            return ""
+        }
+        clearLastErrorLocked()
+        activeTtsUtteranceId = utteranceId
+        ttsPlaybackActive = true
+        ttsResourcesReleased = false
+        postSpeechAction = null
+        transitionToLocked(
+            target = AudioSessionState.SPEAKING,
+            reason = "tts_stream_speak",
+            logicalOwner = LogicalAudioOwner.TTS_PLAYBACK,
+            micOwner = MicOwner.NONE,
+            listeningMode = null,
+            priority = AudioPriority.SPEECH_OUTPUT
+        )
+        return if (ttsEngine.beginSpeechStream(utteranceId)) utteranceId else ""
     }
 
     private fun completeSpeechTurnLocked(utteranceId: String) {
@@ -993,6 +1061,7 @@ class AudioSessionCoordinator(
 
         // Release wake word ownership before speaking or opening foreground ASR.
         stopWakeEngineLocked()
+        pipelineTracer?.beginTurn(fromWake = true)
         transitionToLocked(
             target = AudioSessionState.WAKE_DETECTED,
             reason = "wake_phrase_detected",

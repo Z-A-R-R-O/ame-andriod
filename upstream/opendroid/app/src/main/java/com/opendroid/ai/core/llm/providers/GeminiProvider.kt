@@ -158,12 +158,68 @@ class GeminiProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val response = complete(request)
-        val words = response.content.split(" ")
-        for (word in words) {
-            emit("$word ")
-            kotlinx.coroutines.delay(50)
+        val config = settingsRepository.llmConfig.first()
+        val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: ProviderCatalog.defaultModel(name)
+        if (selectedModel == "gemini-nano") {
+            emit(executeNanoMock(request).content)
+            return@flow
         }
+        val apiKey = request.providerConfig?.apiKey?.takeIf { it.isNotBlank() }
+            ?: config.apiKeys[name]
+            ?: throw IllegalStateException("API Key for $name is not set.")
+
+        val contentsList = request.messages.map { msg ->
+            val role = if (msg.sender == com.opendroid.ai.data.models.ChatMessage.Sender.USER) "user" else "model"
+            val partsList = mutableListOf<Map<String, Any>>(mapOf("text" to msg.text))
+            if (msg.imageBase64 != null && role == "user") {
+                partsList.add(
+                    mapOf(
+                        "inlineData" to mapOf(
+                            "mimeType" to "image/jpeg",
+                            "data" to msg.imageBase64
+                        )
+                    )
+                )
+            }
+            mapOf("role" to role, "parts" to partsList)
+        }
+        val generationConfig = mutableMapOf<String, Any>(
+            "temperature" to request.temperature,
+            "maxOutputTokens" to request.maxTokens
+        )
+        if (request.responseFormat == ResponseFormat.JSON) {
+            generationConfig["responseMimeType"] = "application/json"
+        }
+        val bodyJson = gson.toJson(
+            mapOf(
+                "contents" to contentsList,
+                "systemInstruction" to mapOf("parts" to listOf(mapOf("text" to request.systemPrompt))),
+                "generationConfig" to generationConfig
+            )
+        )
+        val httpRequest = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$selectedModel:streamGenerateContent?alt=sse")
+            .header("x-goog-api-key", apiKey)
+            .header("Accept", "text/event-stream")
+            .post(bodyJson.toRequestBody(mediaType))
+            .build()
+
+        SseStreamHelper.streamSseOrJsonFallback(
+            client = client,
+            httpRequest = httpRequest,
+            onHttpError = { response ->
+                response.toSafeProviderException(
+                    provider = ProviderErrorDetail.Provider.GEMINI,
+                    request = request,
+                    knownSecrets = listOf(apiKey)
+                )
+            },
+            extractSseDelta = SseStreamHelper::extractGeminiSseDelta,
+            extractFallbackJson = { body ->
+                SseStreamHelper.extractGeminiSseDelta(body).orEmpty()
+            },
+            emptyErrorMessage = "Empty streaming response body from Gemini"
+        ).collect { emit(it) }
     }
 
     override suspend fun isAvailable(): Boolean {

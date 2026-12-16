@@ -57,6 +57,7 @@ import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelAvailability
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechProviderMode
+import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.WakePhraseMode
@@ -2662,6 +2663,29 @@ fun SettingsScreen(
                                         selected = config.speechLanguageCode.equals(lang.code, ignoreCase = true),
                                         onClick = { viewModel.updateSpeechLanguageCode(lang.code) },
                                         label = { Text(short, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Recognition Quality Profile",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = config.speechQualityProfile.summary,
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SpeechRecognitionQualityProfile.entries.forEach { profile ->
+                                    FilterChip(
+                                        selected = config.speechQualityProfile == profile,
+                                        onClick = { viewModel.updateSpeechQualityProfile(profile) },
+                                        label = { Text(profile.label, fontSize = 11.sp) }
                                     )
                                 }
                             }

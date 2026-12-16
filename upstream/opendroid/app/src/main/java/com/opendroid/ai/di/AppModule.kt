@@ -38,6 +38,8 @@ import com.opendroid.ai.core.voice.TextToSpeechEngine
 import com.opendroid.ai.core.voice.TextToSpeechPort
 import com.opendroid.ai.core.voice.VadPort
 import com.opendroid.ai.core.voice.VoiceModelManager
+import com.opendroid.ai.core.voice.VoicePipelineTracer
+import com.opendroid.ai.core.voice.WakeAudioHandoffBridge
 import com.opendroid.ai.core.voice.WakeWordEnginePort
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.toSpeechRecognitionOptions
@@ -153,13 +155,18 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideWakeAudioHandoffBridge(): WakeAudioHandoffBridge = WakeAudioHandoffBridge()
+
+    @Provides
+    @Singleton
     fun provideLocalWakeWordDetector(
         @ApplicationContext context: Context,
-        amplitudeMonitor: AudioAmplitudeMonitor
+        amplitudeMonitor: AudioAmplitudeMonitor,
+        handoffBridge: WakeAudioHandoffBridge
     ): LocalWakeWordDetector =
         LocalWakeWordDetector(
             context = context,
-            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor)
+            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor, handoffBridge)
         )
 
     @Provides
@@ -207,21 +214,24 @@ object AppModule {
         vadPort: VadPort,
         whisperDecoder: OfflineWhisperDecoderPort,
         micPermissionChecker: MicPermissionChecker,
-        amplitudeMonitor: AudioAmplitudeMonitor
+        amplitudeMonitor: AudioAmplitudeMonitor,
+        handoffBridge: WakeAudioHandoffBridge,
+        pipelineTracer: VoicePipelineTracer
     ): RoutedSpeechRecognitionEngine {
         val latestConfig = AtomicReference(LLMConfig())
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             settingsRepository.llmConfig.collect { latestConfig.set(it) }
         }
         val localProvider = LocalWhisperSpeechProvider(
-            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor),
+            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor, handoffBridge),
             vadPort = vadPort,
             whisperDecoder = whisperDecoder,
             modelManager = speechModelManager,
-            hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() }
+            hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() },
+            pipelineTracer = pipelineTracer
         )
         val cloudProvider = CloudWhisperSpeechProvider(
-            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor),
+            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor, handoffBridge),
             okHttpClient = okHttpClient,
             hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() }
         )
@@ -264,9 +274,17 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideVoicePipelineTracer(): VoicePipelineTracer = VoicePipelineTracer()
+
+    @Provides
+    @Singleton
     fun provideOfflineKokoroTtsPort(
-        voiceModelManager: VoiceModelManager
-    ): OfflineKokoroTtsPort = SherpaKokoroTtsEngine(voiceModelManager)
+        voiceModelManager: VoiceModelManager,
+        pipelineTracer: VoicePipelineTracer
+    ): OfflineKokoroTtsPort = SherpaKokoroTtsEngine(
+        voiceModelManager = voiceModelManager,
+        pipelineTracer = pipelineTracer
+    )
 
     @Provides
     @Singleton
@@ -306,7 +324,8 @@ object AppModule {
         audioFocusController: AudioFocusController,
         audioRouteMonitor: AudioRouteMonitor,
         micPermissionChecker: MicPermissionChecker,
-        amplitudeMonitor: AudioAmplitudeMonitor
+        amplitudeMonitor: AudioAmplitudeMonitor,
+        pipelineTracer: VoicePipelineTracer
     ): AudioSessionCoordinator = AudioSessionCoordinator(
         wakeWordEngine = wakeWordEngine,
         speechEngine = speechEngine,
@@ -315,6 +334,7 @@ object AppModule {
         audioRouteMonitor = audioRouteMonitor,
         micPermissionChecker = micPermissionChecker,
         clockMs = { SystemClock.elapsedRealtime() },
-        amplitudeMonitor = amplitudeMonitor
+        amplitudeMonitor = amplitudeMonitor,
+        pipelineTracer = pipelineTracer
     )
 }

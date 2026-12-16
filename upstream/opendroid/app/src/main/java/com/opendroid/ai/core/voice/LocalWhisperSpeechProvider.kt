@@ -14,6 +14,7 @@ class LocalWhisperSpeechProvider(
     private val whisperDecoder: OfflineWhisperDecoderPort,
     private val modelManager: SpeechModelManager,
     private val hasMicPermission: () -> Boolean,
+    private val pipelineTracer: VoicePipelineTracer? = null,
     private val workerExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AmeLocalAsrWorker").apply { isDaemon = true }
     }
@@ -69,6 +70,10 @@ class LocalWhisperSpeechProvider(
             return
         }
 
+        vadPort.configure(
+            minSilenceDurationSec = options.qualityProfile.endpointSilenceSeconds,
+            speechThreshold = SherpaSileroVad.DEFAULT_SPEECH_THRESHOLD
+        )
         val vadInit = vadPort.initialize()
         if (vadInit.isFailure) {
             onError(vadInit.exceptionOrNull()?.message ?: "Unable to initialize local VAD")
@@ -141,6 +146,7 @@ class LocalWhisperSpeechProvider(
                     if (!sawSpeech) {
                         sawSpeech = true
                         notifySpeechStarted = true
+                        pipelineTracer?.markFirstSpeechSample()
                     }
                     silentSamplesBeforeSpeech = 0
                 } else if (!sawSpeech) {
@@ -253,6 +259,7 @@ class LocalWhisperSpeechProvider(
         }
 
         audioSource.stop()
+        pipelineTracer?.markSpeechEndpoint()
         endCb?.invoke()
 
         if (pcmToDecode.isEmpty()) {
@@ -266,10 +273,13 @@ class LocalWhisperSpeechProvider(
                     pcmToDecode.fill(0f)
                     return@execute
                 }
+                val wasLoaded = whisperDecoder.isLoaded
                 val loadRes = whisperDecoder.ensureLoaded(
                     optionsSnapshot.selectedModelId,
-                    optionsSnapshot.languageCode
+                    optionsSnapshot.languageCode,
+                    optionsSnapshot.qualityProfile.whisperThreads
                 )
+                pipelineTracer?.markAsrInit(cold = !wasLoaded, durationMs = whisperDecoder.lastLoadDurationMs)
                 if (loadRes.isFailure) {
                     if (sessionId == activeSessionId) {
                         errCb?.invoke(loadRes.exceptionOrNull()?.message ?: "Model load error")
@@ -281,12 +291,19 @@ class LocalWhisperSpeechProvider(
                 val decoded = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
                 if (sessionId != activeSessionId) return@execute
 
+                pcmToDecode.fill(0f)
+                if (optionsSnapshot.unloadModelAfterResult) {
+                    whisperDecoder.unload()
+                }
+                var delivered = false
                 decoded.fold(
                     onSuccess = { result ->
                         val normalized = PersonalVocabularyPostProcessor.apply(
                             rawText = result.text,
-                            customVocabulary = optionsSnapshot.customVocabulary
+                            customVocabulary = optionsSnapshot.customVocabulary,
+                            stripLeadingWakePrefix = false
                         )
+                        delivered = true
                         if (normalized.isBlank()) {
                             errCb?.invoke("No transcription results found")
                         } else {
@@ -294,12 +311,16 @@ class LocalWhisperSpeechProvider(
                         }
                     },
                     onFailure = { t ->
+                        delivered = true
                         errCb?.invoke(t.message ?: "Offline transcription failed")
                     }
                 )
+                if (!delivered && sessionId == activeSessionId) {
+                    errCb?.invoke("Offline transcription failed")
+                }
             } finally {
                 pcmToDecode.fill(0f)
-                if (optionsSnapshot.unloadModelAfterResult) {
+                if (optionsSnapshot.unloadModelAfterResult && whisperDecoder.isLoaded) {
                     whisperDecoder.unload()
                 }
             }
