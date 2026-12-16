@@ -20,9 +20,9 @@ At commit `e570163`, [run 49696231248](https://github.com/Z-A-R-R-O/ame-andriod/
 
 The original OpenDroid debug APK receipt from that run identifies package `com.opendroid.aiagent`, version name `1.0.9`, version code `10`, minimum SDK 26 and target SDK 36. SHA-256 is `ee8cb44a13534a7644d8017c570ef70d48175117da9b67752549c0cc29e378e5`. Debug signing certificate SHA-256 is `be8ca5923ffd117ea3db6b2c4e3a325490e225e74707e5af05cc7ffe7312f6c8`. The artifact remains an **unqualified original OpenDroid debug build** because unit tests failed. It is not an Ame application or release.
 
-### Minimal upstream deviation under qualification
+### Attempted deviation and result
 
-`AutoReplyViewModel.writePendingConfig()` now starts its existing persistence coroutine with `CoroutineStart.UNDISPATCHED`. This starts the pending flush on the caller thread until its first suspension, reducing the window between screen disposal or backgrounding and beginning the durable write. It does not change the debounce interval, DataStore schema, permissions or user-visible behavior. The existing lifecycle tests are the regression coverage. The workflow explicitly verifies that this is the only file changed under `upstream/opendroid/` relative to pinned commit `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`, and includes the deviation in the source receipt. The fix remains **unverified** until the next CI run completes.
+Commit `dca020f` tried starting `AutoReplyViewModel.writePendingConfig()` with `CoroutineStart.UNDISPATCHED` to reduce the interval before the persistence coroutine begins. [Run 49698273412](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49698273412) showed it did not resolve the failure. The three targeted repetitions had 1, 1 and 2 failures among five tests each. The full unit suite ran 1,484 tests with two failures, both in `AutoReplySettingsScreenTest`. Lint, unsigned release compilation and API 26 emulator passed. API 36 failed in the emulator runner, with its later diagnostic steps skipped. The ineffective source change was reverted in the following commit, restoring exact source-tree equality to the selected OpenDroid commit. The underlying lifecycle persistence issue remains unresolved.
 
 ## Provenance and import
 
