@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -81,7 +82,7 @@ class AutoReplyViewModel internal constructor(
 
     // A separate job, so cancelling the debounce can never interrupt a write already under way.
     private fun writePendingConfig() {
-        writeScope.launch {
+        writeScope.launch(start = CoroutineStart.UNDISPATCHED) {
             // Each write takes the newest config, and the lock keeps an older write from landing
             // after it.
             writeMutex.withLock {

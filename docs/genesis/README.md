@@ -16,6 +16,14 @@ At commit `6c7804d`, [run 49693412145](https://github.com/Z-A-R-R-O/ame-andriod/
 
 The test source at `app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt` checks that clearing a popped ViewModel persists a pending debounced edit. `AutoReplyViewModel.kt` flushes from `onCleared()` into an independent IO coroutine scope; `SettingsRepository.kt` persists through DataStore. This suggests a lifecycle scheduling or persistence race, but the exact failure mechanism is unresolved. Local reproduction was blocked by DNS failure for `services.gradle.org`, including on an escalated retry. No upstream application files have been changed. CI annotations were added to expose future test totals, failing testcase messages, APK receipt fields and lint diagnostics through the accessible check API.
 
+At commit `e570163`, [run 49696231248](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49696231248) reported 1,484 unit tests, one failure, zero errors and zero skips. The failing case was the backgrounding edit test in `AutoReplySettingsScreenTest`. Its three targeted repetitions reported 5 tests with 2, 3 and 0 failures respectively. This confirms intermittent pending-edit persistence failures across multiple lifecycle paths. Lint, unsigned release compilation and API 26 emulator jobs passed. API 36 failed in the emulator runner, with subsequent diagnostic steps skipped, so its cause remains unclassified.
+
+The original OpenDroid debug APK receipt from that run identifies package `com.opendroid.aiagent`, version name `1.0.9`, version code `10`, minimum SDK 26 and target SDK 36. SHA-256 is `ee8cb44a13534a7644d8017c570ef70d48175117da9b67752549c0cc29e378e5`. Debug signing certificate SHA-256 is `be8ca5923ffd117ea3db6b2c4e3a325490e225e74707e5af05cc7ffe7312f6c8`. The artifact remains an **unqualified original OpenDroid debug build** because unit tests failed. It is not an Ame application or release.
+
+### Minimal upstream deviation under qualification
+
+`AutoReplyViewModel.writePendingConfig()` now starts its existing persistence coroutine with `CoroutineStart.UNDISPATCHED`. This starts the pending flush on the caller thread until its first suspension, reducing the window between screen disposal or backgrounding and beginning the durable write. It does not change the debounce interval, DataStore schema, permissions or user-visible behavior. The existing lifecycle tests are the regression coverage. The workflow explicitly verifies that this is the only file changed under `upstream/opendroid/` relative to pinned commit `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`, and includes the deviation in the source receipt. The fix remains **unverified** until the next CI run completes.
+
 ## Provenance and import
 
 - Selected repository: `https://github.com/JMAN730/opendroid.git`, annotated tag `v1.0.9` (`11dd888d69e80e59a40a757af8ba07ddaa2c0fac`). Peeled source commit: `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`.
