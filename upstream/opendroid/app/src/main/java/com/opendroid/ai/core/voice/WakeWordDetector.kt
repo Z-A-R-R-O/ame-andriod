@@ -112,7 +112,7 @@ class WakeWordDetector(private val context: Context) : WakeWordEnginePort {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (matches != null) {
                     for (match in matches) {
-                        if (match.contains("opendroid", ignoreCase = true) || match.contains("open droid", ignoreCase = true)) {
+                        if (matchesAmeWakePhrase(match)) {
                             triggerWakeWord(sessionId)
                             return
                         }
@@ -126,7 +126,7 @@ class WakeWordDetector(private val context: Context) : WakeWordEnginePort {
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (matches != null) {
                     for (match in matches) {
-                        if (match.contains("opendroid", ignoreCase = true) || match.contains("open droid", ignoreCase = true)) {
+                        if (matchesAmeWakePhrase(match)) {
                             triggerWakeWord(sessionId)
                             return
                         }
@@ -143,6 +143,12 @@ class WakeWordDetector(private val context: Context) : WakeWordEnginePort {
             scheduleRestart(sessionId)
         }
     }
+
+    private fun matchesAmeWakePhrase(match: String): Boolean =
+        match.contains("hey ame", ignoreCase = true) ||
+            match.contains("ah-meh", ignoreCase = true) ||
+            match.contains("ah meh", ignoreCase = true) ||
+            match.equals("ame", ignoreCase = true)
 
     private fun triggerWakeWord(sessionId: Long) {
         if (sessionId != activeSessionId || !isListening) return

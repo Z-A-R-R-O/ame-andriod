@@ -40,6 +40,9 @@ import com.opendroid.ai.data.models.OllamaTimeout
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
+import com.opendroid.ai.core.voice.WakePhraseMode
+import com.opendroid.ai.core.voice.WakePronunciation
+import com.opendroid.ai.core.voice.WakeSensitivity
 import com.opendroid.ai.core.llm.OnDeviceModelRegistry
 import com.opendroid.ai.core.llm.OnDeviceBackend
 import com.opendroid.ai.core.llm.ConnectionTestState
@@ -2013,6 +2016,118 @@ fun SettingsScreen(
                                     checkedTrackColor = TextPrimary.copy(alpha = 0.5f)
                                 )
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(BorderColor)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Offline Wake Word (Ame)",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Listen offline on-device via Sherpa-ONNX (disabled by default; separate from cloud speech transcription).",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = !config.showFloatingButton,
+                                onCheckedChange = { enableWake ->
+                                    viewModel.updateShowFloatingButton(!enableWake)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TextPrimary,
+                                    checkedTrackColor = TextPrimary.copy(alpha = 0.5f)
+                                )
+                            )
+                        }
+
+                        AnimatedVisibility(visible = !config.showFloatingButton) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                Text(
+                                    text = "Wake Phrase",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    WakePhraseMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = config.wakePhraseMode == mode,
+                                            onClick = { viewModel.updateWakePhraseMode(mode) },
+                                            label = {
+                                                val shortName = when (mode) {
+                                                    WakePhraseMode.HEY_AME -> "Hey Ame"
+                                                    WakePhraseMode.AME_ONLY -> "Ame"
+                                                    WakePhraseMode.BOTH -> "Both"
+                                                }
+                                                Text(shortName, fontSize = 11.sp)
+                                            }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = config.wakePhraseMode.summary,
+                                    fontSize = 11.sp,
+                                    color = TextSecondary,
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                                )
+
+                                Text(
+                                    text = "Pronunciation (Default: Ah-meh)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        WakePronunciation.AH_MEH to "Ah-meh",
+                                        WakePronunciation.AH_MAY to "Ah-may",
+                                        WakePronunciation.AY_MEE to "Ay-mee"
+                                    ).forEach { (pron, title) ->
+                                        FilterChip(
+                                            selected = config.wakePronunciation == pron,
+                                            onClick = { viewModel.updateWakePronunciation(pron) },
+                                            label = { Text(title, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Sensitivity",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    WakeSensitivity.entries.forEach { sens ->
+                                        FilterChip(
+                                            selected = config.wakeSensitivity == sens,
+                                            onClick = { viewModel.updateWakeSensitivity(sens) },
+                                            label = { Text(sens.label, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))

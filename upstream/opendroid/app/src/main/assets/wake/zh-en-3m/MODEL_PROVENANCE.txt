@@ -1,0 +1,7 @@
+Model: sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20 (INT8 chunk-16-left-64 subset)
+Upstream Source: https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2
+Archive SHA-256: 68447F4FBC67E70EEE3A93961F36E81E98F47AEF73CE7E7CA00885C6CD3616A6
+Runtime AAR: sherpa-onnx-static-link-onnxruntime-2.0.4.aar (SHA-256: 0A8A733AEEC4DA28F0A22375606EE1C7D8B9C7125BABD707A9A0D4E3A3975087)
+License: Apache License 2.0 (k2-fsa/sherpa-onnx)
+Sample Rate: 16000 Hz mono PCM
+Feature Dim: 80

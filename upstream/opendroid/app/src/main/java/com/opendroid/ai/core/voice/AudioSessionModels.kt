@@ -126,6 +126,7 @@ data class AudioSessionSnapshot(
 interface WakeWordEnginePort {
     fun startListening(onWakeDetected: () -> Unit, onFailure: (String) -> Unit = {})
     fun stopListening()
+    fun releaseResources() {}
     fun destroy()
 }
 

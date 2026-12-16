@@ -79,6 +79,9 @@
 -keep public class * extends android.content.BroadcastReceiver
 -keep public class * extends android.accessibilityservice.AccessibilityService
 
+# ── Sherpa-ONNX offline wake-word JNI bindings ──
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+
 # R8 fix for missing annotations in dependencies (e.g. Tink)
 -dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
 -dontwarn com.google.errorprone.annotations.CheckReturnValue

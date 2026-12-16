@@ -337,6 +337,11 @@ fun MainDashboard(
     val historyViewModel: HistoryViewModel = hiltViewModel()
     val settingsViewModel: SettingsViewModel = hiltViewModel()
 
+    // Ensure background/foreground permission changes propagate to the coordinator immediately.
+    LaunchedEffect(Unit) {
+        chatViewModel.onMicPermissionChanged()
+    }
+
     val tabs = listOf(
         Screen.Chat,
         Screen.Plan,

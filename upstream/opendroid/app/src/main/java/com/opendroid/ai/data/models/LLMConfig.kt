@@ -6,6 +6,10 @@ import com.opendroid.ai.core.llm.AIModel
 import com.opendroid.ai.core.llm.ClaudeModelCatalog
 import com.opendroid.ai.core.llm.ProviderCatalog
 import com.opendroid.ai.core.llm.OnDeviceLatencyProfile
+import com.opendroid.ai.core.voice.WakeEngineConfig
+import com.opendroid.ai.core.voice.WakePhraseMode
+import com.opendroid.ai.core.voice.WakePronunciation
+import com.opendroid.ai.core.voice.WakeSensitivity
 
 private const val TAG = "LLMConfig"
 
@@ -53,9 +57,23 @@ data class LLMConfig(
     val copilotUrl: String = "",
     val multiAgentModeEnabled: Boolean = false,
     val showFloatingButton: Boolean = true,
+    val wakePhraseMode: WakePhraseMode = WakePhraseMode.HEY_AME,
+    val wakePronunciation: WakePronunciation = WakePronunciation.AH_MEH,
+    val wakeCustomPhonemes: String = "",
+    val wakeSensitivity: WakeSensitivity = WakeSensitivity.BALANCED,
+    val wakeCooldownMs: Long = WakeEngineConfig.DEFAULT_COOLDOWN_MS,
+    val playWakeGreeting: Boolean = false,
     val isDarkMode: Boolean = true,
     val lastModelFetch: Map<String, Long> = emptyMap(), // Provider -> last fetch timestamp
     val modelCache: Map<String, List<AIModel>> = emptyMap() // Provider -> cached AIModels list
+)
+
+fun LLMConfig.toWakeEngineConfig(): WakeEngineConfig = WakeEngineConfig(
+    phraseMode = wakePhraseMode,
+    pronunciation = wakePronunciation,
+    customPhonemes = wakeCustomPhonemes,
+    sensitivity = wakeSensitivity,
+    cooldownMs = wakeCooldownMs.coerceIn(500L, 10_000L)
 )
 
 /** Bounds for the user-set Ollama read/write timeout, in seconds. */

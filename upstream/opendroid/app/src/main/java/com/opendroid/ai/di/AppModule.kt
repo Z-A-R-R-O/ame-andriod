@@ -16,12 +16,12 @@ import com.opendroid.ai.core.voice.AndroidMicPermissionChecker
 import com.opendroid.ai.core.voice.AudioFocusController
 import com.opendroid.ai.core.voice.AudioRouteMonitor
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.MicPermissionChecker
 import com.opendroid.ai.core.voice.SpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SpeechRecognitionPort
 import com.opendroid.ai.core.voice.TextToSpeechEngine
 import com.opendroid.ai.core.voice.TextToSpeechPort
-import com.opendroid.ai.core.voice.WakeWordDetector
 import com.opendroid.ai.core.voice.WakeWordEnginePort
 import com.opendroid.ai.data.repository.SettingsRepository
 import com.opendroid.ai.accessibility.AndroidCallFlowVerifier
@@ -126,8 +126,13 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideWakeWordEnginePort(@ApplicationContext context: Context): WakeWordEnginePort =
-        WakeWordDetector(context)
+    fun provideLocalWakeWordDetector(@ApplicationContext context: Context): LocalWakeWordDetector =
+        LocalWakeWordDetector(context)
+
+    @Provides
+    @Singleton
+    fun provideWakeWordEnginePort(detector: LocalWakeWordDetector): WakeWordEnginePort =
+        detector
 
     @Provides
     @Singleton

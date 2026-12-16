@@ -65,6 +65,8 @@ class AudioSessionCoordinator(
     private var wakeOptInEnabled = false
     private var wakeGreetingText: String = DEFAULT_WAKE_GREETING
     private var emergencyStopped = false
+    private var screenLocked = false
+    private var batterySaverActive = false
 
     private var currentPriority = AudioPriority.IDLE
     private var speechSessionToken = 0L
@@ -170,6 +172,7 @@ class AudioSessionCoordinator(
             armedApprovalPlanId = null
             if (_state.value == AudioSessionState.STANDBY || _state.value == AudioSessionState.WAKE_DETECTED) {
                 stopWakeEngineLocked()
+                wakeWordEngine.releaseResources()
                 transitionToLocked(
                     target = AudioSessionState.DISABLED,
                     reason = "wake_opt_out",
@@ -179,6 +182,7 @@ class AudioSessionCoordinator(
                     priority = AudioPriority.IDLE
                 )
             } else {
+                wakeWordEngine.releaseResources()
                 publishSnapshotLocked()
             }
             return@runSerialized
@@ -193,6 +197,60 @@ class AudioSessionCoordinator(
             lastAudioFocusStatus = AudioFocusStatus.NONE
         }
         settleIdleOrStandbyLocked("wake_opt_in")
+    }
+
+    /**
+     * Updates the optional wake-detection prompt (empty omits greeting and captures directly).
+     */
+    fun setWakeGreeting(greeting: String) = runSerialized {
+        wakeGreetingText = greeting
+    }
+
+    /**
+     * Pauses background wake standby while the device lockscreen is active and restores
+     * standby once unlocked if wake opt-in and permissions remain valid.
+     */
+    fun setScreenLocked(locked: Boolean) = runSerialized {
+        if (screenLocked == locked) return@runSerialized
+        screenLocked = locked
+        if (locked) {
+            if (_state.value == AudioSessionState.STANDBY || _state.value == AudioSessionState.WAKE_DETECTED) {
+                stopWakeEngineLocked()
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = "screen_locked",
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE
+                )
+            }
+        } else {
+            settleIdleOrStandbyLocked("screen_unlocked")
+        }
+    }
+
+    /**
+     * Suspends background wake listening when system battery saver restricts background capture.
+     */
+    fun setBatterySaverActive(active: Boolean) = runSerialized {
+        if (batterySaverActive == active) return@runSerialized
+        batterySaverActive = active
+        if (active) {
+            if (_state.value == AudioSessionState.STANDBY) {
+                stopWakeEngineLocked()
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = "battery_saver_active",
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE
+                )
+            }
+        } else {
+            settleIdleOrStandbyLocked("battery_saver_cleared")
+        }
     }
 
     /**
@@ -992,6 +1050,8 @@ class AudioSessionCoordinator(
         serviceActive &&
             wakeOptInEnabled &&
             !emergencyStopped &&
+            !screenLocked &&
+            !batterySaverActive &&
             micPermissionChecker.hasRecordAudioPermission() &&
             !ttsPlaybackActive &&
             ttsResourcesReleased &&
@@ -1255,7 +1315,7 @@ class AudioSessionCoordinator(
 
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
-        const val DEFAULT_WAKE_GREETING = "OpenDroid online."
+        const val DEFAULT_WAKE_GREETING = ""
         private const val MAX_TRANSITION_HISTORY = 64
 
         val VALID_TRANSITIONS: Map<AudioSessionState, Set<AudioSessionState>> = mapOf(

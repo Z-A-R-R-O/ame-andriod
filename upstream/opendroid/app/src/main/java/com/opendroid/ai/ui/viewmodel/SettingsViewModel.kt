@@ -826,6 +826,74 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun updateWakePhraseMode(mode: com.opendroid.ai.core.voice.WakePhraseMode) {
+        _llmConfig.value = _llmConfig.value.copy(wakePhraseMode = mode)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(wakePhraseMode = stored.wakePhraseMode) }
+            ) { current ->
+                current.copy(wakePhraseMode = mode)
+            }
+        }
+    }
+
+    fun updateWakePronunciation(pronunciation: com.opendroid.ai.core.voice.WakePronunciation) {
+        _llmConfig.value = _llmConfig.value.copy(wakePronunciation = pronunciation)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(wakePronunciation = stored.wakePronunciation) }
+            ) { current ->
+                current.copy(wakePronunciation = pronunciation)
+            }
+        }
+    }
+
+    fun updateWakeCustomPhonemes(phonemes: String) {
+        val cleaned = phonemes.trim()
+        _llmConfig.value = _llmConfig.value.copy(wakeCustomPhonemes = cleaned)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(wakeCustomPhonemes = stored.wakeCustomPhonemes) }
+            ) { current ->
+                current.copy(wakeCustomPhonemes = cleaned)
+            }
+        }
+    }
+
+    fun updateWakeSensitivity(sensitivity: com.opendroid.ai.core.voice.WakeSensitivity) {
+        _llmConfig.value = _llmConfig.value.copy(wakeSensitivity = sensitivity)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(wakeSensitivity = stored.wakeSensitivity) }
+            ) { current ->
+                current.copy(wakeSensitivity = sensitivity)
+            }
+        }
+    }
+
+    fun updateWakeCooldownMs(cooldownMs: Long) {
+        val clamped = cooldownMs.coerceIn(500L, 10_000L)
+        _llmConfig.value = _llmConfig.value.copy(wakeCooldownMs = clamped)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(wakeCooldownMs = stored.wakeCooldownMs) }
+            ) { current ->
+                current.copy(wakeCooldownMs = clamped)
+            }
+        }
+    }
+
+    fun updatePlayWakeGreeting(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(playWakeGreeting = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(playWakeGreeting = stored.playWakeGreeting) }
+            ) { current ->
+                current.copy(playWakeGreeting = enabled)
+            }
+        }
+    }
+
     fun updateDarkMode(enabled: Boolean) {
         _llmConfig.value = _llmConfig.value.copy(isDarkMode = enabled)
         viewModelScope.launch {
