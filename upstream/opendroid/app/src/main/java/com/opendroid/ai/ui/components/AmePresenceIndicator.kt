@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +50,31 @@ import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.ui.theme.AmeMotion
 import com.opendroid.ai.ui.theme.AppTheme
 import com.opendroid.ai.ui.theme.rememberReducedMotionEnabled
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Recomposition-isolated wrapper collecting [micRmsFlow] locally so parent screens (Home/Chat)
+ * do not recompose on real-time audio amplitude ticks.
+ */
+@Composable
+fun AmePresenceOrb(
+    state: AudioSessionState,
+    isMicActive: Boolean,
+    micRmsFlow: StateFlow<Float>,
+    modifier: Modifier = Modifier,
+    size: Dp = 148.dp,
+    onClick: (() -> Unit)? = null
+) {
+    val micRms by micRmsFlow.collectAsState()
+    AmePresenceIndicator(
+        state = state,
+        isMicActive = isMicActive,
+        micRmsLevel = if (isMicActive) micRms else 0f,
+        modifier = modifier,
+        size = size,
+        onClick = onClick
+    )
+}
 
 /**
  * Signature calm presence orb connected directly to [AudioSessionState] and volatile live mic RMS.

@@ -95,6 +95,10 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/ui/viewmodel/HomeViewModel.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/AmePersonalityAndAmplitudeTest.kt",
         "app/src/test/java/com/opendroid/ai/ui/AmeAuraUiTest.kt",
+        # AME-001 PULSE-07 Operation Butter optimization & reliability qualification
+        "app/src/main/java/com/opendroid/ai/OpenDroidApp.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/TextToSpeechEngine.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/OperationButterQualificationTest.kt",
     }
 )
 

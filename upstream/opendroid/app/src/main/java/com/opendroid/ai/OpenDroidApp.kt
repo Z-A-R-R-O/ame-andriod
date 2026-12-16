@@ -2,7 +2,9 @@ package com.opendroid.ai
 
 import android.app.Application
 import android.util.Log
+import com.opendroid.ai.core.crash.CrashLogRecord
 import com.opendroid.ai.core.crash.CrashLogRecorder
+import com.opendroid.ai.core.crash.CrashLogSink
 import com.opendroid.ai.core.crash.DeviceMetadata
 import com.opendroid.ai.core.crash.OpenDroidCrashHandler
 import com.opendroid.ai.core.llm.OnDeviceEngineReleaseMonitor
@@ -24,24 +26,27 @@ import javax.inject.Inject
 class OpenDroidApp : Application() {
 
     @Inject
-    lateinit var legacyPoisonedMemoryCleanup: LegacyPoisonedMemoryCleanup
+    lateinit var legacyPoisonedMemoryCleanup: dagger.Lazy<LegacyPoisonedMemoryCleanup>
 
     @Inject
-    lateinit var personalGrowthEngine: PersonalGrowthEngine
+    lateinit var personalGrowthEngine: dagger.Lazy<PersonalGrowthEngine>
 
     @Inject
-    lateinit var crashLogRepository: CrashLogRepository
+    lateinit var crashLogRepository: dagger.Lazy<CrashLogRepository>
 
     @Inject
     lateinit var legacyPreferenceMigration: LegacyPreferenceMigration
 
     @Inject
-    lateinit var settingsRepository: SettingsRepository
+    lateinit var settingsRepository: dagger.Lazy<SettingsRepository>
 
     @Inject
     lateinit var liteRTProvider: dagger.Lazy<LiteRTLMProvider>
 
     private val appScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    @Volatile
+    private var cachedDeviceMetadata: DeviceMetadata? = null
 
     // The cached LiteRT engine keeps its whole model mapped; drop it when it is not needed.
     private val engineReleaseMonitor by lazy {
@@ -51,31 +56,27 @@ class OpenDroidApp : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        // Installed first so that a crash in any later startup step is captured.
+        // Install crash handler immediately while keeping Room/PackageManager resolution lazy.
         installCrashHandler()
 
-        // Retire the legacy preference files into the direct-Keystore stores. This opens the
-        // Keystore and the legacy keyset, so it runs off the main thread; splash routing and
-        // onboarding await it before reading. It is a no-op once every value has been imported.
+        // Retire legacy preference files off the main thread; splash & onboarding await it.
         legacyPreferenceMigration.start()
 
-        // One-time startup cleanup: remove the invalid-action entries that
-        // previous versions of the app stored in semantic memory
         appScope.launch {
-            try {
-                legacyPoisonedMemoryCleanup.cleanPoisonedMemories()
-            } catch (e: Exception) {
-                // Silently ignore cleanup errors to not block app startup
+            if (cachedDeviceMetadata == null) {
+                runCatching { cachedDeviceMetadata = DeviceMetadata.fromContext(this@OpenDroidApp) }
             }
-            // Collapse the per-run routine memories older versions wrote. A no-op once they're gone.
             try {
-                personalGrowthEngine.pruneDuplicateRoutineMemories()
+                legacyPoisonedMemoryCleanup.get().cleanPoisonedMemories()
+            } catch (_: Exception) {
+            }
+            try {
+                personalGrowthEngine.get().pruneDuplicateRoutineMemories()
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to collapse duplicate routine memories", e)
             }
+            engineReleaseMonitor.watch(settingsRepository.get().llmConfig.map { it.activeProvider })
         }
-
-        engineReleaseMonitor.watch(settingsRepository.llmConfig.map { it.activeProvider })
     }
 
     override fun onTrimMemory(level: Int) {
@@ -85,22 +86,39 @@ class OpenDroidApp : Application() {
 
     private fun installCrashHandler() {
         try {
+            val lazySink = object : CrashLogSink {
+                override fun record(record: CrashLogRecord) {
+                    crashLogRepository.get().record(record)
+                }
+
+                override fun prune(keepMostRecent: Int) {
+                    crashLogRepository.get().prune(keepMostRecent)
+                }
+            }
+            val metadata = cachedDeviceMetadata ?: runCatching {
+                DeviceMetadata.fromContext(this).also { cachedDeviceMetadata = it }
+            }.getOrElse {
+                DeviceMetadata(
+                    appVersionName = BuildConfig.VERSION_NAME,
+                    appVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                    androidRelease = android.os.Build.VERSION.RELEASE ?: "unknown",
+                    androidSdkInt = android.os.Build.VERSION.SDK_INT,
+                    deviceManufacturer = android.os.Build.MANUFACTURER ?: "unknown",
+                    deviceModel = android.os.Build.MODEL ?: "unknown"
+                )
+            }
             val recorder = CrashLogRecorder(
-                sink = crashLogRepository,
-                // Read here, at startup, rather than at crash time - a dying
-                // process is the wrong place to be querying PackageManager.
-                metadata = DeviceMetadata.fromContext(this),
+                sink = lazySink,
+                metadata = metadata,
                 onRecordingFailed = { Log.e(TAG, "Failed to record crash", it) }
             )
             OpenDroidCrashHandler.install(recorder)
         } catch (t: Throwable) {
-            // Crash logging is best-effort. Failing to install it must never be
-            // the reason the app does not start.
             Log.e(TAG, "Failed to install crash handler", t)
         }
     }
 
-    companion object {
-        private const val TAG = "OpenDroidApp"
+    private companion object {
+        const val TAG = "OpenDroidApp"
     }
 }

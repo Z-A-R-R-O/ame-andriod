@@ -31,14 +31,6 @@ class SpeechRecognitionEngine(
     // captured token no longer matches and the delivery is dropped.
     private var activeSessionId = 0
 
-    init {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            initializeRecognizer()
-        } else {
-            mainHandler.post { initializeRecognizer() }
-        }
-    }
-
     private fun initializeRecognizer() {
         if (speechRecognizer == null && SpeechRecognizer.isRecognitionAvailable(context)) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
@@ -117,6 +109,7 @@ class SpeechRecognitionEngine(
 
                 override fun onError(error: Int) {
                     if (sessionId != activeSessionId) return
+                    amplitudeMonitor?.reset()
                     val message = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
                         SpeechRecognizer.ERROR_CLIENT -> "Client side error"
@@ -158,19 +151,15 @@ class SpeechRecognitionEngine(
     }
 
     override fun stopListening() {
+        amplitudeMonitor?.reset()
         runOnMain {
             speechRecognizer?.stopListening()
         }
     }
 
-    /**
-     * Cancels the in-progress recognition session outright. Unlike [stopListening], the
-     * recognizer is guaranteed not to deliver a subsequent onResults/onPartialResults callback
-     * for this session - any such callback still in flight is dropped because the session token
-     * it captured no longer matches [activeSessionId] once it has been bumped here.
-     */
     override fun cancel() {
         activeSessionId += 1
+        amplitudeMonitor?.reset()
         runOnMain {
             speechRecognizer?.cancel()
         }
@@ -180,6 +169,7 @@ class SpeechRecognitionEngine(
         // Invalidate the active session so a callback that was already in flight cannot fire
         // (e.g. deliver a result) after this engine has been released.
         activeSessionId += 1
+        amplitudeMonitor?.reset()
         runOnMain {
             speechRecognizer?.destroy()
             speechRecognizer = null

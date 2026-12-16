@@ -67,17 +67,20 @@ import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.repository.ChatSession
 import com.opendroid.ai.ui.components.AmeEmptyState
 import com.opendroid.ai.ui.components.AmeMarkdown
-import com.opendroid.ai.ui.components.AmePresenceIndicator
+import com.opendroid.ai.ui.components.AmePresenceOrb
 import com.opendroid.ai.ui.components.ContactPickerCard
 import com.opendroid.ai.ui.components.AmeCard
 import com.opendroid.ai.ui.theme.*
 import com.opendroid.ai.ui.viewmodel.ChatViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val chatContactJson = Json { ignoreUnknownKeys = true }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,7 +104,6 @@ fun ChatScreen(
     val sessions by viewModel.sessions.collectAsState()
     val llmConfig by viewModel.llmConfig.collectAsState()
     val audioSnapshot by viewModel.audioSessionSnapshot.collectAsState()
-    val micRms by viewModel.micRmsLevel.collectAsState()
     val currentSessionId = sessions.firstOrNull { it.isCurrent }?.id
     val runningElsewhere = runningSessionId != null && runningSessionId != currentSessionId
 
@@ -414,7 +416,7 @@ fun ChatScreen(
                         }
                     }
 
-                    items(history) { msg ->
+                    items(history, key = { it.id }) { msg ->
                         ChatBubble(
                             message = msg,
                             viewModel = viewModel,
@@ -586,11 +588,11 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Calm Signature Presence Orb for Voice
-                        AmePresenceIndicator(
+                        // Calm Signature Presence Orb for Voice (recomposition-isolated RMS collector)
+                        AmePresenceOrb(
                             state = audioSnapshot.state,
                             isMicActive = audioSnapshot.isMicActive,
-                            micRmsLevel = micRms,
+                            micRmsFlow = viewModel.micRmsLevel,
                             size = 52.dp,
                             onClick = {
                                 if (isListening) {
@@ -627,9 +629,10 @@ fun ChatScreen(
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (isListening) {
+                                val waveformRms by viewModel.micRmsLevel.collectAsState()
                                 VoiceWaveform(
                                     text = transcriptionText,
-                                    micRmsLevel = micRms,
+                                    micRmsLevel = waveformRms,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .verticalScroll(rememberScrollState())
@@ -822,8 +825,7 @@ fun ChatBubble(
     // If this is a contact picker message, render the ContactPickerCard instead
     if (isAgent && message.contactPickerData != null) {
         val matches: List<Map<String, String>> = try {
-            Json { ignoreUnknownKeys = true }
-                .decodeFromString<List<Map<String, String>>>(message.contactPickerData)
+            chatContactJson.decodeFromString<List<Map<String, String>>>(message.contactPickerData)
         } catch (_: Exception) {
             emptyList()
         }

@@ -31,6 +31,7 @@ class LocalWhisperSpeechProvider(
     private var pcmSize = 0
     private var sawSpeech = false
     private var silentSamplesBeforeSpeech = 0
+    private var usedWakePreRoll = false
 
     private var onPartialCb: ((String) -> Unit)? = null
     private var onEndOfSpeechCb: (() -> Unit)? = null
@@ -90,6 +91,7 @@ class LocalWhisperSpeechProvider(
             onErrorCb = onError
 
             vadPort.reset()
+            usedWakePreRoll = preBufferedPcm?.isNotEmpty() == true
             preBufferedPcm?.takeIf { it.isNotEmpty() }?.let { tail ->
                 appendBoundedPcmLocked(tail, tail.size)
                 feedVadLocked(tail, tail.size)
@@ -223,6 +225,7 @@ class LocalWhisperSpeechProvider(
         val errCb: ((String) -> Unit)?
         val optionsSnapshot: SpeechRecognitionOptions
         val pcmToDecode: FloatArray
+        val wakePreRollSession: Boolean
 
         lock.lock()
         try {
@@ -232,6 +235,8 @@ class LocalWhisperSpeechProvider(
             resCb = onResultCb
             errCb = onErrorCb
             optionsSnapshot = currentOptions
+            wakePreRollSession = usedWakePreRoll
+            usedWakePreRoll = false
             vadPort.flush()
             val segment = preExtractedSegment ?: drainAllVadSegmentsLocked()
             pcmToDecode = if (segment != null && segment.isNotEmpty()) {
@@ -279,8 +284,8 @@ class LocalWhisperSpeechProvider(
                 decoded.fold(
                     onSuccess = { result ->
                         val normalized = PersonalVocabularyPostProcessor.apply(
-                            result.text,
-                            optionsSnapshot.customVocabulary
+                            rawText = result.text,
+                            customVocabulary = optionsSnapshot.customVocabulary
                         )
                         if (normalized.isBlank()) {
                             errCb?.invoke("No transcription results found")

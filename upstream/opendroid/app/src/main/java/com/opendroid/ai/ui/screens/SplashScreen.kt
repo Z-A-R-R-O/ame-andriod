@@ -34,14 +34,11 @@ fun SplashScreen(onNavigateNext: () -> Unit) {
     val alpha = remember { Animatable(if (reducedMotion) 1f else 0f) }
 
     LaunchedEffect(reducedMotion) {
-        if (!reducedMotion) {
+        if (!reducedMotion && alpha.value < 1f) {
             alpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
             )
-            delay(500)
-        } else {
-            delay(150)
         }
         onNavigateNext()
     }

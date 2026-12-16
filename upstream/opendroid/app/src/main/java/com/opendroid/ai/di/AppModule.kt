@@ -167,10 +167,9 @@ object AppModule {
     @Provides
     @Singleton
     fun provideOfflineWhisperDecoderPort(
-        @ApplicationContext context: Context,
-        okHttpClient: OkHttpClient
+        speechModelManager: SpeechModelManager
     ): OfflineWhisperDecoderPort = SherpaWhisperDecoder(
-        modelManager = SpeechModelManager(context, okHttpClient)
+        modelManager = speechModelManager
     )
 
     @Provides
@@ -178,13 +177,14 @@ object AppModule {
     fun provideSpeechModelManager(
         @ApplicationContext context: Context,
         okHttpClient: OkHttpClient,
-        whisperDecoder: OfflineWhisperDecoderPort
+        whisperDecoder: dagger.Lazy<OfflineWhisperDecoderPort>
     ): SpeechModelManager = SpeechModelManager(
         context = context,
         okHttpClient = okHttpClient,
         onBeforeDeleteModel = { modelId ->
-            if (whisperDecoder.loadedModelId == modelId) {
-                whisperDecoder.unload()
+            val decoder = whisperDecoder.get()
+            if (decoder.loadedModelId == modelId) {
+                decoder.unload()
             }
         }
     )

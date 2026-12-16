@@ -265,15 +265,30 @@ interface OfflineWhisperDecoderPort {
 object PersonalVocabularyPostProcessor {
 
     private val AME_MISRECOGNITIONS = Regex("""\b(hey[, ]+aim|hey[, ]+am\s+i|hey[, ]+i['’]?m|ah[\s-]+meh|ah[\s-]+may)\b""", RegexOption.IGNORE_CASE)
+    private val BLANK_MARKERS = Regex("""^\s*(\[BLANK_AUDIO]|\(silence\)|\[Pause]|\[Music]|\.\.\.)\s*$""", RegexOption.IGNORE_CASE)
+    private val LEADING_WAKE_PREFIX = Regex("""^(hey[, ]+ame|ame)[,:\s]+(?=\S)""", RegexOption.IGNORE_CASE)
 
-    fun apply(rawText: String, customVocabulary: List<String>): String {
+    fun apply(
+        rawText: String,
+        customVocabulary: List<String>,
+        stripLeadingWakePrefix: Boolean = false
+    ): String {
         var text = rawText.trim()
-        if (text.isEmpty()) return ""
+        if (text.isEmpty() || BLANK_MARKERS.matches(text)) return ""
 
         // Normalize common English ASR mishearings of "Hey Ame" / "Ah-meh" when Ame is in vocabulary.
         if (customVocabulary.any { it.equals("Ame", ignoreCase = true) }) {
             text = AME_MISRECOGNITIONS.replace(text) { match ->
                 if (match.value.lowercase().startsWith("hey")) "Hey Ame" else "Ame"
+            }
+        }
+
+        // Only when triggered from wake-to-query continuity pre-roll, remove accidental leading wake bleed
+        // when a substantive command follows, without altering standalone phrases or manual dictation.
+        if (stripLeadingWakePrefix) {
+            val stripped = LEADING_WAKE_PREFIX.replaceFirst(text, "").trim()
+            if (stripped.isNotEmpty()) {
+                text = stripped
             }
         }
 

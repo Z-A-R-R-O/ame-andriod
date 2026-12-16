@@ -74,7 +74,9 @@ open class SpeechModelManager(
     @Volatile private var activeCall: Call? = null
     @Volatile private var downloadCancelled = false
 
-    private val _availability = MutableStateFlow(computeAllAvailability())
+    private val _availability = MutableStateFlow<Map<SpeechModelId, SpeechModelAvailability>>(
+        SpeechModelId.entries.associateWith { SpeechModelAvailability.NotInstalled }
+    )
     val availability: StateFlow<Map<SpeechModelId, SpeechModelAvailability>> = _availability.asStateFlow()
 
     private val _downloadProgress = MutableStateFlow<ModelDownloadProgress?>(null)

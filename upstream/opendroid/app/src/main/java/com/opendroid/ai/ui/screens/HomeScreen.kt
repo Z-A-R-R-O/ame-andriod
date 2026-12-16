@@ -45,7 +45,7 @@ import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.SpeechModelAvailability
 import com.opendroid.ai.ui.components.AmeCard
 import com.opendroid.ai.ui.components.AmeErrorBanner
-import com.opendroid.ai.ui.components.AmePresenceIndicator
+import com.opendroid.ai.ui.components.AmePresenceOrb
 import com.opendroid.ai.ui.components.AmePrimaryButton
 import com.opendroid.ai.ui.components.AmeSecondaryButton
 import com.opendroid.ai.ui.components.AmeStatusPill
@@ -70,7 +70,6 @@ fun HomeScreen(
     val context = LocalContext.current
     val colors = AppTheme.colors
     val snapshot by viewModel.audioSnapshot.collectAsState()
-    val micRms by viewModel.micRmsLevel.collectAsState()
     val config by viewModel.llmConfig.collectAsState()
     val userName by viewModel.userName.collectAsState()
     val modelAvailability by viewModel.speechModelAvailability.collectAsState()
@@ -182,10 +181,10 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(AmeSpacing.xl))
 
             // Signature Ame Presence tied to live AudioSessionCoordinator & volatile mic RMS.
-            AmePresenceIndicator(
+            AmePresenceOrb(
                 state = snapshot.state,
                 isMicActive = snapshot.isMicActive,
-                micRmsLevel = micRms,
+                micRmsFlow = viewModel.micRmsLevel,
                 size = 168.dp,
                 onClick = {
                     if (isCapturing) {
@@ -338,9 +337,10 @@ fun HomeScreen(
     }
 
     if (showVoiceSheet) {
+        val sheetMicRms by viewModel.micRmsLevel.collectAsState()
         VoiceInteractionSheet(
             snapshot = snapshot,
-            micRmsLevel = micRms,
+            micRmsLevel = sheetMicRms,
             transcript = lastTranscript,
             voiceError = voiceError,
             selectedProviderMode = config.speechProviderMode,

@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import com.opendroid.ai.data.repository.SettingsRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -32,7 +34,9 @@ class TextToSpeechEngine(
 ) : TextToSpeech.OnInitListener, TextToSpeechPort {
 
     private var tts: TextToSpeech? = null
-    private var isInitialized = false
+    @Volatile private var isInitialized = false
+    private val ttsLock = Any()
+    private var initDeferred: CompletableDeferred<Boolean>? = null
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -53,30 +57,52 @@ class TextToSpeechEngine(
     /** Called on the main thread with the id speak() returned, when that utterance ends. */
     override var onCompletionListener: ((utteranceId: String) -> Unit)? = null
 
-    init {
-        tts = TextToSpeech(context, this)
-        tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) {
-                mainHandler.post {
-                    onCompletionListener?.invoke(utteranceId.orEmpty())
+    private fun ensureLocalTtsCreated(): CompletableDeferred<Boolean> {
+        synchronized(ttsLock) {
+            val existing = initDeferred
+            if (existing != null) return existing
+            val deferred = CompletableDeferred<Boolean>()
+            initDeferred = deferred
+            val createAction = {
+                if (tts == null) {
+                    val instance = TextToSpeech(context, this)
+                    instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            mainHandler.post {
+                                onCompletionListener?.invoke(utteranceId.orEmpty())
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            mainHandler.post {
+                                onCompletionListener?.invoke(utteranceId.orEmpty())
+                            }
+                        }
+                    })
+                    tts = instance
                 }
             }
-            override fun onError(utteranceId: String?) {
-                mainHandler.post {
-                    onCompletionListener?.invoke(utteranceId.orEmpty())
-                }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                createAction()
+            } else {
+                mainHandler.post(createAction)
             }
-        })
+            return deferred
+        }
     }
 
     override fun onInit(status: Int) {
+        var success = false
         if (status == TextToSpeech.SUCCESS) {
             val result = tts?.setLanguage(Locale.getDefault())
             if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
                 isInitialized = true
+                success = true
             }
         }
+        initDeferred?.complete(success)
     }
 
     fun getAvailableLocalVoices(): List<String> =
@@ -107,6 +133,21 @@ class TextToSpeechEngine(
                     if (success) return@launch
                 } catch (e: Exception) {
                     // Fallback to local TTS if ElevenLabs fails
+                }
+            }
+
+            // Lazy-init local Android TTS only when needed, avoiding eager IPC binding at startup.
+            if (!isInitialized && generation.get() == speechGeneration) {
+                val ready = withTimeoutOrNull(1500L) {
+                    ensureLocalTtsCreated().await()
+                } ?: false
+                if (!ready && generation.get() == speechGeneration) {
+                    mainHandler.post {
+                        if (generation.get() == speechGeneration) {
+                            onCompletionListener?.invoke(utteranceId)
+                        }
+                    }
+                    return@launch
                 }
             }
 
@@ -255,6 +296,9 @@ class TextToSpeechEngine(
         generation.incrementAndGet()
         inFlightCall?.cancel()
         scope.cancel()
+        initDeferred?.complete(false)
+        initDeferred = null
+        isInitialized = false
         tts?.shutdown()
         tts = null
         synchronized(playerLock) { releasePlayerLocked() }

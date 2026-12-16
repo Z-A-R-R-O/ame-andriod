@@ -15,7 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
@@ -333,17 +333,10 @@ fun MainDashboard(
     var currentTab by remember { mutableStateOf<Screen>(Screen.Home) }
 
     val homeViewModel: HomeViewModel = hiltViewModel()
-    val chatViewModel: ChatViewModel = hiltViewModel()
-    val planViewModel: PlanViewModel = hiltViewModel()
-    val memoryViewModel: MemoryViewModel = hiltViewModel()
-    val socialViewModel: SocialViewModel = hiltViewModel()
-    val macroViewModel: MacroViewModel = hiltViewModel()
-    val historyViewModel: HistoryViewModel = hiltViewModel()
-    val settingsViewModel: SettingsViewModel = hiltViewModel()
 
-    // Ensure background/foreground permission changes propagate to the coordinator immediately.
+    // Ensure background/foreground permission changes propagate to the coordinator immediately
+    // without forcing non-Home ViewModels & Room DAOs onto startup.
     LaunchedEffect(Unit) {
-        chatViewModel.onMicPermissionChanged()
         homeViewModel.onMicPermissionChanged()
     }
 
@@ -437,26 +430,26 @@ fun MainDashboard(
                         onOpenSettings = { currentTab = Screen.Settings }
                     )
                     Screen.Chat -> ChatScreen(
-                        viewModel = chatViewModel,
+                        viewModel = hiltViewModel<ChatViewModel>(),
                         onOpenSettings = { currentTab = Screen.Settings }
                     )
-                    Screen.Plan -> PlanScreen(viewModel = planViewModel)
+                    Screen.Plan -> PlanScreen(viewModel = hiltViewModel<PlanViewModel>())
                     Screen.Space -> SpaceScreen(
-                        memoryViewModel = memoryViewModel,
-                        socialViewModel = socialViewModel,
-                        macroViewModel = macroViewModel,
-                        historyViewModel = historyViewModel,
+                        memoryViewModel = hiltViewModel<MemoryViewModel>(),
+                        socialViewModel = hiltViewModel<SocialViewModel>(),
+                        macroViewModel = hiltViewModel<MacroViewModel>(),
+                        historyViewModel = hiltViewModel<HistoryViewModel>(),
                         onNavigateToRoutines = onNavigateToRoutines
                     )
-                    Screen.Memory -> MemoryScreen(viewModel = memoryViewModel)
-                    Screen.Social -> SocialScreen(viewModel = socialViewModel)
+                    Screen.Memory -> MemoryScreen(viewModel = hiltViewModel<MemoryViewModel>())
+                    Screen.Social -> SocialScreen(viewModel = hiltViewModel<SocialViewModel>())
                     Screen.Macros -> MacrosScreen(
-                        viewModel = macroViewModel,
+                        viewModel = hiltViewModel<MacroViewModel>(),
                         onNavigateToRoutines = onNavigateToRoutines
                     )
-                    Screen.History -> LogsScreen(viewModel = historyViewModel)
+                    Screen.History -> LogsScreen(viewModel = hiltViewModel<HistoryViewModel>())
                     Screen.Settings -> SettingsScreen(
-                        viewModel = settingsViewModel,
+                        viewModel = hiltViewModel<SettingsViewModel>(),
                         onNavigateToBenchmark = onNavigateToBenchmark,
                         onNavigateToPrivacyPolicy = onNavigateToPrivacyPolicy,
                         onNavigateToTermsOfUse = onNavigateToTermsOfUse,
