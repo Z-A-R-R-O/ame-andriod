@@ -66,6 +66,9 @@ class ChatViewModel private constructor(
     val audioSessionSnapshot: StateFlow<AudioSessionSnapshot> =
         audioSessionCoordinator?.snapshot ?: MutableStateFlow(AudioSessionSnapshot())
 
+    val micRmsLevel: StateFlow<Float> =
+        audioSessionCoordinator?.micRmsLevel ?: MutableStateFlow(0f)
+
     val llmConfig: StateFlow<LLMConfig> = settingsRepository.llmConfig
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LLMConfig())
 

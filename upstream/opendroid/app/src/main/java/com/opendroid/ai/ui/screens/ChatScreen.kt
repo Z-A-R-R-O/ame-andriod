@@ -24,9 +24,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -38,7 +40,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,6 +57,7 @@ import com.opendroid.ai.core.agent.PlanApprovalSummary
 import com.opendroid.ai.core.agent.guidance
 import com.opendroid.ai.core.agent.primaryAction
 import com.opendroid.ai.core.agent.title
+import com.opendroid.ai.core.personality.AmePersonality
 import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.LogicalAudioOwner
 import com.opendroid.ai.data.models.AutoMode
@@ -60,7 +65,11 @@ import com.opendroid.ai.data.models.ChatMessage
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.repository.ChatSession
+import com.opendroid.ai.ui.components.AmeEmptyState
+import com.opendroid.ai.ui.components.AmeMarkdown
+import com.opendroid.ai.ui.components.AmePresenceIndicator
 import com.opendroid.ai.ui.components.ContactPickerCard
+import com.opendroid.ai.ui.components.AmeCard
 import com.opendroid.ai.ui.theme.*
 import com.opendroid.ai.ui.viewmodel.ChatViewModel
 import kotlinx.coroutines.delay
@@ -92,6 +101,7 @@ fun ChatScreen(
     val sessions by viewModel.sessions.collectAsState()
     val llmConfig by viewModel.llmConfig.collectAsState()
     val audioSnapshot by viewModel.audioSessionSnapshot.collectAsState()
+    val micRms by viewModel.micRmsLevel.collectAsState()
     val currentSessionId = sessions.firstOrNull { it.isCurrent }?.id
     val runningElsewhere = runningSessionId != null && runningSessionId != currentSessionId
 
@@ -203,12 +213,9 @@ fun ChatScreen(
                 title = {
                     Column {
                         Text(
-                            text = "AME",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
-                            fontSize = 20.sp,
-                            letterSpacing = 2.sp
+                            text = "Ame",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPrimary
                         )
                         AgentStatusSubtitle(visibleAgentState, runningElsewhere)
                     }
@@ -374,6 +381,39 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp)
                 ) {
+                    if (history.isEmpty() && visibleAgentState is AgentState.Idle && chatError == null) {
+                        item(key = "chat-empty-state") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                AmeEmptyState(
+                                    icon = Icons.Default.Forum,
+                                    title = "Start a calm conversation",
+                                    description = "Ask Ame anything or draft a step-by-step device plan to review before running."
+                                )
+                                AmePersonality.starterSuggestions.forEach { (title, prompt) ->
+                                    AmeCard(
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                        onClick = { inputQuery = prompt }
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = TextPrimary
+                                        )
+                                        Text(
+                                            text = prompt,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     items(history) { msg ->
                         ChatBubble(
                             message = msg,
@@ -546,10 +586,12 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Floating Orb for Speech
-                        FloatingOrb(
-                            isListening = isListening,
-                            agentState = visibleAgentState,
+                        // Calm Signature Presence Orb for Voice
+                        AmePresenceIndicator(
+                            state = audioSnapshot.state,
+                            isMicActive = audioSnapshot.isMicActive,
+                            micRmsLevel = micRms,
+                            size = 52.dp,
                             onClick = {
                                 if (isListening) {
                                     // True cancel: no final result will be delivered for this
@@ -573,7 +615,7 @@ fun ChatScreen(
 
                         Spacer(modifier = Modifier.width(12.dp))
 
-                        // Text Input Field / Voice Waveform Area
+                        // Text Input Field / Live Transcript Area
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -587,6 +629,7 @@ fun ChatScreen(
                             if (isListening) {
                                 VoiceWaveform(
                                     text = transcriptionText,
+                                    micRmsLevel = micRms,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .verticalScroll(rememberScrollState())
@@ -600,7 +643,7 @@ fun ChatScreen(
                                         voiceError = null
                                         viewModel.clearVoiceError()
                                     },
-                                    placeholder = { Text("Ask OpenDroid to run an autonomous task...", color = TextSecondary, fontSize = 14.sp) },
+                                    placeholder = { Text("Ask Ame anything...", color = TextSecondary, fontSize = 14.sp) },
                                     colors = TextFieldDefaults.colors(
                                         focusedContainerColor = Color.Transparent,
                                         unfocusedContainerColor = Color.Transparent,
@@ -855,36 +898,66 @@ fun ChatBubble(
                     )
                 }
 
+                val clipboardManager = LocalClipboardManager.current
+                val renderedText = if (isAgent) {
+                    AmeMarkdown.parse(
+                        raw = message.text,
+                        codeBg = AppTheme.colors.elevatedSurface,
+                        accentColor = AppTheme.colors.accentPrimary
+                    )
+                } else {
+                    AnnotatedString(message.text)
+                }
                 Text(
-                    text = message.text,
-                    fontSize = 14.sp,
+                    text = renderedText,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = textColor,
-                    lineHeight = 20.sp
+                    lineHeight = 21.sp
                 )
                 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Edit affordance: user messages only, never on agent replies or the
-                    // contact-picker card (which is always an agent message, so it's
-                    // already excluded by the isAgent check above never reaching here).
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy message",
+                        tint = TextSecondary,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable {
+                                clipboardManager.setText(AnnotatedString(message.text))
+                            }
+                    )
+                    // Edit / Retry affordance on user messages
                     if (!isAgent && onEditRequested != null) {
                         Icon(
                             imageVector = Icons.Default.Edit,
                             contentDescription = "Edit message",
                             tint = TextSecondary,
                             modifier = Modifier
-                                .size(13.dp)
+                                .size(14.dp)
                                 .clickable { onEditRequested(message) }
                         )
+                        if (viewModel != null && context != null) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Retry message",
+                                tint = TextSecondary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable {
+                                        viewModel.editAndResend(message.id, message.text, context)
+                                    }
+                            )
+                        }
                     }
                     Text(
                         text = timeFormat.format(Date(message.timestamp)),
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         color = TextSecondary
                     )
                 }
@@ -1145,56 +1218,40 @@ fun FloatingOrb(
 }
 
 @Composable
-fun VoiceWaveform(text: String, modifier: Modifier = Modifier) {
-    val infiniteTransition = rememberInfiniteTransition(label = "waveform")
-    val heightScale1 by infiniteTransition.animateFloat(
-        initialValue = 4f,
-        targetValue = 32f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(400, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "h1"
+fun VoiceWaveform(
+    text: String,
+    modifier: Modifier = Modifier,
+    micRmsLevel: Float = 0f
+) {
+    val level = micRmsLevel.coerceIn(0f, 1f)
+    val smoothLevel by animateFloatAsState(
+        targetValue = level,
+        animationSpec = tween(durationMillis = 80),
+        label = "realMicRms"
     )
-    val heightScale2 by infiniteTransition.animateFloat(
-        initialValue = 6f,
-        targetValue = 24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(500, delayMillis = 100, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "h2"
-    )
-    val heightScale3 by infiniteTransition.animateFloat(
-        initialValue = 8f,
-        targetValue = 40f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, delayMillis = 50, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "h3"
-    )
+    // Heights scale strictly from actual audio RMS (baseline 6.dp when quiet/no RMS).
+    val outerBar = (6f + smoothLevel * 12f).dp
+    val midBar = (6f + smoothLevel * 18f).dp
+    val centerBar = (8f + smoothLevel * 24f).dp
 
     Row(
         modifier = modifier,
-        verticalAlignment = Alignment.Top
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.width(60.dp),
+            modifier = Modifier.width(44.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.width(4.dp).height(heightScale1.dp).clip(CircleShape).background(AccentRed))
-            Box(modifier = Modifier.width(4.dp).height(heightScale2.dp).clip(CircleShape).background(AccentRed))
-            Box(modifier = Modifier.width(4.dp).height(heightScale3.dp).clip(CircleShape).background(AccentRed))
-            Box(modifier = Modifier.width(4.dp).height(heightScale2.dp).clip(CircleShape).background(AccentRed))
-            Box(modifier = Modifier.width(4.dp).height(heightScale1.dp).clip(CircleShape).background(AccentRed))
+            Box(modifier = Modifier.width(3.dp).height(outerBar).clip(CircleShape).background(AccentCyan))
+            Box(modifier = Modifier.width(3.dp).height(midBar).clip(CircleShape).background(AccentCyan))
+            Box(modifier = Modifier.width(3.dp).height(centerBar).clip(CircleShape).background(AccentCyan))
+            Box(modifier = Modifier.width(3.dp).height(midBar).clip(CircleShape).background(AccentCyan))
+            Box(modifier = Modifier.width(3.dp).height(outerBar).clip(CircleShape).background(AccentCyan))
         }
         Spacer(modifier = Modifier.width(8.dp))
-        // No maxLines cap - long dictation wraps across multiple lines and the container
-        // (see the input Box in ChatScreen) scrolls once it exceeds its bounded max height.
         Text(
-            text = text,
+            text = text.ifBlank { "Listening…" },
             fontSize = 13.sp,
             color = TextPrimary,
             fontFamily = FontFamily.SansSerif,

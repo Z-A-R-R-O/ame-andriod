@@ -74,6 +74,27 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/androidTest/assets/asr_eval/ta_01.wav",
         "app/src/androidTest/assets/asr_eval/tl_01.wav",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/SherpaOnnxSpeechEngineInstrumentedTest.kt",
+        # AME-001 PULSE-06 Operation Aura premium personal experience
+        "app/src/main/java/com/opendroid/ai/core/personality/AmePersonality.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/AudioAmplitudeMonitor.kt",
+        "app/src/main/java/com/opendroid/ai/ui/components/AmeComponents.kt",
+        "app/src/main/java/com/opendroid/ai/ui/components/AmeMarkdown.kt",
+        "app/src/main/java/com/opendroid/ai/ui/components/AmePresenceIndicator.kt",
+        "app/src/main/java/com/opendroid/ai/ui/components/SpeechModelManagerPanel.kt",
+        "app/src/main/java/com/opendroid/ai/ui/components/VoiceInteractionSheet.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/HomeScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/LicenseScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/OnboardingScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/PermissionsScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/SpaceScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/SplashScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/theme/AmeDesignSystem.kt",
+        "app/src/main/java/com/opendroid/ai/ui/theme/Color.kt",
+        "app/src/main/java/com/opendroid/ai/ui/theme/Theme.kt",
+        "app/src/main/java/com/opendroid/ai/ui/theme/Type.kt",
+        "app/src/main/java/com/opendroid/ai/ui/viewmodel/HomeViewModel.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/AmePersonalityAndAmplitudeTest.kt",
+        "app/src/test/java/com/opendroid/ai/ui/AmeAuraUiTest.kt",
     }
 )
 

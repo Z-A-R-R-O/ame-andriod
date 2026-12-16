@@ -116,15 +116,16 @@ fun LicenseScreen(
             item {
                 PolicySection(
                     title = "THIRD-PARTY LICENSES",
-                    content = "OpenDroid uses the following open-source libraries:\n\n" +
-                            "• Jetpack Compose — Apache License 2.0\n" +
-                            "• Dagger/Hilt — Apache License 2.0\n" +
-                            "• Room Database — Apache License 2.0\n" +
+                    content = "Ame builds on OpenDroid (Apache License 2.0) and uses the following open-source libraries and models:\n\n" +
+                            "• Sherpa-ONNX Runtime & KWS — Apache License 2.0\n" +
+                            "• OpenAI Whisper INT8 (Base / Tiny) — MIT License\n" +
+                            "• Silero VAD ONNX — MIT License\n" +
+                            "• Jetpack Compose & Material 3 — Apache License 2.0\n" +
+                            "• Dagger / Hilt — Apache License 2.0\n" +
+                            "• Room Database & DataStore — Apache License 2.0\n" +
                             "• OkHttp & Retrofit — Apache License 2.0\n" +
                             "• Kotlin Serialization — Apache License 2.0\n" +
-                            "• Coil Image Loading — Apache License 2.0\n" +
-                            "• Lottie Animations — Apache License 2.0\n" +
-                            "• DataStore Preferences — Apache License 2.0"
+                            "• Coil Image Loading — Apache License 2.0"
                 )
             }
 

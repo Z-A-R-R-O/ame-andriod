@@ -13,7 +13,10 @@ import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
-class SpeechRecognitionEngine(private val context: Context) : SpeechRecognitionPort {
+class SpeechRecognitionEngine(
+    private val context: Context,
+    private val amplitudeMonitor: AudioAmplitudeMonitor? = null
+) : SpeechRecognitionPort {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var recognizerIntent: Intent? = null
@@ -100,10 +103,15 @@ class SpeechRecognitionEngine(private val context: Context) : SpeechRecognitionP
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (sessionId == activeSessionId) {
+                        amplitudeMonitor?.updateNormalizedLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
+                    }
+                }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
                     if (sessionId != activeSessionId) return
+                    amplitudeMonitor?.reset()
                     onEndOfSpeech()
                 }
 

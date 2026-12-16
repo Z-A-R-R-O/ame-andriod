@@ -37,28 +37,34 @@ internal fun ComponentActivity.enableOpenDroidEdgeToEdge(isDarkTheme: Boolean) {
 }
 
 private val DarkColorScheme = darkColorScheme(
-    primary = DarkPalette.accentNeonGreen,
+    primary = DarkPalette.accentPrimary,
     secondary = DarkPalette.accentPurple,
     tertiary = DarkPalette.accentCyan,
     background = DarkPalette.background,
     surface = DarkPalette.surface,
+    surfaceVariant = DarkPalette.cardBackground,
+    outline = DarkPalette.borderColor,
     onPrimary = DarkPalette.background,
     onSecondary = DarkPalette.textPrimary,
     onBackground = DarkPalette.textPrimary,
     onSurface = DarkPalette.textPrimary,
+    onSurfaceVariant = DarkPalette.textSecondary,
     error = DarkPalette.accentRed
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = LightPalette.accentNeonGreen,
+    primary = LightPalette.accentPrimary,
     secondary = LightPalette.accentPurple,
     tertiary = LightPalette.accentCyan,
     background = LightPalette.background,
     surface = LightPalette.surface,
+    surfaceVariant = LightPalette.elevatedSurface,
+    outline = LightPalette.borderColor,
     onPrimary = LightPalette.surface,
     onSecondary = LightPalette.textPrimary,
     onBackground = LightPalette.textPrimary,
     onSurface = LightPalette.textPrimary,
+    onSurfaceVariant = LightPalette.textSecondary,
     error = LightPalette.accentRed
 )
 

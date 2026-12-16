@@ -14,7 +14,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Low-allocation Android [AudioRecord] capture loop reading 16 kHz mono PCM16 into reusable
  * volatile buffers. Never persists microphone audio to disk and fails closed without permission.
  */
-class AndroidWakeAudioSource(private val context: Context) : WakeAudioCaptureSource {
+class AndroidWakeAudioSource(
+    private val context: Context,
+    private val amplitudeMonitor: AudioAmplitudeMonitor? = null
+) : WakeAudioCaptureSource {
 
     private val running = AtomicBoolean(false)
     private var audioRecord: AudioRecord? = null
@@ -91,6 +94,7 @@ class AndroidWakeAudioSource(private val context: Context) : WakeAudioCaptureSou
                             for (i in 0 until read) {
                                 normalizedFloat[i] = pcmShort[i] / PCM16_SCALE
                             }
+                            amplitudeMonitor?.updateFromNormalizedPcm(normalizedFloat, read)
                             onChunk(normalizedFloat, read)
                         } else if (read < 0) {
                             onError("AudioRecord read error ($read)")
@@ -100,6 +104,7 @@ class AndroidWakeAudioSource(private val context: Context) : WakeAudioCaptureSou
                 } finally {
                     pcmShort.fill(0)
                     normalizedFloat.fill(0f)
+                    amplitudeMonitor?.reset()
                 }
             }, "AmeWakeAudioCapture")
             captureThread = worker

@@ -280,8 +280,10 @@ fun OpenDroidNavigation(
 }
 
 sealed class Screen(val route: String, val title: String, val icon: ImageVector) {
+    object Home : Screen("home", "Home", Icons.Default.AutoAwesome)
     object Chat : Screen("chat", "Chat", Icons.Default.Chat)
-    object Plan : Screen("plan", "Plan", Icons.Default.List)
+    object Plan : Screen("plan", "Tasks", Icons.Default.List)
+    object Space : Screen("space", "Space", Icons.Default.Widgets)
     object Memory : Screen("memory", "Memory", Icons.Default.Star)
     object Social : Screen("social", "Social", Icons.Default.Share)
     object Macros : Screen("macros", "Macros", Icons.Default.Build)
@@ -327,8 +329,10 @@ fun MainDashboard(
         }
     }
 
-    var currentTab by remember { mutableStateOf<Screen>(Screen.Chat) }
+    val reducedMotion = rememberReducedMotionEnabled()
+    var currentTab by remember { mutableStateOf<Screen>(Screen.Home) }
 
+    val homeViewModel: HomeViewModel = hiltViewModel()
     val chatViewModel: ChatViewModel = hiltViewModel()
     val planViewModel: PlanViewModel = hiltViewModel()
     val memoryViewModel: MemoryViewModel = hiltViewModel()
@@ -340,15 +344,14 @@ fun MainDashboard(
     // Ensure background/foreground permission changes propagate to the coordinator immediately.
     LaunchedEffect(Unit) {
         chatViewModel.onMicPermissionChanged()
+        homeViewModel.onMicPermissionChanged()
     }
 
     val tabs = listOf(
+        Screen.Home,
         Screen.Chat,
         Screen.Plan,
-        Screen.Memory,
-        Screen.Social,
-        Screen.Macros,
-        Screen.History,
+        Screen.Space,
         Screen.Settings
     )
 
@@ -358,18 +361,21 @@ fun MainDashboard(
                 containerColor = AppTheme.colors.surface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .border(1.dp, AppTheme.colors.borderColor, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
-                tonalElevation = 6.dp
+                    .border(0.75.dp, AppTheme.colors.borderColor),
+                tonalElevation = 0.dp
             ) {
                 tabs.forEach { tab ->
                     val isSelected = currentTab == tab
                     val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.15f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessLow
-                        ),
+                        targetValue = if (isSelected && !reducedMotion) 1.08f else 1.0f,
+                        animationSpec = if (reducedMotion) {
+                            tween(0)
+                        } else {
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        },
                         label = "tabIconScale"
                     )
                     NavigationBarItem(
@@ -380,20 +386,21 @@ fun MainDashboard(
                                 imageVector = tab.icon,
                                 contentDescription = tab.title,
                                 modifier = Modifier.scale(iconScale),
-                                tint = if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary
+                                tint = if (isSelected) AppTheme.colors.accentPrimary else AppTheme.colors.textSecondary
                             )
                         },
                         label = {
                             Text(
                                 text = tab.title,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 color = if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = AppTheme.colors.textPrimary.copy(alpha = 0.08f),
-                            selectedIconColor = AppTheme.colors.textPrimary,
+                            indicatorColor = AppTheme.colors.accentSoft,
+                            selectedIconColor = AppTheme.colors.accentPrimary,
                             unselectedIconColor = AppTheme.colors.textSecondary,
                             selectedTextColor = AppTheme.colors.textPrimary,
                             unselectedTextColor = AppTheme.colors.textSecondary
@@ -413,17 +420,34 @@ fun MainDashboard(
             AnimatedContent(
                 targetState = currentTab,
                 transitionSpec = {
-                    (fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.98f, animationSpec = tween(220)))
-                        .togetherWith(fadeOut(animationSpec = tween(180)))
+                    if (reducedMotion) {
+                        fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
+                    } else {
+                        fadeIn(animationSpec = tween(200))
+                            .togetherWith(fadeOut(animationSpec = tween(160)))
+                    }
                 },
                 label = "DashboardTabTransition"
             ) { tab ->
                 when (tab) {
+                    Screen.Home -> HomeScreen(
+                        viewModel = homeViewModel,
+                        onOpenChat = { currentTab = Screen.Chat },
+                        onOpenPlans = { currentTab = Screen.Plan },
+                        onOpenSettings = { currentTab = Screen.Settings }
+                    )
                     Screen.Chat -> ChatScreen(
                         viewModel = chatViewModel,
                         onOpenSettings = { currentTab = Screen.Settings }
                     )
                     Screen.Plan -> PlanScreen(viewModel = planViewModel)
+                    Screen.Space -> SpaceScreen(
+                        memoryViewModel = memoryViewModel,
+                        socialViewModel = socialViewModel,
+                        macroViewModel = macroViewModel,
+                        historyViewModel = historyViewModel,
+                        onNavigateToRoutines = onNavigateToRoutines
+                    )
                     Screen.Memory -> MemoryScreen(viewModel = memoryViewModel)
                     Screen.Social -> SocialScreen(viewModel = socialViewModel)
                     Screen.Macros -> MacrosScreen(

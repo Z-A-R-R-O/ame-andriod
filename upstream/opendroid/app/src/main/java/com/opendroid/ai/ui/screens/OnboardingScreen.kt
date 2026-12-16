@@ -1,36 +1,75 @@
 package com.opendroid.ai.ui.screens
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.opendroid.ai.ui.theme.*
+import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.ui.components.AmeCard
+import com.opendroid.ai.ui.components.AmeErrorBanner
+import com.opendroid.ai.ui.components.AmeInputField
+import com.opendroid.ai.ui.components.AmePresenceIndicator
+import com.opendroid.ai.ui.components.AmePrimaryButton
+import com.opendroid.ai.ui.components.AmeSecondaryButton
+import com.opendroid.ai.ui.theme.AmeSpacing
+import com.opendroid.ai.ui.theme.AppTheme
 import com.opendroid.ai.ui.viewmodel.OnboardingViewModel
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 enum class OnboardingStage {
+    WELCOME,
     INTRODUCTION,
-    PERMISSION_PROMPT,
     PERMISSIONS
 }
 
@@ -40,67 +79,217 @@ fun OnboardingScreen(
     onFinished: () -> Unit,
     viewModel: OnboardingViewModel = hiltViewModel()
 ) {
+    val colors = AppTheme.colors
+    var stage by rememberSaveable { mutableStateOf(OnboardingStage.WELCOME) }
     val uiState by viewModel.uiState.collectAsState()
-
-    var stage by remember { mutableStateOf(OnboardingStage.INTRODUCTION) }
-    var showError by remember { mutableStateOf(false) }
-
-    // A user returning to a stored profile skips straight past the introduction, as before.
-    LaunchedEffect(uiState.isLoading) {
-        if (!uiState.isLoading && uiState.name.isNotBlank() && uiState.dateOfBirth.isNotBlank()) {
-            stage = OnboardingStage.PERMISSION_PROMPT
-        }
+    val initialTabTitle = when (stage) {
+        OnboardingStage.WELCOME -> "Welcome to Ame"
+        OnboardingStage.INTRODUCTION -> "Personalize"
+        OnboardingStage.PERMISSIONS -> "Permissions"
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    val titleText = when (stage) {
-                        OnboardingStage.INTRODUCTION -> "About You"
-                        OnboardingStage.PERMISSION_PROMPT -> "Permissions"
-                        OnboardingStage.PERMISSIONS -> "Grant Permissions"
-                    }
-                    Text(titleText, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = initialTabTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                        modifier = Modifier.semantics { heading() }
+                    )
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkBackground)
+                actions = {
+                    if (stage != OnboardingStage.PERMISSIONS) {
+                        TextButton(
+                            onClick = { viewModel.completeOnboarding(onFinished) }
+                        ) {
+                            Text(
+                                text = "Skip",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background)
             )
         },
-        containerColor = DarkBackground
+        containerColor = colors.background
     ) { padding ->
         when (stage) {
-            OnboardingStage.INTRODUCTION -> {
-                IntroductionPanel(
-                    name = uiState.name,
-                    onNameChange = { viewModel.onNameChange(it); showError = false },
-                    dob = uiState.dateOfBirth,
-                    onDobChange = { viewModel.onDateOfBirthChange(it); showError = false },
-                    showError = showError,
-                    profileMustBeReentered = uiState.profileMustBeReentered,
-                    storageError = uiState.storageError,
-                    onContinue = {
-                        if (uiState.name.isBlank() || uiState.dateOfBirth.isBlank()) {
-                            showError = true
-                        } else {
-                            // The stage only advances once the profile is encrypted at rest.
-                            viewModel.saveProfile { stage = OnboardingStage.PERMISSION_PROMPT }
-                        }
-                    },
-                    modifier = Modifier.padding(padding)
+            OnboardingStage.WELCOME -> {
+                WelcomeStagePanel(
+                    padding = padding,
+                    onContinue = { stage = OnboardingStage.INTRODUCTION },
+                    onSkipAll = { viewModel.completeOnboarding(onFinished) }
                 )
             }
-            OnboardingStage.PERMISSION_PROMPT -> {
-                PermissionPromptPanel(
-                    onContinue = {
-                        stage = OnboardingStage.PERMISSIONS
-                    },
-                    modifier = Modifier.padding(padding)
-                )
+            OnboardingStage.INTRODUCTION -> {
+                if (uiState.isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AmePresenceIndicator(
+                            state = AudioSessionState.THINKING,
+                            isMicActive = false,
+                            micRmsLevel = 0f,
+                            size = 96.dp
+                        )
+                    }
+                } else {
+                    IntroductionPanel(
+                        name = uiState.name,
+                        onNameChange = viewModel::onNameChange,
+                        dob = uiState.dateOfBirth,
+                        onDobChange = viewModel::onDateOfBirthChange,
+                        onContinue = {
+                            if (uiState.name.isNotBlank() || uiState.dateOfBirth.isNotBlank()) {
+                                viewModel.saveProfile { stage = OnboardingStage.PERMISSIONS }
+                            } else {
+                                stage = OnboardingStage.PERMISSIONS
+                            }
+                        },
+                        onSkipStep = { stage = OnboardingStage.PERMISSIONS },
+                        profileMustBeReentered = uiState.profileMustBeReentered,
+                        storageError = uiState.storageError,
+                        modifier = Modifier
+                            .padding(padding)
+                            .consumeWindowInsets(padding)
+                            .imePadding()
+                    )
+                }
             }
             OnboardingStage.PERMISSIONS -> {
                 PermissionsPanel(
                     padding = padding,
                     onFinished = { viewModel.completeOnboarding(onFinished) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeStagePanel(
+    padding: PaddingValues,
+    onContinue: () -> Unit,
+    onSkipAll: () -> Unit
+) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AmeSpacing.screenHorizontal, vertical = AmeSpacing.sm),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AmePresenceIndicator(
+            state = AudioSessionState.STANDBY,
+            isMicActive = false,
+            micRmsLevel = 0f,
+            size = 76.dp
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+
+        Text(
+            text = "Calm, personal assistance.",
+            style = MaterialTheme.typography.headlineSmall,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.xxs))
+
+        Text(
+            text = "Transparent requests, explicit approvals, and your privacy first.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.md))
+
+        OnboardingHighlightCard(
+            icon = Icons.Default.Lock,
+            title = "Local vs. Remote Processing",
+            body = "Wake detection (\"Hey Ame\") and downloaded Whisper models run on-device. System voice and cloud AI require network access."
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+
+        OnboardingHighlightCard(
+            icon = Icons.Default.MicNone,
+            title = "Wake Mode Stays Off Until Enabled",
+            body = "Ame never enables passive listening or downloads speech models without your explicit consent."
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+
+        OnboardingHighlightCard(
+            icon = Icons.Default.Security,
+            title = "Optional Sensitive Permissions",
+            body = "Skip permissions now and grant Microphone, Accessibility, or Storage later only when needed."
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+
+        OnboardingHighlightCard(
+            icon = Icons.Default.StopCircle,
+            title = "Emergency Audio Stop",
+            body = "Whenever the mic is active, a visible indicator and single tap halt capture immediately."
+        )
+
+        Spacer(modifier = Modifier.height(AmeSpacing.lg))
+
+        AmePrimaryButton(
+            text = "Continue Setup",
+            onClick = onContinue,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(AmeSpacing.xs))
+        AmeSecondaryButton(
+            text = "Skip Setup & Enter Ame",
+            onClick = onSkipAll,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun OnboardingHighlightCard(
+    icon: ImageVector,
+    title: String,
+    body: String
+) {
+    val colors = AppTheme.colors
+    AmeCard(contentPadding = PaddingValues(horizontal = AmeSpacing.md, vertical = AmeSpacing.md)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AmeSpacing.md),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accentPrimary
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
                 )
             }
         }
@@ -114,122 +303,86 @@ private fun IntroductionPanel(
     onNameChange: (String) -> Unit,
     dob: String,
     onDobChange: (String) -> Unit,
-    showError: Boolean,
     onContinue: () -> Unit,
+    onSkipStep: () -> Unit,
     modifier: Modifier = Modifier,
     profileMustBeReentered: Boolean = false,
     storageError: Boolean = false
 ) {
+    val colors = AppTheme.colors
+    var showDatePicker by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = AmeSpacing.screenHorizontal, vertical = AmeSpacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(130.dp)
-                .clip(CircleShape)
-                .background(CardBackground)
-                .border(2.5.dp, Brush.horizontalGradient(listOf(TextPrimary.copy(alpha = 0.4f), AccentCyan)), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(id = com.opendroid.ai.R.drawable.bot),
-                contentDescription = "OpenDroid Bot Avatar",
-                modifier = Modifier.size(120.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
         Text(
-            text = "Hello! I am OpenDroid",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary
+            text = "How should Ame address you?",
+            style = MaterialTheme.typography.headlineSmall,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
 
         Text(
-            text = "Your open autonomous device assistant. Please introduce yourself so I can serve you personally.",
-            fontSize = 14.sp,
-            color = TextSecondary,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            text = "Optional details stay encrypted on this device and are only used to greet you personally.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center
         )
 
         if (profileMustBeReentered) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "Your saved details could not be unlocked on this device, so they were " +
-                        "not kept. Nothing was stored unencrypted - please enter them again.",
-                color = AccentRed,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            Spacer(modifier = Modifier.height(AmeSpacing.md))
+            AmeErrorBanner(
+                message = "Saved details could not be unlocked on this device and were cleared securely. Enter them again or skip."
             )
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
+        if (storageError) {
+            Spacer(modifier = Modifier.height(AmeSpacing.md))
+            AmeErrorBanner(
+                message = "Your details could not be saved securely. You can retry or skip this step."
+            )
+        }
 
-        OutlinedTextField(
+        Spacer(modifier = Modifier.height(AmeSpacing.xl))
+
+        AmeInputField(
             value = name,
             onValueChange = onNameChange,
-            label = { Text("What should I call you?", color = TextSecondary) },
-            placeholder = { Text("Enter your name", color = TextSecondary.copy(alpha = 0.6f)) },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AccentCyan,
-                unfocusedBorderColor = BorderColor,
-                focusedLabelColor = TextPrimary,
-                unfocusedLabelColor = TextSecondary,
-                focusedTextColor = TextPrimary,
-                unfocusedTextColor = TextPrimary,
-                cursorColor = TextPrimary
-            ),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth()
+            label = "Preferred name (optional)",
+            placeholder = "Enter your name",
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(AmeSpacing.lg))
 
-        var showDatePicker by remember { mutableStateOf(false) }
-
-        OutlinedTextField(
+        AmeInputField(
             value = dob,
             onValueChange = onDobChange,
-            label = { Text("When is your birthday?", color = TextSecondary) },
-            placeholder = { Text("e.g. MM/DD/YYYY", color = TextSecondary.copy(alpha = 0.6f)) },
+            label = "Birthday (optional)",
+            placeholder = "MM/DD/YYYY",
             trailingIcon = {
                 IconButton(onClick = { showDatePicker = true }) {
                     Icon(
                         imageVector = Icons.Default.DateRange,
                         contentDescription = "Pick your birthday",
-                        tint = TextPrimary
+                        tint = colors.textSecondary
                     )
                 }
             },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AccentCyan,
-                unfocusedBorderColor = BorderColor,
-                focusedLabelColor = TextPrimary,
-                unfocusedLabelColor = TextSecondary,
-                focusedTextColor = TextPrimary,
-                unfocusedTextColor = TextPrimary,
-                cursorColor = TextPrimary
-            ),
-            singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onContinue() }),
-            modifier = Modifier.fillMaxWidth()
+            keyboardActions = KeyboardActions(onDone = { onContinue() })
         )
 
         if (showDatePicker) {
             val datePickerState = rememberDatePickerState(
                 initialSelectedDateMillis = parseDobToUtcMillis(dob),
-                yearRange = 1900..java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                yearRange = 1900..Calendar.getInstance().get(Calendar.YEAR)
             )
             DatePickerDialog(
                 onDismissRequest = { showDatePicker = false },
@@ -242,11 +395,11 @@ private fun IntroductionPanel(
                             showDatePicker = false
                         },
                         enabled = datePickerState.selectedDateMillis != null
-                    ) { Text("OK", color = TextPrimary, fontWeight = FontWeight.Bold) }
+                    ) { Text("OK", color = colors.accentPrimary) }
                 },
                 dismissButton = {
                     TextButton(onClick = { showDatePicker = false }) {
-                        Text("Cancel", color = TextSecondary)
+                        Text("Cancel", color = colors.textSecondary)
                     }
                 }
             ) {
@@ -254,54 +407,35 @@ private fun IntroductionPanel(
             }
         }
 
-        if (showError) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Please enter both your name and birth date.",
-                color = AccentRed,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        Spacer(modifier = Modifier.height(AmeSpacing.xxl))
 
-        if (storageError) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Your details could not be saved securely. Please try again.",
-                color = AccentRed,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        Button(
+        AmePrimaryButton(
+            text = "Continue",
             onClick = onContinue,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = DarkBackground),
-            shape = RoundedCornerShape(8.dp)
-        ) {
-            Text("Let's Go", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+        AmeSecondaryButton(
+            text = "Skip for now",
+            onClick = onSkipStep,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
-/** Parses a typed MM/DD/YYYY value into UTC millis for the picker, or null if not parseable. */
 private fun parseDobToUtcMillis(dob: String): Long? = runCatching {
-    val format = java.text.SimpleDateFormat("MM/dd/yyyy", java.util.Locale.US).apply {
-        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    val format = SimpleDateFormat("MM/dd/yyyy", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
         isLenient = false
     }
     format.parse(dob.trim())?.time
 }.getOrNull()
 
-/** Formats picker UTC millis as the MM/DD/YYYY string the rest of onboarding expects. */
 private fun formatUtcMillisAsDob(millis: Long): String {
-    val format = java.text.SimpleDateFormat("MM/dd/yyyy", java.util.Locale.US).apply {
-        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    val format = SimpleDateFormat("MM/dd/yyyy", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
     }
-    return format.format(java.util.Date(millis))
+    return format.format(Date(millis))
 }
 
 @Composable
@@ -309,66 +443,46 @@ fun PermissionPromptPanel(
     onContinue: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = AppTheme.colors
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = AmeSpacing.screenHorizontal, vertical = AmeSpacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(130.dp)
-                .clip(CircleShape)
-                .background(CardBackground)
-                .border(3.dp, Brush.horizontalGradient(listOf(AccentCyan, AccentPurple)), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(id = com.opendroid.ai.R.drawable.bot),
-                contentDescription = "OpenDroid Bot Avatar",
-                modifier = Modifier.size(120.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Text(
-            text = "Permissions Setup",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary
+        AmePresenceIndicator(
+            state = AudioSessionState.STANDBY,
+            isMicActive = false,
+            micRmsLevel = 0f,
+            size = 112.dp
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(AmeSpacing.xl))
 
         Text(
-            text = "Let's give me permission so I can serve you well",
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = AccentCyan,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            text = "Optional Permissions",
+            style = MaterialTheme.typography.headlineMedium,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(AmeSpacing.sm))
 
         Text(
-            text = "To allow me to interact with your device, run commands, list files, and operate system features, some standard Android permissions are required.",
-            fontSize = 14.sp,
-            color = TextSecondary,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            text = "Grant only what you want Ame to use. You can review or revoke any permission later in Settings.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(48.dp))
+        Spacer(modifier = Modifier.height(AmeSpacing.xxl))
 
-        Button(
+        AmePrimaryButton(
+            text = "Review Permissions",
             onClick = onContinue,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = DarkBackground),
-            shape = RoundedCornerShape(8.dp)
-        ) {
-            Text("Grant Permissions", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }

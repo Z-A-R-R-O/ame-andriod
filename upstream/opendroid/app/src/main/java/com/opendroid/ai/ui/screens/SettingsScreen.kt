@@ -1,5 +1,6 @@
 package com.opendroid.ai.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -7,18 +8,27 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -57,6 +67,11 @@ import com.opendroid.ai.core.service.McpConfigRecoveryState
 import com.opendroid.ai.data.repository.ProviderCredentialPersistenceState
 import com.google.mlkit.genai.prompt.*
 import com.google.mlkit.genai.common.FeatureStatus
+import com.opendroid.ai.BuildConfig
+import com.opendroid.ai.ui.components.AmeCard
+import com.opendroid.ai.ui.components.AmeStatusPill
+import com.opendroid.ai.ui.components.AmeSwitchRow
+import com.opendroid.ai.ui.components.SpeechModelManagerPanel
 import com.opendroid.ai.ui.theme.*
 import com.opendroid.ai.ui.viewmodel.SettingsViewModel
 import com.opendroid.ai.data.db.entities.ModelEntity
@@ -74,6 +89,22 @@ import androidx.compose.ui.platform.LocalContext
 import android.content.Context
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+enum class SettingsCategory(
+    val title: String,
+    val subtitle: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector
+) {
+    IDENTITY("Ame Identity & Personality", "Zarro-first behavior & warm voice greeting", Icons.Default.AutoAwesome),
+    VOICE("Voice & Wake Detection", "Offline \"Hey Ame\", speech provider & TTS", Icons.Default.GraphicEq),
+    AI_PROVIDERS("AI Providers", "Cloud models, Ollama, Copilot & encrypted keys", Icons.Default.Psychology),
+    LOCAL_MODELS("Local Models", "Offline Whisper speech models & on-device LLMs", Icons.Default.Download),
+    PRIVACY("Privacy & Security", "Approvals, safety boundaries & policies", Icons.Default.Lock),
+    PERMISSIONS("Permissions & Integrations", "Microphone, Accessibility, Auto-Reply & Routines", Icons.Default.Security),
+    APPEARANCE("Appearance", "Light & dark surface theme & motion", Icons.Default.Palette),
+    DIAGNOSTICS("Diagnostics", "Speed benchmarks, wake status & crash logs", Icons.Default.Speed),
+    ABOUT("About & Licensing", "Ame v${BuildConfig.VERSION_NAME}, Help & Open-Source Licenses", Icons.Default.Info)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +132,17 @@ fun SettingsScreen(
     val providerCredentialPersistenceState by viewModel.providerCredentialPersistenceState.collectAsState()
     val mcpConfigRecoveryState by viewModel.mcpConfigRecoveryState.collectAsState()
     val mcpResetFailed by viewModel.mcpResetFailed.collectAsState()
+    val speechModelAvailability by viewModel.speechModelAvailability.collectAsState()
+    val speechDownloadProgress by viewModel.speechDownloadProgress.collectAsState()
+    val speechModelError by viewModel.speechModelError.collectAsState()
+
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory = selectedCategoryName?.let { name ->
+        SettingsCategory.entries.firstOrNull { it.name == name }
+    }
+    BackHandler(enabled = selectedCategory != null) {
+        selectedCategoryName = null
+    }
 
     val providers = listOf(
         "Google Gemini",
@@ -122,7 +164,7 @@ fun SettingsScreen(
     var providerDropdownExpanded by remember { mutableStateOf(false) }
     var keysSectionExpanded by remember { mutableStateOf(false) }
     var voiceSectionExpanded by remember { mutableStateOf(false) }
-    var planningSectionExpanded by remember { mutableStateOf(false) }
+    var planningSectionExpanded by remember { mutableStateOf(true) }
 
     var showAuthRequiredDialog by remember { mutableStateOf<String?>(null) }
     var licenseUrlForDialog by remember { mutableStateOf("") }
@@ -149,14 +191,31 @@ fun SettingsScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "AGENT PREFERENCES",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
-                        fontSize = 20.sp,
-                        letterSpacing = 2.sp
-                    )
+                    Column {
+                        Text(
+                            text = selectedCategory?.title ?: "Settings",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPrimary
+                        )
+                        if (selectedCategory == null) {
+                            Text(
+                                text = "Ame v${BuildConfig.VERSION_NAME} · Privacy, voice & models",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    if (selectedCategory != null) {
+                        IconButton(onClick = { selectedCategoryName = null }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Settings",
+                                tint = TextPrimary
+                            )
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkBackground)
             )
@@ -284,7 +343,166 @@ fun SettingsScreen(
                 }
             }
 
+            if (selectedCategory == null) {
+                items(SettingsCategory.entries) { category ->
+                    val badge = when (category) {
+                        SettingsCategory.IDENTITY -> "Zarro First"
+                        SettingsCategory.VOICE -> if (!config.showFloatingButton) "Wake On" else "Wake Off"
+                        SettingsCategory.AI_PROVIDERS -> config.activeProvider
+                        SettingsCategory.LOCAL_MODELS -> {
+                            val installed = speechModelAvailability[config.speechModelId] is SpeechModelAvailability.Installed
+                            if (installed) "Whisper Ready" else "Downloadable"
+                        }
+                        SettingsCategory.PRIVACY -> when (config.resolvedAutoMode()) {
+                            AutoMode.OFF -> "Manual"
+                            AutoMode.AUTO -> "Auto"
+                            AutoMode.YOLO -> "YOLO"
+                        }
+                        SettingsCategory.PERMISSIONS -> "System"
+                        SettingsCategory.APPEARANCE -> if (config.isDarkMode) "Dark" else "Light"
+                        SettingsCategory.DIAGNOSTICS -> "Telemetry"
+                        SettingsCategory.ABOUT -> "v${BuildConfig.VERSION_NAME}"
+                    }
+                    AmeCard(
+                        onClick = { selectedCategoryName = category.name },
+                        contentPadding = PaddingValues(AmeSpacing.lg)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AmeSpacing.md)
+                        ) {
+                            Icon(
+                                imageVector = category.icon,
+                                contentDescription = null,
+                                tint = AppTheme.colors.accentPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = category.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = category.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            AmeStatusPill(
+                                label = badge,
+                                dotColor = null
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowRight,
+                                contentDescription = "Open ${category.title}",
+                                tint = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (selectedCategory == SettingsCategory.IDENTITY) {
+                item {
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
+                        Text(
+                            text = "Ame Personality & Priorities",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.xs))
+                        Text(
+                            text = "Ame is calm, caring, warm, and constructively honest — prioritizing Zarro's privacy, time, autonomy, and well-being over blind agreement.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.lg))
+                        AmeSwitchRow(
+                            title = "Spoken Wake Greeting",
+                            subtitle = "Speak a short confirmation prompt when triggered by wake phrase (off captures commands immediately).",
+                            checked = config.playWakeGreeting,
+                            onCheckedChange = { enabled ->
+                                viewModel.updatePlayWakeGreeting(enabled)
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (selectedCategory == SettingsCategory.LOCAL_MODELS) {
+                item {
+                    SpeechModelManagerPanel(
+                        selectedModelId = config.speechModelId,
+                        availability = speechModelAvailability,
+                        downloadProgress = speechDownloadProgress,
+                        errorMessage = speechModelError,
+                        onSelectModel = { viewModel.updateSpeechModelId(it) },
+                        onRequestDownloadWithConsent = { modelId ->
+                            viewModel.downloadSpeechModel(modelId, consentConfirmed = true)
+                        },
+                        onCancelDownload = { viewModel.cancelSpeechModelDownload() },
+                        onDeleteModel = { viewModel.deleteSpeechModel(it) }
+                    )
+                }
+            }
+
+            if (selectedCategory == SettingsCategory.APPEARANCE) {
+                item {
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
+                        AmeSwitchRow(
+                            title = if (config.isDarkMode) "Dark Appearance" else "Light Appearance",
+                            subtitle = "Soft neutral surfaces calibrated for comfortable day and night readability.",
+                            checked = config.isDarkMode,
+                            onCheckedChange = { viewModel.updateDarkMode(it) }
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        Text(
+                            text = "Ame also respects Android system font scaling, TalkBack semantics, and reduced-motion preferences.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+
+            if (selectedCategory == SettingsCategory.DIAGNOSTICS) {
+                item {
+                    val whisperStatus = speechModelAvailability[config.speechModelId]
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
+                        Text(
+                            text = "Voice & Model Health",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        Text(
+                            text = "Speech mode: ${config.speechProviderMode.name} · Active model: ${config.speechModelId.displayName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Integrity: " + when (whisperStatus) {
+                                is SpeechModelAvailability.Installed -> "Installed & SHA-256 verified"
+                                is SpeechModelAvailability.Corrupted -> "Corrupted (${whisperStatus.reason})"
+                                else -> "Not downloaded (cloud/system fallback only if enabled)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Text(
+                            text = "Wake standby: ${if (!config.showFloatingButton) "Enabled (${config.wakePhraseMode.summary})" else "Disabled"} · No raw conversation audio stored.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+
             // Active LLM Provider Selection Card
+            if (selectedCategory == SettingsCategory.AI_PROVIDERS) {
             item {
                 Card(
                     modifier = Modifier
@@ -605,8 +823,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
             // Benchmark latency report card link
+            if (selectedCategory == SettingsCategory.DIAGNOSTICS) {
             item {
                 Card(
                     modifier = Modifier
@@ -646,9 +866,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
             // Ollama Endpoint Config Card (Visible only when Ollama is selected)
-            if (config.activeProvider == "Ollama") {
+            if (selectedCategory == SettingsCategory.AI_PROVIDERS && config.activeProvider == "Ollama") {
                 item {
                     Card(
                         modifier = Modifier
@@ -736,8 +957,8 @@ fun SettingsScreen(
                 }
             }
 
-            // On-Device AI Status Card (Visible when On-Device AI or legacy Gemma provider is selected)
-            if (config.activeProvider == "On-Device AI" || config.activeProvider == "Gemma 4 (On-device)") {
+            // On-Device AI Status Card
+            if (selectedCategory == SettingsCategory.LOCAL_MODELS || (selectedCategory == SettingsCategory.AI_PROVIDERS && (config.activeProvider == "On-Device AI" || config.activeProvider == "Gemma 4 (On-device)"))) {
                 item {
                     Card(
                         modifier = Modifier
@@ -1585,7 +1806,7 @@ fun SettingsScreen(
             }
 
             // Copilot Endpoint Config Card (Visible only when Copilot API is selected)
-            if (config.activeProvider == "Copilot API") {
+            if (selectedCategory == SettingsCategory.AI_PROVIDERS && config.activeProvider == "Copilot API") {
                 item {
                     Card(
                         modifier = Modifier
@@ -1627,7 +1848,7 @@ fun SettingsScreen(
             }
 
             // Custom OpenAI Compatible Endpoint Config Card (Visible only when Custom OpenAI Compatible is selected)
-            if (config.activeProvider == "Custom OpenAI Compatible") {
+            if (selectedCategory == SettingsCategory.AI_PROVIDERS && config.activeProvider == "Custom OpenAI Compatible") {
                 item {
                     Card(
                         modifier = Modifier
@@ -1669,6 +1890,7 @@ fun SettingsScreen(
             }
 
             // Provider API Keys Card
+            if (selectedCategory == SettingsCategory.AI_PROVIDERS) {
             item {
                 Card(
                     modifier = Modifier
@@ -1748,8 +1970,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
             // ElevenLabs Voice Synthesis Card
+            if (selectedCategory == SettingsCategory.VOICE) {
             item {
                 Card(
                     modifier = Modifier
@@ -1812,8 +2036,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
-            // Planning & Automation Preferences Card
+            // Planning & Automation Preferences Card (Shared across Privacy approvals and Voice settings)
+            if (selectedCategory == SettingsCategory.PRIVACY || selectedCategory == SettingsCategory.VOICE) {
             item {
                 Card(
                     modifier = Modifier
@@ -2386,8 +2612,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
             // Auto-Reply Settings Card
+            if (selectedCategory == SettingsCategory.PERMISSIONS) {
             item {
                 Card(
                     modifier = Modifier
@@ -2555,8 +2783,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
             // Crash Log link card
+            if (selectedCategory == SettingsCategory.DIAGNOSTICS) {
             item {
                 Card(
                     modifier = Modifier
@@ -2596,8 +2826,10 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
             // Privacy Policy link card
+            if (selectedCategory == SettingsCategory.PRIVACY) {
             item {
                 Card(
                     modifier = Modifier
@@ -2690,6 +2922,8 @@ fun SettingsScreen(
             }
 
             // Help Center link card
+            }
+            if (selectedCategory == SettingsCategory.ABOUT) {
             item {
                 Card(
                     modifier = Modifier
@@ -2805,11 +3039,9 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "ABOUT OPENDROID",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = AccentPurple
+                                text = "About Ame",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = AppTheme.colors.accentPurple
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
@@ -2828,6 +3060,8 @@ fun SettingsScreen(
             }
 
             // System integration info card
+            }
+            if (selectedCategory == SettingsCategory.PERMISSIONS) {
             item {
                 Card(
                     modifier = Modifier
@@ -2851,6 +3085,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

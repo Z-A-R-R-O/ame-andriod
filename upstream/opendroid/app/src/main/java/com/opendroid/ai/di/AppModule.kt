@@ -17,6 +17,7 @@ import com.opendroid.ai.core.voice.AndroidAudioFocusController
 import com.opendroid.ai.core.voice.AndroidAudioRouteMonitor
 import com.opendroid.ai.core.voice.AndroidMicPermissionChecker
 import com.opendroid.ai.core.voice.AndroidWakeAudioSource
+import com.opendroid.ai.core.voice.AudioAmplitudeMonitor
 import com.opendroid.ai.core.voice.AudioFocusController
 import com.opendroid.ai.core.voice.AudioRouteMonitor
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
@@ -145,8 +146,18 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideLocalWakeWordDetector(@ApplicationContext context: Context): LocalWakeWordDetector =
-        LocalWakeWordDetector(context)
+    fun provideAudioAmplitudeMonitor(): AudioAmplitudeMonitor = AudioAmplitudeMonitor()
+
+    @Provides
+    @Singleton
+    fun provideLocalWakeWordDetector(
+        @ApplicationContext context: Context,
+        amplitudeMonitor: AudioAmplitudeMonitor
+    ): LocalWakeWordDetector =
+        LocalWakeWordDetector(
+            context = context,
+            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor)
+        )
 
     @Provides
     @Singleton
@@ -192,25 +203,26 @@ object AppModule {
         speechModelManager: SpeechModelManager,
         vadPort: VadPort,
         whisperDecoder: OfflineWhisperDecoderPort,
-        micPermissionChecker: MicPermissionChecker
+        micPermissionChecker: MicPermissionChecker,
+        amplitudeMonitor: AudioAmplitudeMonitor
     ): RoutedSpeechRecognitionEngine {
         val latestConfig = AtomicReference(LLMConfig())
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             settingsRepository.llmConfig.collect { latestConfig.set(it) }
         }
         val localProvider = LocalWhisperSpeechProvider(
-            audioSource = AndroidWakeAudioSource(context),
+            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor),
             vadPort = vadPort,
             whisperDecoder = whisperDecoder,
             modelManager = speechModelManager,
             hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() }
         )
         val cloudProvider = CloudWhisperSpeechProvider(
-            audioSource = AndroidWakeAudioSource(context),
+            audioSource = AndroidWakeAudioSource(context, amplitudeMonitor),
             okHttpClient = okHttpClient,
             hasMicPermission = { micPermissionChecker.hasRecordAudioPermission() }
         )
-        val systemProvider = SpeechRecognitionEngine(context)
+        val systemProvider = SpeechRecognitionEngine(context, amplitudeMonitor)
         return RoutedSpeechRecognitionEngine(
             localProvider = localProvider,
             cloudProvider = cloudProvider,
@@ -264,7 +276,8 @@ object AppModule {
         ttsEngine: TextToSpeechPort,
         audioFocusController: AudioFocusController,
         audioRouteMonitor: AudioRouteMonitor,
-        micPermissionChecker: MicPermissionChecker
+        micPermissionChecker: MicPermissionChecker,
+        amplitudeMonitor: AudioAmplitudeMonitor
     ): AudioSessionCoordinator = AudioSessionCoordinator(
         wakeWordEngine = wakeWordEngine,
         speechEngine = speechEngine,
@@ -272,6 +285,7 @@ object AppModule {
         audioFocusController = audioFocusController,
         audioRouteMonitor = audioRouteMonitor,
         micPermissionChecker = micPermissionChecker,
-        clockMs = { SystemClock.elapsedRealtime() }
+        clockMs = { SystemClock.elapsedRealtime() },
+        amplitudeMonitor = amplitudeMonitor
     )
 }

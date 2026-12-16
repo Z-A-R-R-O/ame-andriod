@@ -28,7 +28,8 @@ class AudioSessionCoordinator(
     private val pendingApprovalListen: PendingApprovalListen = PendingApprovalListen(),
     private val approvalListenGate: ApprovalListenGate = ApprovalListenGate(),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-    private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS
+    private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
+    private val amplitudeMonitor: AudioAmplitudeMonitor? = null
 ) {
 
     private sealed class PostSpeechAction {
@@ -59,6 +60,9 @@ class AudioSessionCoordinator(
 
     private val _transitionHistory = MutableStateFlow<List<AudioStateTransition>>(emptyList())
     val transitionHistory: StateFlow<List<AudioStateTransition>> = _transitionHistory.asStateFlow()
+
+    private val fallbackAmplitude = MutableStateFlow(0f)
+    val micRmsLevel: StateFlow<Float> = amplitudeMonitor?.rmsLevel ?: fallbackAmplitude.asStateFlow()
 
     // Serialized runtime bookkeeping guarded strictly by [executionLock].
     private var serviceActive = false
@@ -1261,6 +1265,9 @@ class AudioSessionCoordinator(
             _transitionHistory.value = (_transitionHistory.value + edge).takeLast(MAX_TRANSITION_HISTORY)
         }
         _state.value = target
+        if (micOwner == MicOwner.NONE) {
+            amplitudeMonitor?.reset()
+        }
         _snapshot.value = previous.copy(
             state = target,
             logicalOwner = logicalOwner,
