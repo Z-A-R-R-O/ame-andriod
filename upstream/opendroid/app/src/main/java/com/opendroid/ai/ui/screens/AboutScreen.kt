@@ -104,7 +104,7 @@ fun AboutScreen(
                             // transparent padding overflows into the Box's circle clip.
                             Image(
                                 painter = painterResource(id = R.drawable.bot),
-                                contentDescription = "OpenDroid app icon",
+                                contentDescription = "Ame app icon",
                                 modifier = Modifier.requiredSize(150.dp)
                             )
                         }
@@ -112,7 +112,7 @@ fun AboutScreen(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Text(
-                            text = "OpenDroid",
+                            text = "Ame",
                             fontSize = 28.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = TextPrimary,
@@ -122,7 +122,7 @@ fun AboutScreen(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         Text(
-                            text = "Autonomous AI Agent for Android",
+                            text = "Personal Android Intelligence",
                             fontSize = 14.sp,
                             color = AccentCyan,
                             fontWeight = FontWeight.Medium
@@ -150,7 +150,7 @@ fun AboutScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "WHAT IS OPENDROID?",
+                            text = "WHAT IS AME?",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -158,12 +158,10 @@ fun AboutScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "OpenDroid is an advanced autonomous AI assistant that runs directly on your Android device. " +
-                                    "It can understand natural language commands, create multi-step execution plans, and automate " +
-                                    "virtually any task on your phone — from sending messages and making calls to controlling " +
-                                    "system settings and managing files.\n\n" +
-                                    "Powered by your choice of LLM provider (Gemini, OpenAI, Claude, Groq, local Ollama, and more), " +
-                                    "OpenDroid combines intelligent planning with real device automation through Android's Accessibility framework.",
+                            text = "Ame is a personal Android intelligence designed to assist Zarro through context awareness, " +
+                                    "multi-step planning, and privacy-respecting device automation.\n\n" +
+                                    "Built on the open-source OpenDroid v1.0.9 foundation and powered by configurable LLM providers, " +
+                                    "Ame combines intelligent reasoning with Android Accessibility and voice interaction.",
                             fontSize = 13.sp,
                             color = TextPrimary,
                             lineHeight = 20.sp
@@ -293,7 +291,7 @@ fun AboutScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "OPEN SOURCE",
+                            text = "UPSTREAM ATTRIBUTION & LICENSE",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -301,7 +299,7 @@ fun AboutScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "OpenDroid is open source software. Contributions, bug reports, and feature requests are welcome.",
+                            text = "Ame builds upon OpenDroid v1.0.9 (Apache License 2.0). Original upstream notices and license are preserved.",
                             fontSize = 13.sp,
                             color = TextPrimary,
                             textAlign = TextAlign.Center,

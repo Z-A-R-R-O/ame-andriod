@@ -43,7 +43,6 @@ class OpenDroidNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val TAG = "NotifListener"
-        private const val OWN_PACKAGE = "com.opendroid.ai"
 
         private val EMAIL_PACKAGES = setOf(
             "com.google.android.gm",
@@ -78,8 +77,9 @@ class OpenDroidNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
 
-        // Skip our own notifications
-        if (sbn.packageName == OWN_PACKAGE) return
+        // Skip our own notifications regardless of applicationId.
+        val ownPackage = runCatching { applicationContext?.packageName ?: packageName }.getOrNull()
+        if (!ownPackage.isNullOrEmpty() && sbn.packageName == ownPackage) return
 
         // Skip ongoing/system notifications (progress bars, media controls, etc.)
         val notification = sbn.notification ?: return

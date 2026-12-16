@@ -83,8 +83,8 @@ test -s app/build/outputs/apk/debug/app-debug.apk
 df -h . > "$diagnostics/storage-before.txt"
 wait_for_foreground_ready
 timeout 30s adb install -r app/build/outputs/apk/debug/app-debug.apk
-timeout 20s adb shell pm path com.opendroid.aiagent
-timeout 30s adb shell monkey -p com.opendroid.aiagent -c android.intent.category.LAUNCHER 1
-wait_for_app_alive com.opendroid.aiagent
+timeout 20s adb shell pm path com.zarro.ame
+timeout 30s adb shell monkey -p com.zarro.ame -c android.intent.category.LAUNCHER 1
+wait_for_app_alive com.zarro.ame
 wait_for_foreground_ready
 timeout 30m ./gradlew :app:connectedDebugAndroidTest --max-workers=2 ${GRADLE_EXTRA_ARGS:+"$GRADLE_EXTRA_ARGS"} --stacktrace
