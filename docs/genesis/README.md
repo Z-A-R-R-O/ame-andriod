@@ -40,6 +40,10 @@ The pinned test fixture creates a new temporary directory inside `produceFile`; 
 
 Emulator jobs now build app and instrumentation APKs before booting the emulator, stop Gradle before boot, limit Gradle workers, and record memory/storage. This reduces concurrent load; runner shutdown cause and API 36 qualification remain unverified. CI now uses the Genesis branch push trigger only (plus manual dispatch where available), ignores documentation-only pushes, and uses a new non-cancelling concurrency group to avoid restarting the existing run or duplicating future PR/push runs. No test result is claimed for these changes.
 
+### Fixture experiment checkout correction
+
+[Run 49755025293](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49755025293) at `97af186` started; its [fixture experiment job](https://github.com/Z-A-R-R-O/ame-andriod/actions/runs/49755025293/job/153275593010) failed before applying the fixture or running tests because the shallow checkout did not contain the pinned upstream commit. This is a CI setup error, not evidence for or against the fixture hypothesis. The experiment now uses full history (matching the original debug job), verifies the exact upstream commit tree against the previously recorded tree SHA, and verifies the imported subtree matches it. The patch anchor was checked against the committed fixture before pushing. The active original qualification run is not intentionally cancelled; the existing non-cancelling concurrency policy remains. No application code changed and no corrected test result is claimed.
+
 ## Provenance and import
 
 - Selected repository: `https://github.com/JMAN730/opendroid.git`, annotated tag `v1.0.9` (`11dd888d69e80e59a40a757af8ba07ddaa2c0fac`). Peeled source commit: `d2e5f32c82243b371c0cd6aafdb3a860b50e8f67`.

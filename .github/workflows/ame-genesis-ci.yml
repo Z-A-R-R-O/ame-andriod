@@ -40,7 +40,9 @@ jobs:
           uname -a
           java -version
           df -h .
-          test "$(git rev-parse HEAD:upstream/opendroid)" = "$(git rev-parse d2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree})"
+          upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
+          test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
+          test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
           sha256sum gradle/wrapper/gradle-wrapper.jar
           cat gradle/wrapper/gradle-wrapper.properties
           printf 'ANDROID_HOME=%s\n' "$ANDROID_HOME"
@@ -86,6 +88,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
         with:
           distribution: temurin
@@ -97,7 +101,9 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
       - name: Verify original source and prepare isolated fixture candidate
         run: |
-          test "$(git rev-parse HEAD:upstream/opendroid)" = "$(git rev-parse d2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree})"
+          upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
+          test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
+          test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
           python3 ../../.github/scripts/prepare-autoreply-fixture.py
           git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
           echo "Experimental test fixture only; production and committed upstream source unchanged." >> "$GITHUB_STEP_SUMMARY"
