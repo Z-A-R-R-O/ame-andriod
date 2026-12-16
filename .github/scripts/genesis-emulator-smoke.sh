@@ -11,10 +11,12 @@ capture_diagnostics() {
 }
 trap capture_diagnostics EXIT
 
-timeout 25m ./gradlew :app:assembleDebug --stacktrace
+test -s app/build/outputs/apk/debug/app-debug.apk
+free -h > "$diagnostics/memory-before.txt"
+df -h . > "$diagnostics/storage-before.txt"
 timeout 30s adb install -r app/build/outputs/apk/debug/app-debug.apk
 timeout 20s adb shell pm path com.opendroid.aiagent
 timeout 30s adb shell monkey -p com.opendroid.aiagent -c android.intent.category.LAUNCHER 1
 sleep 10
 timeout 15s adb shell pidof com.opendroid.aiagent
-timeout 30m ./gradlew :app:connectedDebugAndroidTest --stacktrace
+timeout 30m ./gradlew :app:connectedDebugAndroidTest --max-workers=2 --stacktrace

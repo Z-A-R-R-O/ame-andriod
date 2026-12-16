@@ -1,18 +1,19 @@
 name: AME Genesis original baseline
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [feat/ame-000-genesis]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ame-genesis-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ame-genesis-v2-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -94,20 +95,37 @@ jobs:
           cache-read-only: true
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Repeat targeted lifecycle test
+      - name: Verify original source and prepare isolated fixture candidate
+        run: |
+          test "$(git rev-parse HEAD:upstream/opendroid)" = "$(git rev-parse d2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree})"
+          python3 ../../.github/scripts/prepare-autoreply-fixture.py
+          git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
+          echo "Experimental test fixture only; production and committed upstream source unchanged." >> "$GITHUB_STEP_SUMMARY"
+      - name: Repeat corrected fixture without relaxing assertions
         run: |
           failed=0
+          mkdir -p ../../genesis-fixture-experiment
           for attempt in 1 2 3; do
-            echo "Attempt $attempt" >> "$GITHUB_STEP_SUMMARY"
-            ./gradlew :app:testDebugUnitTest --tests 'com.opendroid.ai.ui.screens.AutoReplySettingsScreenTest' --rerun-tasks --stacktrace || failed=1
+            echo "Candidate attempt $attempt" >> "$GITHUB_STEP_SUMMARY"
+            ./gradlew :app:testDebugUnitTest --rerun --tests 'com.opendroid.ai.ui.screens.AutoReplySettingsScreenTest' --stacktrace || failed=1
             python3 ../../.github/scripts/summarize-junit.py 'app/build/test-results/testDebugUnitTest/TEST-*.xml' "$GITHUB_STEP_SUMMARY"
+            mkdir -p "../../genesis-fixture-experiment/attempt-$attempt"
+            cp -r app/build/test-results/testDebugUnitTest/. "../../genesis-fixture-experiment/attempt-$attempt/" || failed=1
           done
           exit "$failed"
+      - name: Full candidate regression (only after all targeted repeats pass)
+        run: ./gradlew :app:testDebugUnitTest --rerun --stacktrace
+      - name: Summarize final candidate results
+        if: always()
+        run: python3 ../../.github/scripts/summarize-junit.py 'app/build/test-results/testDebugUnitTest/TEST-*.xml' "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: genesis-auto-reply-reproduction
-          path: upstream/opendroid/app/build/reports/tests/testDebugUnitTest/
+          name: genesis-auto-reply-fixture-experiment
+          path: |
+            genesis-fixture-experiment/
+            upstream/opendroid/app/build/test-results/testDebugUnitTest/
+            upstream/opendroid/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 14
 
@@ -164,6 +182,12 @@ jobs:
           cache-read-only: true
       - run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Prebuild app and test APK before starting emulator
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2 --stacktrace
+          ./gradlew --stop
+          free -h
+          df -h .
       - name: Check emulator acceleration
         run: |
           ls -l /dev/kvm || true
