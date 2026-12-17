@@ -206,7 +206,7 @@ class ProjectAliveQualificationTest {
         assertTrue(finished)
         assertEquals("Fallback should enqueue live Kokoro when clip unavailable", 0, recordedPrecomputed.size)
         assertTrue("Fallback must still enqueue spoken clauses", recordedClauses.isNotEmpty())
-        assertTrue(recordedClauses.any { it.contains("Zah-roo") })
+        assertTrue(recordedClauses.any { it.contains("Zah-roh") })
 
         // Verify Original White mode emits zero Expression assets and respects laughterFrequency = 0
         val origPlan = EmotionalAudioComposer.composePlan(

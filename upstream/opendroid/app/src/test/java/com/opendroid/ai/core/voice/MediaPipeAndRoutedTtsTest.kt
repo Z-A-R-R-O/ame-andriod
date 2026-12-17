@@ -23,7 +23,7 @@ class MediaPipeAndRoutedTtsTest {
         val input = "Hi Zarro, I'm Ame. Zenro and Ame's game in America works well for Zarro's plan."
         val prepared = SpokenTextPreparer.applyKokoroCustomPronunciations(input)
         assertEquals(
-            "Hi Zah-roo, I'm Ah-meh. Zen-roh and Ah-meh's game in America works well for Zah-roo's plan.",
+            "Hi Zah-roh, I'm Ah-meh. Zen-roh and Ah-meh's game in America works well for Zah-roh's plan.",
             prepared
         )
     }

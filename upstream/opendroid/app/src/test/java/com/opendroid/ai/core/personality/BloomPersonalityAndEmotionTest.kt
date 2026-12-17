@@ -183,13 +183,13 @@ class BloomPersonalityAndEmotionTest {
     @Test
     fun expressiveSpeechRenderer_preservesDisplayAndPronunciationsAndStripsTags() {
         val targetPhrases = listOf(
-            "Heyyy, Zarrooo!" to "Zah-roo",
+            "Heyyy, Zarrooo!" to "Zah-roh",
             "Awww, what happened?" to "Aww,",
             "Hmmmm, let me think." to "Mm,",
             "Yessss! We finally did it!" to "Yes!",
             "Ohhh, now I understand." to "Oh,",
             "Hehe, really?" to "Hehe,",
-            "Goodnighttt, Zarro." to "Goodnight, Zah-roo."
+            "Goodnighttt, Zarro." to "Goodnight, Zah-roh."
         )
 
         targetPhrases.forEach { (raw, expectedSubstring) ->
@@ -223,7 +223,7 @@ class BloomPersonalityAndEmotionTest {
         assertFalse(stripped.normalizedSpokenText.contains("softly"))
         assertFalse(stripped.normalizedSpokenText.contains("caring"))
         assertTrue(stripped.metadata.strippedInternalTagCount >= 3)
-        assertTrue(stripped.normalizedSpokenText.contains("Zah-roo"))
+        assertTrue(stripped.normalizedSpokenText.contains("Zah-roh"))
     }
 
     @Test

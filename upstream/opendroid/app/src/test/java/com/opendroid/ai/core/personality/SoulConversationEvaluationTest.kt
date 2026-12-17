@@ -449,7 +449,7 @@ class SoulConversationEvaluationTest {
             assertEquals(p, kokoroPlan.displayedText)
             assertFalse("Must never emit <laugh> to Kokoro", kokoroPlan.spokenText.contains("<laugh>"))
             assertFalse("Must never leak triple-letter glitches: ${kokoroPlan.spokenText}", Regex("""(\p{L})\1{2,}""").containsMatchIn(kokoroPlan.spokenText))
-            assertTrue("Must preserve Zah-roo when Zarro mentioned", !p.contains("Zarro") || kokoroPlan.spokenText.contains("Zah-roo"))
+            assertTrue("Must preserve Zah-roh when Zarro mentioned", !p.contains("Zarro") || kokoroPlan.spokenText.contains("Zah-roh"))
             assertTrue(kokoroPlan.segments.isNotEmpty())
         }
 

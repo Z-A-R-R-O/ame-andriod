@@ -32,11 +32,11 @@ Following the owner directive halting `TURBO DRIVE` real-time Chatterbox optimiz
 | Bundled Expression Asset Library | `0` assets | `19` WAVs + `manifest.json` (`837,724` bytes) | Curated offline 24 kHz library |
 | S24 `files/voice_models` storage | `1.8 GB` | `464 MB` | **`~1.38 GB` reclaimed** |
 | S24 `files/speech_models` storage | `931 MB` | `931 MB` | **100% preserved** |
-| Peak PSS Memory (benchmarked) | `~865 MB` (Chatterbox Q4F16) | `627.5 MB` (full sweep peak), `537.1 MB` after LiteRT GPU load | **`-237.5 MB`** |
-| First-Audio Latency (cached expression) | `8,400–15,800 ms` (Chatterbox) | **`18–34 ms` warm (`avg 25.3 ms`)** | Instant perceived response (`< 100 ms` passed) |
-| Sustained GPU Kokoro RTF | `4.24–6.11` (Chatterbox CPU) | **`0.322`** (`10.52s` audio in `3.38s`) | **`13x–19x` faster**, `< 0.7` passed |
+| Peak PSS Memory (benchmarked) | `~865 MB` (Chatterbox Q4F16) | `637.5 MB` (full sweep peak), `541.0 MB` after LiteRT GPU load | **`-227.5 MB`** |
+| First-Audio Latency (cached expression) | `8,400–15,800 ms` (Chatterbox) | **`57–85 ms` warm (`avg 74.3 ms`)** | Instant perceived response (`< 100 ms` passed) |
+| Sustained GPU Kokoro RTF | `4.24–6.11` (Chatterbox CPU) | **`0.505`** (`6.79s` audio in `3.43s`) | **`8.4x–12.1x` faster**, `< 0.7` passed |
 | AudioTrack Underruns (Hybrid) | — | **`0`** across all 4 live runs | Single continuous 24 kHz track |
-| Emergency Stop / Barge-In (`abort()`) | — | **`0.69 ms`** | `< 100 ms` passed |
+| Emergency Stop / Barge-In (`abort()`) | — | **`0.35 ms`** | `< 100 ms` passed |
 
 ---
 
@@ -62,17 +62,18 @@ Following the owner directive halting `TURBO DRIVE` real-time Chatterbox optimiz
   Includes new `ProjectAliveQualificationTest` covering legacy provider/profile migration (`CHATTERBOX_TURBO` -> `AUTO`, obsolete profile -> `ame_white`), cleanup safety preserving Kokoro + ASR models, SHA-256 verification of all 19 bundled assets, `<= 4 MB` LRU cache bounds, safety gate blocking laughter in `SAD`/`WORRIED`/`FOCUSED` turns, anti-repetition cooldown, path-traversal/corrupted/missing-asset graceful fallback, and 5-tier capability honesty.
 - **`./gradlew :app:lintDebug`**: Passed with **0 new issues** (`warningsAsErrors = true`).
 - **`./gradlew :app:assembleDebug :app:assembleRelease -PallowUnsignedRelease -PtargetAbi=arm64-v8a`**:
-  - Debug APK SHA-256: `449CAB332E288F38C1288308904010EB4C1EB7442BEFDC9044F83E97A82BF72B` (`126,906,704` bytes, `zipalign -c -P 16 4` exit `0`)
-  - Release Unsigned APK SHA-256: `972B08DEC26098005EC3AE0BECE5BA3C44479CA0C58C8CA03BC58158B368F8AF` (`81,869,850` bytes, `zipalign -c -P 16 4` exit `0`)
+  - Debug APK SHA-256: `D429DB2ED7D9BEB7EE2C59D77EC1254BFC2A937F56696677F9397E7B13646529` (`126,906,704` bytes, `zipalign -c -P 16 4` exit `0`)
+  - Release Unsigned APK SHA-256: `4F1803853EB22DC4D48E240E11BE490577B635DF879224BE6EB82629CBDCC725` (`81,869,850` bytes, `zipalign -c -P 16 4` exit `0`)
 
 ### Physical Galaxy S24 (`RZCX10CZKRZ`) Hardware Verification
-- **`ProjectAliveBenchmarkInstrumentedTest`**: **PASSED (`OK (1 test)`, 187.5s)**:
-  - `ASSET_LIB`: `19` assets cold-decoded in `45.64 ms`, warm cached lookup `0.296 ms`, cache `1,634 KB <= 4,096 KB`.
-  - `LITERT_GPU_READY`: OpenCL FP16 load `2,251 ms`.
-  - `LIVE_HYBRID_RUN`: Run 1=`142 ms`, Run 2=`34 ms`, Run 3=`24 ms`, Run 4=`18 ms` (avg warm cached `25.3 ms`, `0` underruns).
-  - `PURE_GPU_KOKORO_SHORT`: `1,042 ms` (`0` underruns); `PURE_GPU_KOKORO_WARM`: `1,250 ms` (`0` underruns).
-  - `BARGE_IN_ABORT`: `0.69 ms`.
-  - `SUSTAINED_GPU_KOKORO`: `3,382 ms` for `10,516 ms` audio (**RTF `0.322`**). Short 2–3 word remainder clause median RTF=`0.858` (amortized OpenCL launch overhead on very short fragments under `38.5–41.3°C` thermal load).
+- **`ProjectAliveBenchmarkInstrumentedTest`**: **PASSED (`OK (1 test)`, `209.8s`)**:
+  - `ASSET_LIB`: `19` assets cold-decoded in `33.55 ms`, warm cached lookup `0.357 ms`, cache `1,634 KB <= 4,096 KB`.
+  - `LITERT_GPU_READY`: OpenCL FP16 load `2,672 ms`.
+  - `LIVE_HYBRID_RUN`: Run 1=`173 ms`, Run 2=`57 ms`, Run 3=`85 ms`, Run 4=`81 ms` (avg warm cached `74.3 ms`, `0` underruns).
+  - `PURE_GPU_KOKORO_SHORT`: `1,056 ms` (`0` underruns); `PURE_GPU_KOKORO_WARM`: `1,227 ms` (`0` underruns).
+  - `BARGE_IN_ABORT`: `0.35 ms`.
+  - `SUSTAINED_GPU_KOKORO`: `3,429 ms` for `6,792 ms` audio (**RTF `0.505`**). Short 2–3 word remainder clause median RTF=`0.825` (`35.7–37.6°C`).
+  - Owner Name Pronunciation Correction: Updated `"Zah-roo"` → `"Zah-roh"` (`zarro z ˈ ɑ ɹ O` matching `zenro z ˈ ɛ n ɹ O`) in [SpokenTextPreparer.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/SpokenTextPreparer.kt), [ExpressiveSpeechRenderer.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/ExpressiveSpeechRenderer.kt), and [lexicon-ame-custom.txt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/assets/tts/lexicon-ame-custom.txt) so Ame says `"Zarro"` (`/oʊ/`) instead of `"Zaru"` (`/u/`).
 - **`SherpaKokoroTtsInstrumentedTest`**: **PASSED (`OK (1 test)`)**.
 - **`FlashFlowQualificationInstrumentedTest`**: **PASSED (`OK (2 tests)`, `451.9s`)** post-cleanup (`benchmarkKokoroAfHeartThreadingAndProvidersOnS24` + 30-turn end-to-end `GTCRN -> Zipformer/Omnilingual -> FLASH -> Kokoro af_heart -> FLOW` pipeline).
 - **Audition Sample Verification (`C:\Ame\pulse-evidence\alive\final_samples\`)**:

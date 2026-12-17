@@ -46,10 +46,10 @@ data class RenderedSpeechUtterance(
  * - Preserves [displayedText] faithfully for UI readability (including natural expressive spelling).
  * - Strips internal emotion/stage directives (`[calm]`, `(softly)`, `<emotion>`, `<pause/>`, `[laugh]`)
  *   so raw directive markup is NEVER spoken literally aloud.
- * - Uses smooth, Kokoro-eSpeak-verified phonetic forms (`Thank yoou,`, `so cuute`, `Zah-roo,`)
+ * - Uses smooth, Kokoro-eSpeak-verified phonetic forms (`Thank yoou,`, `so cuute`, `Zah-roh,`)
  *   while avoiding known eSpeak distortions observed during pilot benchmarks
  *   (`Aaww` -> "I owe", `Hmm-mm` -> "Hello", `Hmm.` -> "Hamilton", `Ooh` -> "You").
- * - Enforces custom name pronunciations (`Zarro` = `Zah-roo`, `Ame` = `Ah-meh`, `Zenro` = `Zen-roh`).
+ * - Enforces custom name pronunciations (`Zarro` = `Zah-roh`, `Ame` = `Ah-meh`, `Zenro` = `Zen-roh`).
  */
 object ExpressiveSpeechRenderer {
 
@@ -75,7 +75,7 @@ object ExpressiveSpeechRenderer {
     private val EXPRESSIVE_SPEECH_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Hey,",
         Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hi,",
-        Regex("""\bz+a+r+o{2,}\b""", RegexOption.IGNORE_CASE) to "Zah-roo",
+        Regex("""\bz+a+r+o{2,}\b""", RegexOption.IGNORE_CASE) to "Zah-roh",
         Regex("""\bame+e+\b""", RegexOption.IGNORE_CASE) to "Ah-meh",
         Regex("""\ba+w{2,}\b""", RegexOption.IGNORE_CASE) to "Aww,",
         Regex("""\bo+h{2,}\b""", RegexOption.IGNORE_CASE) to "Oh,",

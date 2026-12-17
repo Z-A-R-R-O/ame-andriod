@@ -235,7 +235,7 @@ class ProjectAliveBenchmarkInstrumentedTest {
             onCompleted = {}
         )!!
         val tPureShort0 = SystemClock.elapsedRealtimeNanos()
-        pureShortSession.enqueueClause("Hey Zah-roo, I am right here!")
+        pureShortSession.enqueueClause("Hey Zah-roh, I am right here!")
         pureShortSession.finish()
         assertTrue(pureShortSession.awaitCompletion(25_000L))
         val pureShortFirstMs = ((pureShortStartedAtNs - tPureShort0).coerceAtLeast(0L)) / 1_000_000L
@@ -278,7 +278,7 @@ class ProjectAliveBenchmarkInstrumentedTest {
 
         // Sustained natural conversational paragraph to measure steady-state GPU RTF vs short-clause RTF
         val sustainedRes = liteRtEngine.synthesizePcmForBenchmark(
-            text = "Hey Zah-roo, everything on your Galaxy S24 is running locally with GPU acceleration and natural pacing, so you can talk to me smoothly without relying on the cloud.",
+            text = "Hey Zah-roh, everything on your Galaxy S24 is running locally with GPU acceleration and natural pacing, so you can talk to me smoothly without relying on the cloud.",
             profile = KokoroVoiceProfile.AME_WHITE,
             speakingRate = 0.96f,
             preferGpu = true
