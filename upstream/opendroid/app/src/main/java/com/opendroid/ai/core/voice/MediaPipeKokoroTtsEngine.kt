@@ -305,6 +305,57 @@ class MediaPipeKokoroTtsEngine(
         return true
     }
 
+    internal fun synthesizePcmForBenchmark(
+        text: String,
+        profile: KokoroVoiceProfile = KokoroVoiceProfile.AME_WHITE,
+        speakingRate: Float = KokoroModelSpec.DEFAULT_SPEED,
+        preferGpu: Boolean = true
+    ): Result<KokoroSynthesisBenchmarkResult> = synchronized(engineLock) {
+        val loaded = ensureLoaded(preferGpu = preferGpu, speakingRate = speakingRate)
+        if (loaded.isFailure) return Result.failure(loaded.exceptionOrNull()!!)
+        val engine = bridge ?: return Result.failure(IllegalStateException("LiteRT Kokoro bridge unavailable"))
+        val t0 = SystemClock.elapsedRealtime()
+        val chunks = ArrayList<FloatArray>()
+        var totalSamples = 0
+        var sr = cachedSampleRateHz
+        val cleaned = SpokenTextPreparer.applyKokoroCustomPronunciations(text).trim()
+        engine.synthesizeStream(cleaned, profile.speakerKey) { raw, chunkSr ->
+            if (chunkSr > 0) sr = chunkSr
+            val trimmed = trimChunkEdges(raw, sr)
+            if (trimmed.isNotEmpty()) {
+                chunks.add(trimmed)
+                totalSamples += trimmed.size
+            }
+            true
+        }
+        val synthMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+        val merged = FloatArray(totalSamples)
+        var offset = 0
+        var peak = 0f
+        for (c in chunks) {
+            System.arraycopy(c, 0, merged, offset, c.size)
+            offset += c.size
+            for (s in c) {
+                val a = abs(s)
+                if (a > peak) peak = a
+            }
+        }
+        val audioMs = if (sr > 0) (totalSamples * 1000L) / sr else 0L
+        val rtf = if (audioMs > 0L) synthMs.toFloat() / audioMs.toFloat() else 0f
+        Result.success(
+            KokoroSynthesisBenchmarkResult(
+                loadMs = loadDurationMsInternal,
+                synthesisMs = synthMs,
+                sampleRateHz = sr,
+                sampleCount = totalSamples,
+                audioDurationMs = audioMs,
+                realTimeFactor = rtf,
+                peakAmplitude = peak,
+                samples = merged
+            )
+        )
+    }
+
     private fun openSessionInternal(
         voiceKey: String,
         speed: Float,
@@ -863,10 +914,15 @@ class MediaPipeKokoroTtsEngine(
             voiceId: String,
             onChunk: (FloatArray, Int) -> Boolean
         ) {
+            val resolvedLocale = when {
+                voiceId.startsWith("bf_", ignoreCase = true) ||
+                    voiceId.startsWith("bm_", ignoreCase = true) -> "en-GB"
+                else -> "en-US"
+            }
             runBlocking {
                 tts.synthesizeStream(
                     text = text,
-                    options = SynthesisOptions(voiceId = voiceId, locale = "en-US")
+                    options = SynthesisOptions(voiceId = voiceId, locale = resolvedLocale)
                 ).collect { chunk ->
                     if (!onChunk(chunk.samples, chunk.sampleRateHz)) {
                         tts.cancel()

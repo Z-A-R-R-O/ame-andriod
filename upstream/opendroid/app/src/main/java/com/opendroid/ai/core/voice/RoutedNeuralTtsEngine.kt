@@ -58,14 +58,16 @@ class RoutedNeuralTtsEngine(
 
     override fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean =
         when (architecture) {
-            TtsModelArchitecture.KITTEN_V0_8 -> sherpaEngine.isArchitectureAvailable(architecture)
+            TtsModelArchitecture.KITTEN_V0_8,
+            TtsModelArchitecture.SUPERTONIC_3 -> sherpaEngine.isArchitectureAvailable(architecture)
             TtsModelArchitecture.KOKORO_82M ->
                 liteRtEngine.isModelAvailable() || sherpaEngine.isArchitectureAvailable(architecture)
         }
 
     override fun warmUp(architecture: TtsModelArchitecture) {
         when (architecture) {
-            TtsModelArchitecture.KITTEN_V0_8 -> {
+            TtsModelArchitecture.KITTEN_V0_8,
+            TtsModelArchitecture.SUPERTONIC_3 -> {
                 if (liteRtEngine.isLoaded) liteRtEngine.unload()
                 sherpaEngine.warmUp(architecture)
             }
@@ -102,7 +104,9 @@ class RoutedNeuralTtsEngine(
         onPlaybackStarted: (() -> Unit)?,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? {
-        if (profile.architecture == TtsModelArchitecture.KITTEN_V0_8) {
+        if (profile.architecture == TtsModelArchitecture.KITTEN_V0_8 ||
+            profile.architecture == TtsModelArchitecture.SUPERTONIC_3
+        ) {
             switchDelegateTo(sherpaEngine)
             return sherpaEngine.openStreamingSessionForProfile(
                 profile = profile,

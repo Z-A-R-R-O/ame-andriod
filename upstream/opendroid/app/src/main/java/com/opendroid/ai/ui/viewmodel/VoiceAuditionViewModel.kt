@@ -1,0 +1,309 @@
+package com.opendroid.ai.ui.viewmodel
+
+import android.os.SystemClock
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.opendroid.ai.core.voice.ActiveSpeechBackend
+import com.opendroid.ai.core.voice.AsrConfidenceLevel
+import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.voice.AuditionPrompt
+import com.opendroid.ai.core.voice.AuditionRating
+import com.opendroid.ai.core.voice.BlindAuditionSlot
+import com.opendroid.ai.core.voice.ExpressiveSpeechRenderer
+import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
+import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
+import com.opendroid.ai.core.voice.SpeechModelId
+import com.opendroid.ai.core.voice.SpeechUnderstandingEngine
+import com.opendroid.ai.core.voice.SpeechUnderstandingInput
+import com.opendroid.ai.core.voice.TtsModelArchitecture
+import com.opendroid.ai.core.voice.VoiceAuditionCatalog
+import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.voice.VoiceModelAvailability
+import com.opendroid.ai.core.voice.VoiceModelManager
+import com.opendroid.ai.core.voice.VoiceOutputProvider
+import com.opendroid.ai.data.models.LLMConfig
+import com.opendroid.ai.data.repository.SettingsRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class LiveMicTestTrial(
+    val id: Long,
+    val modelLabel: String,
+    val gtcrnEnabled: Boolean,
+    val audioSourceLabel: String,
+    val rawTranscript: String,
+    val normalizedTranscript: String,
+    val detectedLanguage: String,
+    val inferenceMs: Long,
+    val audioDurationMs: Long,
+    val rmsDb: Float,
+    val snrDb: Float,
+    val vadSegments: Int,
+    val usedSecondary: Boolean,
+    val confidenceLevel: AsrConfidenceLevel,
+    val markedAccurate: Boolean? = null
+)
+
+@HiltViewModel
+class VoiceAuditionViewModel @Inject constructor(
+    private val settingsRepository: SettingsRepository,
+    private val voiceModelManager: VoiceModelManager,
+    private val audioCoordinator: AudioSessionCoordinator,
+    private val routedSpeechEngine: RoutedSpeechRecognitionEngine
+) : ViewModel() {
+
+    val config: StateFlow<LLMConfig> = settingsRepository.llmConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), LLMConfig())
+
+    private val _selectedPrompt = MutableStateFlow(VoiceAuditionCatalog.PROMPTS.first())
+    val selectedPrompt: StateFlow<AuditionPrompt> = _selectedPrompt.asStateFlow()
+
+    private val _customPromptText = MutableStateFlow("")
+    val customPromptText: StateFlow<String> = _customPromptText.asStateFlow()
+
+    private val _blindDeck = MutableStateFlow<List<BlindAuditionSlot>>(emptyList())
+    val blindDeck: StateFlow<List<BlindAuditionSlot>> = _blindDeck.asStateFlow()
+
+    private val _revealIdentities = MutableStateFlow(false)
+    val revealIdentities: StateFlow<Boolean> = _revealIdentities.asStateFlow()
+
+    private val _ratings = MutableStateFlow<Map<String, AuditionRating>>(emptyMap())
+    val ratings: StateFlow<Map<String, AuditionRating>> = _ratings.asStateFlow()
+
+    private val _activeAuditionCode = MutableStateFlow<String?>(null)
+    val activeAuditionCode: StateFlow<String?> = _activeAuditionCode.asStateFlow()
+
+    private val _preferredWinnerCode = MutableStateFlow<String?>(null)
+    val preferredWinnerCode: StateFlow<String?> = _preferredWinnerCode.asStateFlow()
+
+    private val _appliedStatusMessage = MutableStateFlow<String?>(null)
+    val appliedStatusMessage: StateFlow<String?> = _appliedStatusMessage.asStateFlow()
+
+    private val _isRecordingLiveMic = MutableStateFlow(false)
+    val isRecordingLiveMic: StateFlow<Boolean> = _isRecordingLiveMic.asStateFlow()
+
+    private val _liveMicPartial = MutableStateFlow("")
+    val liveMicPartial: StateFlow<String> = _liveMicPartial.asStateFlow()
+
+    private val _liveMicTrials = MutableStateFlow<List<LiveMicTestTrial>>(emptyList())
+    val liveMicTrials: StateFlow<List<LiveMicTestTrial>> = _liveMicTrials.asStateFlow()
+
+    private val _liveMicError = MutableStateFlow<String?>(null)
+    val liveMicError: StateFlow<String?> = _liveMicError.asStateFlow()
+
+    private var activeDictationToken: Long? = null
+    private var activeAuditionStartMs: Long = 0L
+    private var lastPlayedBlindCode: String? = null
+    private val understandingEngine = SpeechUnderstandingEngine()
+
+    init {
+        refreshDeck()
+        viewModelScope.launch {
+            audioCoordinator.snapshot.collect { snap ->
+                if (snap.state != AudioSessionState.SPEAKING && _activeAuditionCode.value != null) {
+                    val finishedCode = _activeAuditionCode.value
+                    val totalMs = (SystemClock.elapsedRealtime() - activeAuditionStartMs).coerceAtLeast(0L)
+                    if (finishedCode != null) {
+                        val existing = _ratings.value[finishedCode] ?: AuditionRating(finishedCode)
+                        _ratings.value = _ratings.value + (finishedCode to existing.copy(lastLatencyMs = totalMs))
+                    }
+                    _activeAuditionCode.value = null
+                }
+            }
+        }
+    }
+
+    fun refreshDeck(shuffleSeed: Int = 42) {
+        viewModelScope.launch(Dispatchers.IO) {
+            voiceModelManager.refreshAvailability()
+            val hasKokoro = voiceModelManager.validateLiteRtGpuInstalled() is VoiceModelAvailability.Installed ||
+                voiceModelManager.validateLiteRtCpuInstalled() is VoiceModelAvailability.Installed ||
+                voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
+            val hasSupertonic = voiceModelManager.validateSupertonicInstalled() is VoiceModelAvailability.Installed
+            val hasKitten = voiceModelManager.validateKittenInstalled() is VoiceModelAvailability.Installed
+
+            val available = VoiceAuditionCatalog.AUDITION_CANDIDATES.filter { profile ->
+                when (profile.architecture) {
+                    TtsModelArchitecture.KOKORO_82M -> hasKokoro
+                    TtsModelArchitecture.SUPERTONIC_3 -> hasSupertonic
+                    TtsModelArchitecture.KITTEN_V0_8 -> hasKitten
+                }
+            }
+            _blindDeck.value = VoiceAuditionCatalog.buildBlindDeck(available, shuffleSeed = shuffleSeed)
+        }
+    }
+
+    fun selectPrompt(prompt: AuditionPrompt) {
+        _selectedPrompt.value = prompt
+    }
+
+    fun updateCustomPromptText(text: String) {
+        _customPromptText.value = text
+    }
+
+    fun toggleRevealIdentities(reveal: Boolean) {
+        _revealIdentities.value = reveal
+    }
+
+    fun auditionSlot(slot: BlindAuditionSlot) {
+        if (_activeAuditionCode.value == slot.blindCode) {
+            audioCoordinator.stopSpeaking()
+            _activeAuditionCode.value = null
+            return
+        }
+        val phrase = _customPromptText.value.trim().ifEmpty { _selectedPrompt.value.text }
+        val rendered = ExpressiveSpeechRenderer.render(
+            rawResponseText = phrase,
+            forKokoroBackend = false,
+            enableNativeExpressionTags = slot.supportsNativeTags
+        )
+        _activeAuditionCode.value = slot.blindCode
+        lastPlayedBlindCode = slot.blindCode
+        activeAuditionStartMs = SystemClock.elapsedRealtime()
+        audioCoordinator.previewLocalVoice(
+            voiceName = slot.profile.speakerKey,
+            sampleText = rendered.normalizedSpokenText.ifBlank { phrase }
+        )
+    }
+
+    fun stopAudition() {
+        audioCoordinator.stopSpeaking()
+        _activeAuditionCode.value = null
+    }
+
+    fun setRating(blindCode: String, stars: Int) {
+        val current = _ratings.value[blindCode] ?: AuditionRating(blindCode)
+        _ratings.value = _ratings.value + (blindCode to current.copy(stars = stars.coerceIn(1, 5)))
+    }
+
+    fun selectPreferredWinner(blindCode: String) {
+        _preferredWinnerCode.value = blindCode
+        _appliedStatusMessage.value = null
+    }
+
+    /** Explicitly saves Zarro's chosen audition winner; never auto-switches without tapping this button. */
+    fun applyChosenVoiceAsDefault(slot: BlindAuditionSlot) {
+        viewModelScope.launch {
+            val nextProvider = when (slot.profile.architecture) {
+                TtsModelArchitecture.KOKORO_82M -> VoiceOutputProvider.KOKORO_NEURAL
+                TtsModelArchitecture.SUPERTONIC_3 -> VoiceOutputProvider.SUPERTONIC_NEURAL
+                TtsModelArchitecture.KITTEN_V0_8 -> VoiceOutputProvider.KITTEN_FAST
+            }
+            settingsRepository.updateConfig { cur ->
+                cur.copy(
+                    voiceOutputProvider = nextProvider,
+                    voiceProfileId = slot.profile.id
+                )
+            }
+            _appliedStatusMessage.value = "Saved ${slot.profile.displayName} as your active voice."
+        }
+    }
+
+    fun updateSpeechModel(modelId: SpeechModelId) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(speechModelId = modelId) }
+        }
+    }
+
+    fun updateGtcrn(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(enableNeuralNoiseSuppression = enabled) }
+        }
+    }
+
+    fun updateAudioSourceMode(mode: VoiceInputSourceMode) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(voiceInputSourceMode = mode) }
+        }
+    }
+
+    fun updateSpeechLanguage(code: String) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(speechLanguageCode = code) }
+        }
+    }
+
+    fun startOrStopLiveMicTrial() {
+        if (_isRecordingLiveMic.value) {
+            val token = activeDictationToken
+            activeDictationToken = null
+            audioCoordinator.cancelDictation(token)
+            _isRecordingLiveMic.value = false
+            return
+        }
+        _liveMicError.value = null
+        _liveMicPartial.value = "Listening..."
+        _isRecordingLiveMic.value = true
+
+        val currentCfg = config.value
+        activeDictationToken = audioCoordinator.startDictation(
+            onPartialResult = { partial ->
+                _liveMicPartial.value = partial
+            },
+            onResult = { finalText ->
+                _isRecordingLiveMic.value = false
+                _liveMicPartial.value = ""
+                activeDictationToken = null
+
+                val res = routedSpeechEngine.lastTranscriptResult.value
+                val rawText = res?.originalRawText?.ifBlank { finalText } ?: finalText
+                val understood = understandingEngine.understand(
+                    SpeechUnderstandingInput(
+                        rawTranscript = rawText,
+                        alternativeTranscript = res?.alternativeText,
+                        detectedLanguage = res?.detectedLanguage.orEmpty(),
+                        preferredLanguage = currentCfg.speechLanguageCode,
+                        confidenceSignal = res?.confidenceSignal,
+                        personalDictionary = PersonalDictionaryDefaults.resolveEntries(currentCfg.personalDictionary),
+                        learnedCorrections = currentCfg.learnedSpeechCorrections,
+                        legacyCustomVocabulary = currentCfg.speechCustomVocabulary
+                    )
+                )
+                val diag = res?.inputDiagnostics
+                val trial = LiveMicTestTrial(
+                    id = System.currentTimeMillis(),
+                    modelLabel = diag?.modelIdUsed?.ifBlank { currentCfg.speechModelId.id } ?: currentCfg.speechModelId.id,
+                    gtcrnEnabled = diag?.neuralDenoiserActive ?: currentCfg.enableNeuralNoiseSuppression,
+                    audioSourceLabel = diag?.audioSourceLabel?.ifBlank { currentCfg.voiceInputSourceMode.label }
+                        ?: currentCfg.voiceInputSourceMode.label,
+                    rawTranscript = rawText,
+                    normalizedTranscript = understood.normalizedTranscript,
+                    detectedLanguage = res?.detectedLanguage.orEmpty(),
+                    inferenceMs = res?.inferenceMs ?: 0L,
+                    audioDurationMs = res?.audioDurationMs ?: 0L,
+                    rmsDb = diag?.rmsDb ?: Float.NEGATIVE_INFINITY,
+                    snrDb = diag?.estimatedSnrDb ?: 0f,
+                    vadSegments = diag?.vadSegmentCount ?: 0,
+                    usedSecondary = res?.usedSecondaryPass ?: false,
+                    confidenceLevel = res?.confidenceSignal?.level ?: AsrConfidenceLevel.UNKNOWN
+                )
+                _liveMicTrials.value = listOf(trial) + _liveMicTrials.value.take(29)
+            },
+            onError = { err ->
+                _isRecordingLiveMic.value = false
+                _liveMicPartial.value = ""
+                activeDictationToken = null
+                _liveMicError.value = err
+            }
+        )
+    }
+
+    fun markTrialAccuracy(trialId: Long, accurate: Boolean) {
+        _liveMicTrials.value = _liveMicTrials.value.map {
+            if (it.id == trialId) it.copy(markedAccurate = accurate) else it
+        }
+    }
+
+    fun clearLiveMicTrials() {
+        _liveMicTrials.value = emptyList()
+    }
+}

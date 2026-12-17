@@ -184,6 +184,9 @@ class SettingsViewModel private constructor(
     val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> =
         voiceModelManager?.liteRtDownloadProgress ?: MutableStateFlow(null)
 
+    val supertonicVoiceAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.supertonicAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
     private val _voiceModelError = MutableStateFlow<String?>(null)
     val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
 

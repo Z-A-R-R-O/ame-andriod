@@ -165,6 +165,12 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/test/java/com/opendroid/ai/core/voice/SpeechUnderstandingAndHear2Test.kt",
         "app/src/test/java/com/opendroid/ai/core/personality/BloomPersonalityAndEmotionTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/BloomHear2BenchmarkInstrumentedTest.kt",
+        # Operation WHITE IV x BLOOM (Expressive Voice Candidates & Blind Voice Audition Studio)
+        "app/src/main/java/com/opendroid/ai/core/voice/VoiceAuditionCatalog.kt",
+        "app/src/main/java/com/opendroid/ai/ui/viewmodel/VoiceAuditionViewModel.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/VoiceAuditionScreen.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/White4VoiceAndExpressionTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/White4BenchmarkInstrumentedTest.kt",
         # Local build-speed & hardware optimization
         "gradle.properties",
     }

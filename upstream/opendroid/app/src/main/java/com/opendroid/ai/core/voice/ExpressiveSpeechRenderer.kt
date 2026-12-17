@@ -11,7 +11,8 @@ data class SpeechDeliveryMetadata(
     val personalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY,
     val expressivenessIntensity: Float = 0.65f,
     val clausePauseHintMs: Int = 0,
-    val strippedInternalTagCount: Int = 0
+    val strippedInternalTagCount: Int = 0,
+    val usedNativeExpressionTags: Boolean = false
 )
 
 /**
@@ -62,6 +63,9 @@ object ExpressiveSpeechRenderer {
 
     // Catch-all smoothing for arbitrary 3+ repeated trailing letters (e.g. "pleaseee" -> "please", "noooo" -> "no")
     // while keeping English double letters intact.
+    private val SUPERTONIC_LAUGH_CUE = Regex("""\b(?:he+he+|ha+ha+|hehehe|hahaha)\b[,!\s]*""", RegexOption.IGNORE_CASE)
+    private val SUPERTONIC_SIGH_CUE = Regex("""\ba+w{2,}\b[,.\s]*""", RegexOption.IGNORE_CASE)
+    private val SUPERTONIC_BREATH_CUE = Regex("""\bh+m{2,}\b[,.\s]*""", RegexOption.IGNORE_CASE)
     private val TRIPLE_LETTER_RUN = Regex("""(\p{L})\1{2,}""")
     private val REDUNDANT_PUNCT = Regex("""([,!?.])\1+""")
     private val COMMA_PERIOD_FIX = Regex(""",+\s*([!?.])""")
@@ -73,7 +77,8 @@ object ExpressiveSpeechRenderer {
         emotion: TentativeEmotion = TentativeEmotion.NEUTRAL,
         personalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY,
         expressivenessIntensity: Float = 0.65f,
-        forKokoroBackend: Boolean = true
+        forKokoroBackend: Boolean = true,
+        enableNativeExpressionTags: Boolean = false
     ): RenderedSpeechUtterance {
         if (rawResponseText.isBlank()) {
             return RenderedSpeechUtterance(
@@ -100,7 +105,23 @@ object ExpressiveSpeechRenderer {
         val cleanDisplay = stripTags(rawResponseText)
         var spoken = SpokenTextPreparer.prepareForSpeech(cleanDisplay)
 
-        // Normalize expressive elongated spellings so Kokoro af_heart speaks fluidly without G2P stutters.
+        var emittedNativeTag = false
+        if (enableNativeExpressionTags && expressivenessIntensity >= 0.25f) {
+            if (SUPERTONIC_LAUGH_CUE.containsMatchIn(spoken)) {
+                spoken = SUPERTONIC_LAUGH_CUE.replaceFirst(spoken, "<laugh> ")
+                emittedNativeTag = true
+            }
+            if (SUPERTONIC_SIGH_CUE.containsMatchIn(spoken)) {
+                spoken = SUPERTONIC_SIGH_CUE.replaceFirst(spoken, "<sigh> ")
+                emittedNativeTag = true
+            }
+            if (SUPERTONIC_BREATH_CUE.containsMatchIn(spoken)) {
+                spoken = SUPERTONIC_BREATH_CUE.replaceFirst(spoken, "<breath> ")
+                emittedNativeTag = true
+            }
+        }
+
+        // Normalize expressive elongated spellings so G2P speaks fluidly without stutters.
         for ((pattern, replacement) in EXPRESSIVE_SPEECH_RULES) {
             spoken = pattern.replace(spoken, replacement)
         }
@@ -127,7 +148,7 @@ object ExpressiveSpeechRenderer {
         spoken = REDUNDANT_PUNCT.replace(spoken) { it.groupValues[1] }
         spoken = spoken.replace(MULTI_SPACE, " ").trim()
 
-        if (forKokoroBackend && spoken.isNotEmpty()) {
+        if ((forKokoroBackend || enableNativeExpressionTags) && spoken.isNotEmpty()) {
             spoken = SpokenTextPreparer.applyKokoroCustomPronunciations(spoken)
         }
 
@@ -145,7 +166,8 @@ object ExpressiveSpeechRenderer {
                 personalityMode = personalityMode,
                 expressivenessIntensity = expressivenessIntensity.coerceIn(0f, 1f),
                 clausePauseHintMs = pauseHintMs,
-                strippedInternalTagCount = tagCount
+                strippedInternalTagCount = tagCount,
+                usedNativeExpressionTags = emittedNativeTag
             )
         )
     }

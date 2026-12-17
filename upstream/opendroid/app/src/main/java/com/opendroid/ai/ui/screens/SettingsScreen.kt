@@ -128,6 +128,7 @@ enum class SettingsCategory(
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateToBenchmark: () -> Unit,
+    onNavigateToVoiceAudition: () -> Unit = {},
     onNavigateToPrivacyPolicy: () -> Unit = {},
     onNavigateToTermsOfUse: () -> Unit = {},
     onNavigateToHelpCenter: () -> Unit = {},
@@ -158,6 +159,7 @@ fun SettingsScreen(
     val kittenDownloadProgress by viewModel.kittenDownloadProgress.collectAsState()
     val liteRtGpuAvailability by viewModel.liteRtGpuAvailability.collectAsState()
     val liteRtDownloadProgress by viewModel.liteRtDownloadProgress.collectAsState()
+    val supertonicVoiceAvailability by viewModel.supertonicVoiceAvailability.collectAsState()
     val voiceModelError by viewModel.voiceModelError.collectAsState()
     val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
@@ -2124,6 +2126,43 @@ fun SettingsScreen(
 
             // Signature Voice (Operation White: Kokoro-82M INT8 + Verified Device Fallback Previews)
             if (selectedCategory == SettingsCategory.VOICE) {
+            if (BuildConfig.DEBUG) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, AccentCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .clickable { onNavigateToVoiceAudition() },
+                    colors = CardDefaults.cardColors(containerColor = CardBackground)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Voice Audition Studio (Dev)",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentCyan
+                            )
+                            Text(
+                                text = "Blind Kokoro vs Supertonic 3 (<laugh>/<sigh>) comparison & HEAR II live mic tester",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowRight,
+                            contentDescription = "Open Voice Audition Studio",
+                            tint = AccentCyan
+                        )
+                    }
+                }
+            }
+            }
             item {
                 Card(
                     modifier = Modifier
@@ -2138,6 +2177,7 @@ fun SettingsScreen(
                         val isKokoroReady = voiceModelAvailability is VoiceModelAvailability.Installed
                         val isLiteRtGpuReady = liteRtGpuAvailability is VoiceModelAvailability.Installed
                         val isKittenReady = kittenVoiceAvailability is VoiceModelAvailability.Installed
+                        val isSupertonicReady = supertonicVoiceAvailability is VoiceModelAvailability.Installed
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2327,8 +2367,9 @@ fun SettingsScreen(
                             val selected = config.voiceProfileId == profile.id
                             val previewing = previewingVoiceKey == profile.id
                             val profileReady = when (profile.architecture) {
-                                TtsModelArchitecture.KOKORO_82M -> isKokoroReady
+                                TtsModelArchitecture.KOKORO_82M -> isKokoroReady || isLiteRtGpuReady
                                 TtsModelArchitecture.KITTEN_V0_8 -> isKittenReady
+                                TtsModelArchitecture.SUPERTONIC_3 -> isSupertonicReady
                             }
                             Row(
                                 modifier = Modifier
@@ -3327,6 +3368,7 @@ fun SettingsScreen(
                                 listOf(
                                     VoiceOutputProvider.AUTO to "Auto",
                                     VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
+                                    VoiceOutputProvider.SUPERTONIC_NEURAL to "Supertonic 3",
                                     VoiceOutputProvider.KITTEN_FAST to "Quick",
                                     VoiceOutputProvider.LOCAL_ANDROID to "Device",
                                     VoiceOutputProvider.ELEVENLABS to "Cloud"

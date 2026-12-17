@@ -95,6 +95,7 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
 enum class VoiceOutputProvider(val label: String) {
     AUTO("Auto (Ame White Offline)"),
     KITTEN_FAST("Ame Quick (Kitten v0.8 Fast)"),
+    SUPERTONIC_NEURAL("Supertonic 3 (Expressive Tags)"),
     KOKORO_NEURAL("Ame White (Kokoro Neural)"),
     LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")

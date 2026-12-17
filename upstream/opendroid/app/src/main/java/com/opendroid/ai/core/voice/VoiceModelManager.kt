@@ -18,14 +18,14 @@ import java.security.MessageDigest
 
 enum class TtsModelArchitecture {
     KOKORO_82M,
-    KITTEN_V0_8
+    KITTEN_V0_8,
+    SUPERTONIC_3
 }
 
 /**
- * Curated offline neural TTS voice presets (Kokoro-82M v1.0 & KittenTTS Nano v0.8 INT8).
+ * Curated offline neural TTS voice presets (Kokoro-82M v1.0, Supertonic 3 INT8, & KittenTTS Nano v0.8 INT8).
  *
- * Kokoro Speaker IDs: `af_heart` = 3 (default "Ame White"), `af_bella` = 2, `af_sky` = 10.
- * KittenTTS v0.8 Speaker IDs: `expr-voice-4-f` = 5, `expr-voice-5-f` = 7, `expr-voice-2-f` = 1.
+ * Default permanently remains [AME_WHITE] (`af_heart` GPU Kokoro) until Zarro approves an alternative.
  */
 enum class KokoroVoiceProfile(
     val id: String,
@@ -46,15 +46,76 @@ enum class KokoroVoiceProfile(
         id = "af_bella",
         speakerKey = "af_bella",
         speakerId = 2,
-        displayName = "Bella",
-        subtitle = "af_bella · Calm, clear alternative voice"
+        displayName = "Kokoro Bella",
+        subtitle = "af_bella · Calm, clear feminine voice"
+    ),
+    AF_SARAH(
+        id = "af_sarah",
+        speakerKey = "af_sarah",
+        speakerId = 9,
+        displayName = "Kokoro Sarah",
+        subtitle = "af_sarah · Smooth conversational feminine voice"
+    ),
+    AF_NICOLE(
+        id = "af_nicole",
+        speakerKey = "af_nicole",
+        speakerId = 6,
+        displayName = "Kokoro Nicole",
+        subtitle = "af_nicole · Whisper-soft warm feminine voice"
+    ),
+    BF_EMMA(
+        id = "bf_emma",
+        speakerKey = "bf_emma",
+        speakerId = 21,
+        displayName = "Kokoro Emma",
+        subtitle = "bf_emma · Articulated warm British feminine voice"
     ),
     AF_SKY(
         id = "af_sky",
         speakerKey = "af_sky",
         speakerId = 10,
-        displayName = "Sky",
+        displayName = "Kokoro Sky",
         subtitle = "af_sky · Crisp, neutral alternative voice"
+    ),
+    SUPERTONIC_F1(
+        id = "supertonic_f1",
+        speakerKey = "F1",
+        speakerId = 0,
+        displayName = "Supertonic F1",
+        subtitle = "Supertonic 3 · Expressive flow-matching female preset 1 (<laugh>/<sigh>)",
+        architecture = TtsModelArchitecture.SUPERTONIC_3
+    ),
+    SUPERTONIC_F2(
+        id = "supertonic_f2",
+        speakerKey = "F2",
+        speakerId = 1,
+        displayName = "Supertonic F2",
+        subtitle = "Supertonic 3 · Expressive flow-matching female preset 2 (<laugh>/<sigh>)",
+        architecture = TtsModelArchitecture.SUPERTONIC_3
+    ),
+    SUPERTONIC_F3(
+        id = "supertonic_f3",
+        speakerKey = "F3",
+        speakerId = 2,
+        displayName = "Supertonic F3",
+        subtitle = "Supertonic 3 · Expressive flow-matching female preset 3 (<laugh>/<sigh>)",
+        architecture = TtsModelArchitecture.SUPERTONIC_3
+    ),
+    SUPERTONIC_F4(
+        id = "supertonic_f4",
+        speakerKey = "F4",
+        speakerId = 3,
+        displayName = "Supertonic F4",
+        subtitle = "Supertonic 3 · Expressive flow-matching female preset 4 (<laugh>/<sigh>)",
+        architecture = TtsModelArchitecture.SUPERTONIC_3
+    ),
+    SUPERTONIC_F5(
+        id = "supertonic_f5",
+        speakerKey = "F5",
+        speakerId = 4,
+        displayName = "Supertonic F5",
+        subtitle = "Supertonic 3 · Expressive flow-matching female preset 5 (<laugh>/<sigh>)",
+        architecture = TtsModelArchitecture.SUPERTONIC_3
     ),
     AME_KITTEN_SPARK(
         id = "ame_kitten_spark",
@@ -154,8 +215,25 @@ object KittenModelSpec {
     )
 }
 
+object SupertonicModelSpec {
+    const val MODEL_ID = "supertonic-3-int8"
+    const val DISPLAY_NAME = "Supertonic 3 INT8 (Expressive Tags)"
+    const val LICENSE = "OpenRAIL-M"
+    const val DEFAULT_NUM_STEPS = 5
+
+    val CORE_FILES: Map<String, Pair<Long, String>> = mapOf(
+        "duration_predictor.int8.onnx" to (3_700_147L to "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"),
+        "text_encoder.int8.onnx" to (36_416_150L to "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff"),
+        "vector_estimator.int8.onnx" to (78_400_833L to "20cd86fa5c6effedfda0e7cffe5b0569ca401c440a0c3a1d72bf39286c0db3fd"),
+        "vocoder.int8.onnx" to (25_991_073L to "e923d60f53f95eb1ce235f1dc33ec56d9c057823c96fa6f8acf98f32b0da6152"),
+        "tts.json" to (8_253L to "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"),
+        "unicode_indexer.bin" to (262_144L to "8402ca48e5189a8950138580b0fff64db6f072f24ac07cd54ba8b2fbb9883b30"),
+        "voice.bin" to (517_168L to "67d5209b0ee8ce6c74105ffbe12fe6a7628aea3b4ba2fcb308a4a67938a93ce8")
+    )
+}
+
 /**
- * Manages downloadable, SHA-256 verified offline voice weights (Kokoro-82M & KittenTTS v0.8) under `files/voice_models/`.
+ * Manages downloadable, SHA-256 verified offline voice weights (Kokoro-82M, Supertonic 3, & KittenTTS v0.8) under `files/voice_models/`.
  */
 open class VoiceModelManager(
     private val modelsRootDir: File,
@@ -201,17 +279,23 @@ open class VoiceModelManager(
     private val _liteRtDownloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
     val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> = _liteRtDownloadProgress.asStateFlow()
 
+    private val _supertonicAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
+    val supertonicAvailability: StateFlow<VoiceModelAvailability> = _supertonicAvailability.asStateFlow()
+
     fun modelDirectory(): File = File(modelsRootDir, KokoroModelSpec.MODEL_ID)
 
     fun kittenDirectory(): File = File(modelsRootDir, KittenModelSpec.MODEL_ID)
 
     fun liteRtDirectory(): File = File(modelsRootDir, LiteRtKokoroModelSpec.MODEL_ID)
 
+    fun supertonicDirectory(): File = File(modelsRootDir, SupertonicModelSpec.MODEL_ID)
+
     fun refreshAvailability(): VoiceModelAvailability {
         val kokoroStatus = validateInstalled()
         _availability.value = kokoroStatus
         _kittenAvailability.value = validateKittenInstalled()
         _liteRtGpuAvailability.value = validateLiteRtGpuInstalled()
+        _supertonicAvailability.value = validateSupertonicInstalled()
         return kokoroStatus
     }
 
@@ -226,6 +310,13 @@ open class VoiceModelManager(
         validateDirectoryFiles(
             dir = kittenDirectory(),
             coreFiles = KittenModelSpec.CORE_FILES,
+            requireEspeakDir = false
+        )
+
+    open fun validateSupertonicInstalled(): VoiceModelAvailability =
+        validateDirectoryFiles(
+            dir = supertonicDirectory(),
+            coreFiles = SupertonicModelSpec.CORE_FILES,
             requireEspeakDir = false
         )
 

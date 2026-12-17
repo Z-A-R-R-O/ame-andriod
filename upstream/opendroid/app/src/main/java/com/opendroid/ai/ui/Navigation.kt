@@ -45,6 +45,7 @@ object OpenDroidRoutes {
     const val ONBOARDING = "onboarding"
     const val MAIN = "main"
     const val BENCHMARK = "benchmark"
+    const val VOICE_AUDITION = "voice_audition"
     const val PRIVACY_POLICY = "privacy_policy"
     const val TERMS_OF_USE = "terms_of_use"
     const val HELP_CENTER = "help_center"
@@ -141,6 +142,9 @@ fun OpenDroidNavigation(
                 onNavigateToBenchmark = {
                     navController.navigate(OpenDroidRoutes.BENCHMARK)
                 },
+                onNavigateToVoiceAudition = {
+                    navController.navigate(OpenDroidRoutes.VOICE_AUDITION)
+                },
                 onNavigateToPrivacyPolicy = {
                     navController.navigate(OpenDroidRoutes.PRIVACY_POLICY)
                 },
@@ -178,6 +182,16 @@ fun OpenDroidNavigation(
             val settingsViewModel: SettingsViewModel = hiltViewModel()
             BenchmarkScreen(
                 viewModel = settingsViewModel,
+                onNavigateBack = {
+                    navController.popBackStack()
+                }
+            )
+        }
+
+        composable(OpenDroidRoutes.VOICE_AUDITION) {
+            val auditionViewModel: VoiceAuditionViewModel = hiltViewModel()
+            VoiceAuditionScreen(
+                viewModel = auditionViewModel,
                 onNavigateBack = {
                     navController.popBackStack()
                 }
@@ -294,6 +308,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
 @Composable
 fun MainDashboard(
     onNavigateToBenchmark: () -> Unit,
+    onNavigateToVoiceAudition: () -> Unit = {},
     onNavigateToPrivacyPolicy: () -> Unit,
     onNavigateToTermsOfUse: () -> Unit,
     onNavigateToHelpCenter: () -> Unit,
@@ -455,6 +470,7 @@ fun MainDashboard(
                     Screen.Settings -> SettingsScreen(
                         viewModel = hiltViewModel<SettingsViewModel>(),
                         onNavigateToBenchmark = onNavigateToBenchmark,
+                        onNavigateToVoiceAudition = onNavigateToVoiceAudition,
                         onNavigateToPrivacyPolicy = onNavigateToPrivacyPolicy,
                         onNavigateToTermsOfUse = onNavigateToTermsOfUse,
                         onNavigateToHelpCenter = onNavigateToHelpCenter,
