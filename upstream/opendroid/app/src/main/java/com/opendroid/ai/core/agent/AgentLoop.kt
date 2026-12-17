@@ -1030,7 +1030,22 @@ class AgentLoop @Inject constructor(
                 modelBadge = provider.name
             )
             val streamSpeakingEnabled = onSpeakStreamStartCallback != null && onSpeakClauseCallback != null && onSpeakStreamFinishCallback != null
-            val clauseSegmenter = if (streamSpeakingEnabled) com.opendroid.ai.core.voice.SpokenClauseSegmenter() else null
+            val flashSpeechPlan = com.opendroid.ai.core.voice.FlashSpeechPlanner.planSpeechTurn(
+                useOmniVoice = llmConfig.voiceOutputProvider == com.opendroid.ai.core.voice.VoiceOutputProvider.AUTO ||
+                    llmConfig.voiceOutputProvider == com.opendroid.ai.core.voice.VoiceOutputProvider.OMNIVOICE_ADAPTIVE,
+                requestedGenerationMode = llmConfig.omniVoiceGenerationMode,
+                emotionEstimate = emotionalContext,
+                reactionPlan = reactionPlan,
+                personalityConfig = llmConfig.personalityProfile
+            )
+            val clauseSegmenter = if (streamSpeakingEnabled) {
+                com.opendroid.ai.core.voice.SpokenClauseSegmenter(
+                    firstClauseMinChars = flashSpeechPlan.clauseSplitMinChars,
+                    followUpClauseMinChars = flashSpeechPlan.clauseSplitFollowUpChars
+                )
+            } else {
+                null
+            }
             var activeSpeakStreamId = ""
             var queuedAnyClause = false
 

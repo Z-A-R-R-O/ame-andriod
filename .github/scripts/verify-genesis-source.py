@@ -205,9 +205,25 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/voice/CadencePacingEngine.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/White6VelocityCadenceTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/VelocityQualificationInstrumentedTest.kt",
+        # AETHER II (Direct OmniVoice JNI + Vulkan Acceleration + Adaptive Controller + Thermal/Identity/FLOW III/FLASH III)
+        "app/src/main/cpp/CMakeLists.txt",
+        "app/src/main/cpp/ame_omnivoice_jni.cpp",
+        "app/src/main/java/com/opendroid/ai/core/voice/FlashSpeechPlanner.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/OmniVoiceAdaptiveController.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/OmniVoiceNativeBridge.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/OmniVoiceTtsEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/VoiceIdentityProfile.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/VoiceThermalPolicy.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/OmniVoiceArchitectureTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/Aether2QualificationInstrumentedTest.kt",
         # Local build-speed & hardware optimization
         "gradle.properties",
     }
+)
+
+ALLOWED_DOWNSTREAM_PREFIXES = (
+    "app/src/main/cpp/omnivoice/",
+    "app/src/main/cpp/third_party/",
 )
 
 
@@ -233,7 +249,12 @@ def verify_source() -> int:
 
     diff_raw = _git("diff", "--name-only", EXPECTED_UPSTREAM_TREE, head_subtree)
     changed_files = [line for line in diff_raw.splitlines() if line.strip()]
-    unexpected = [path for path in changed_files if path not in ALLOWED_DOWNSTREAM_PATHS]
+    unexpected = [
+        path
+        for path in changed_files
+        if path not in ALLOWED_DOWNSTREAM_PATHS
+        and not any(path.startswith(prefix) for prefix in ALLOWED_DOWNSTREAM_PREFIXES)
+    ]
     if unexpected:
         print(
             "ERROR: unauthorized files differ from pinned OpenDroid upstream:\n  "

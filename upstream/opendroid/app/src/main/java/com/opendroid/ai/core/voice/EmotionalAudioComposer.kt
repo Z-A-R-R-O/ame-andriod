@@ -107,6 +107,40 @@ object EmotionalAudioComposer {
             )
         }
 
+        if (capabilityProfile.architecture == TtsModelArchitecture.OMNIVOICE_GGUF) {
+            val omniRendered = ExpressiveSpeechRenderer.render(
+                rawResponseText = rawResponseText,
+                emotion = emotion,
+                personalityMode = personalityMode,
+                expressivenessIntensity = effExpressiveness,
+                forKokoroBackend = false,
+                expressionMode = mode,
+                forOmniVoiceBackend = true
+            )
+            val omniEvents = mutableListOf<AudioComposerEvent>()
+            val clauses = SherpaKokoroTtsEngine.splitIntoSpokenSentences(omniRendered.normalizedSpokenText)
+                .ifEmpty { listOf(omniRendered.normalizedSpokenText).filter { it.isNotBlank() } }
+            clauses.forEachIndexed { idx, clause ->
+                appendCadencedClause(
+                    events = omniEvents,
+                    spokenText = clause,
+                    emotion = emotion,
+                    personalityMode = personalityMode,
+                    clauseIndex = idx,
+                    totalClauses = clauses.size,
+                    profileConfig = profileConfig
+                )
+            }
+            return EmotionalCompositionPlan(
+                displayedText = omniRendered.displayedText,
+                events = omniEvents,
+                mode = mode,
+                emotion = emotion,
+                personalityMode = personalityMode,
+                fallbackSpokenText = omniRendered.normalizedSpokenText
+            )
+        }
+
         if (mode != WhiteExpressionMode.WHITE_ALIVE_HYBRID ||
             !profileConfig.hybridExpressionsEnabled ||
             profileConfig.vocalExpressiveness < 0.15f

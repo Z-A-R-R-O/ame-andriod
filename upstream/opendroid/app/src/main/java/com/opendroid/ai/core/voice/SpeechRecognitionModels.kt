@@ -97,13 +97,14 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
 
 /**
  * Voice output provider routing options.
- * Production Project ALIVE retains only Ame White (LiteRT GPU FP16 / Sherpa CPU fallback),
- * Android device multilingual fallback, and optional user-configured ElevenLabs Cloud.
+ * Production Project AETHER II supports OmniVoice Adaptive (Vulkan GPU) with seamless fallback
+ * to Ame White (LiteRT GPU FP16 / Sherpa CPU), Android device multilingual TTS, and optional cloud.
  */
 @Serializable(with = VoiceOutputProviderSerializer::class)
 enum class VoiceOutputProvider(val label: String) {
-    AUTO("Automatic (Ame White GPU)"),
-    KOKORO_NEURAL("Ame White (Kokoro Neural)"),
+    AUTO("Automatic (Adaptive Voice)"),
+    OMNIVOICE_ADAPTIVE("OmniVoice Adaptive (Expressive)"),
+    KOKORO_NEURAL("Ame White (Kokoro GPU)"),
     LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")
 }
@@ -124,6 +125,7 @@ object VoiceOutputProviderSerializer : KSerializer<VoiceOutputProvider> {
         val raw = runCatching { decoder.decodeString() }.getOrDefault("AUTO")
         return when (raw) {
             "AUTO" -> VoiceOutputProvider.AUTO
+            "OMNIVOICE_ADAPTIVE" -> VoiceOutputProvider.OMNIVOICE_ADAPTIVE
             "KOKORO_NEURAL" -> VoiceOutputProvider.KOKORO_NEURAL
             "LOCAL_ANDROID" -> VoiceOutputProvider.LOCAL_ANDROID
             "ELEVENLABS" -> VoiceOutputProvider.ELEVENLABS

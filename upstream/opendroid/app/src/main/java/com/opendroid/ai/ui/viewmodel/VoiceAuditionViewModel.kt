@@ -16,14 +16,19 @@ import com.opendroid.ai.core.voice.BlindAuditionSlot
 import com.opendroid.ai.core.voice.ExpressionAssetLibrary
 import com.opendroid.ai.core.voice.ExpressionCategoryPreview
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
+import com.opendroid.ai.core.voice.OmniVoiceGenerationMode
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
 import com.opendroid.ai.core.voice.RealMicAcceptancePrompt
+import com.opendroid.ai.core.voice.ResonanceIdentityCatalog
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechUnderstandingEngine
 import com.opendroid.ai.core.voice.SpeechUnderstandingInput
 import com.opendroid.ai.core.voice.TtsModelArchitecture
 import com.opendroid.ai.core.voice.VoiceAuditionCatalog
+import com.opendroid.ai.core.voice.VoiceIdentityManager
+import com.opendroid.ai.core.voice.VoiceIdentityProfile
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceModelManager
@@ -70,7 +75,9 @@ class VoiceAuditionViewModel @Inject constructor(
     private val voiceModelManager: VoiceModelManager,
     private val audioCoordinator: AudioSessionCoordinator,
     private val routedSpeechEngine: RoutedSpeechRecognitionEngine,
-    private val expressionAssetLibrary: ExpressionAssetLibrary
+    private val expressionAssetLibrary: ExpressionAssetLibrary,
+    private val voiceIdentityManager: VoiceIdentityManager,
+    private val offlineKokoroTtsPort: OfflineKokoroTtsPort
 ) : ViewModel() {
 
     val config: StateFlow<LLMConfig> = settingsRepository.llmConfig
@@ -127,6 +134,24 @@ class VoiceAuditionViewModel @Inject constructor(
     private val _selectedCategoryId = MutableStateFlow<String?>(null)
     val selectedCategoryId: StateFlow<String?> = _selectedCategoryId.asStateFlow()
 
+    private val _voiceIdentities = MutableStateFlow(voiceIdentityManager.listProfiles())
+    val voiceIdentities: StateFlow<List<VoiceIdentityProfile>> = _voiceIdentities.asStateFlow()
+
+    private val _selectedIdentityId = MutableStateFlow(voiceIdentityManager.getActiveProfile().identityId)
+    val selectedIdentityId: StateFlow<String> = _selectedIdentityId.asStateFlow()
+
+    private val _selectedGenerationMode = MutableStateFlow(OmniVoiceGenerationMode.NATURAL)
+    val selectedGenerationMode: StateFlow<OmniVoiceGenerationMode> = _selectedGenerationMode.asStateFlow()
+
+    private val _omniVoiceAvailability = MutableStateFlow(voiceModelManager.validateOmniVoiceInstalled())
+    val omniVoiceAvailability: StateFlow<VoiceModelAvailability> = _omniVoiceAvailability.asStateFlow()
+
+    private val _useSection27Bank = MutableStateFlow(false)
+    val useSection27Bank: StateFlow<Boolean> = _useSection27Bank.asStateFlow()
+
+    val omniVoiceDiagnostics: String
+        get() = offlineKokoroTtsPort.omniVoiceDiagnostics().ifBlank { "OmniVoice Adaptive" }
+
     val assetCount: Int
         get() = expressionAssetLibrary.listAssets().size
 
@@ -154,6 +179,10 @@ class VoiceAuditionViewModel @Inject constructor(
     fun refreshDeck(shuffleSeed: Int = (System.currentTimeMillis() % 10_000L).toInt()) {
         viewModelScope.launch(Dispatchers.IO) {
             voiceModelManager.refreshAvailability()
+            val ovStatus = voiceModelManager.validateOmniVoiceInstalled()
+            _omniVoiceAvailability.value = ovStatus
+            _voiceIdentities.value = voiceIdentityManager.listProfiles()
+
             val hasKokoro = voiceModelManager.validateLiteRtGpuInstalled() is VoiceModelAvailability.Installed ||
                 voiceModelManager.validateLiteRtCpuInstalled() is VoiceModelAvailability.Installed ||
                 voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
@@ -161,7 +190,102 @@ class VoiceAuditionViewModel @Inject constructor(
             val available = VoiceAuditionCatalog.AUDITION_CANDIDATES.filter { profile ->
                 profile.architecture == TtsModelArchitecture.KOKORO_82M && hasKokoro
             }
-            _blindDeck.value = VoiceAuditionCatalog.buildBlindDeck(available, shuffleSeed = shuffleSeed)
+            val activeIdentity = voiceIdentityManager.getActiveProfile(_selectedIdentityId.value)
+            _blindDeck.value = VoiceAuditionCatalog.buildBlindDeck(
+                installedProfiles = available,
+                shuffleSeed = shuffleSeed,
+                omniVoiceInstalled = ovStatus is VoiceModelAvailability.Installed,
+                selectedIdentity = activeIdentity
+            )
+        }
+    }
+
+    fun selectIdentityCandidate(identityId: String) {
+        _selectedIdentityId.value = identityId
+        _appliedStatusMessage.value = null
+        refreshDeck()
+    }
+
+    fun selectGenerationMode(mode: OmniVoiceGenerationMode) {
+        _selectedGenerationMode.value = mode
+    }
+
+    fun toggleSection27Bank(enabled: Boolean) {
+        _useSection27Bank.value = enabled
+        val bank = if (enabled) VoiceAuditionCatalog.SECTION_27_COMPARISON_PROMPTS else VoiceAuditionCatalog.PROMPTS
+        _selectedPrompt.value = bank.first()
+    }
+
+    fun confirmAndActivateSelectedIdentity() {
+        viewModelScope.launch {
+            val id = _selectedIdentityId.value
+            val pace = config.value.ttsSpeechRate
+            val approved = voiceIdentityManager.approveIdentity(id, paceOverride = pace)
+            _voiceIdentities.value = voiceIdentityManager.listProfiles()
+            settingsRepository.updateConfig { cur ->
+                cur.copy(
+                    voiceOutputProvider = VoiceOutputProvider.AUTO,
+                    omniVoiceIdentityId = approved.identityId,
+                    omniVoiceGenerationMode = if (_selectedGenerationMode.value == OmniVoiceGenerationMode.ULTRA) {
+                        OmniVoiceGenerationMode.NATURAL
+                    } else {
+                        _selectedGenerationMode.value
+                    }
+                )
+            }
+            _appliedStatusMessage.value =
+                "Confirmed & activated ${approved.shortLabel} (${approved.approvalStatus.label}) as Ame's voice."
+        }
+    }
+
+    fun auditionActiveIdentityWithOmniVoice() {
+        val phrase = _customPromptText.value.trim().ifEmpty { _selectedPrompt.value.text }
+        val id = _selectedIdentityId.value
+        val mode = _selectedGenerationMode.value
+        _activeAuditionCode.value = "identity_$id"
+        activeAuditionStartMs = SystemClock.elapsedRealtime()
+        viewModelScope.launch(Dispatchers.IO) {
+            val session = offlineKokoroTtsPort.openOmniVoiceTurnSession(
+                identityId = id,
+                speed = config.value.ttsSpeechRate,
+                explicitMode = mode,
+                onPlaybackStarted = null
+            ) { completedNaturally ->
+                viewModelScope.launch {
+                    val total = SystemClock.elapsedRealtime() - activeAuditionStartMs
+                    if (_activeAuditionCode.value == "identity_$id") {
+                        _activeAuditionCode.value = null
+                    }
+                    if (completedNaturally) {
+                        _appliedStatusMessage.value =
+                            "${ResonanceIdentityCatalog.findById(id).shortLabel} (${mode.label}): ${total} ms"
+                    }
+                }
+            }
+            if (session == null) {
+                _appliedStatusMessage.value = "OmniVoice GGUF models not installed yet — playing GPU Kokoro White fallback."
+                auditionCategoryPreview(VoiceAuditionCatalog.CATEGORY_PREVIEWS.last())
+                return@launch
+            }
+            val emotion = when (_auditionMode.value) {
+                AmePersonalityMode.CARING -> TentativeEmotion.AFFECTIONATE
+                AmePersonalityMode.CELEBRATION -> TentativeEmotion.EXCITED
+                AmePersonalityMode.PLAYFUL -> TentativeEmotion.PLAYFUL
+                AmePersonalityMode.CALM -> TentativeEmotion.CALM
+                AmePersonalityMode.THOUGHTFUL -> TentativeEmotion.THOUGHTFUL
+                else -> TentativeEmotion.HAPPY
+            }
+            val rendered = com.opendroid.ai.core.voice.ExpressiveSpeechRenderer.render(
+                rawResponseText = phrase,
+                emotion = emotion,
+                personalityMode = _auditionMode.value,
+                expressivenessIntensity = if (_useExpressiveRendering.value) _auditionIntensity.value else 0.1f,
+                forKokoroBackend = false,
+                expressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID,
+                forOmniVoiceBackend = true
+            )
+            session.enqueueClause(rendered.normalizedSpokenText.ifBlank { phrase })
+            session.finish()
         }
     }
 
@@ -252,6 +376,41 @@ class VoiceAuditionViewModel @Inject constructor(
             AmePersonalityMode.THOUGHTFUL -> TentativeEmotion.THOUGHTFUL
             else -> TentativeEmotion.HAPPY
         }
+        if (slot.useOmniVoice) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val session = offlineKokoroTtsPort.openOmniVoiceTurnSession(
+                    identityId = slot.omniVoiceIdentityId,
+                    speed = config.value.ttsSpeechRate,
+                    explicitMode = slot.omniVoiceGenerationMode,
+                    onPlaybackStarted = null
+                ) { _ ->
+                    viewModelScope.launch {
+                        if (_activeAuditionCode.value == slot.blindCode) {
+                            val totalMs = SystemClock.elapsedRealtime() - activeAuditionStartMs
+                            val cur = _ratings.value[slot.blindCode] ?: AuditionRating(slot.blindCode)
+                            _ratings.value = _ratings.value + (slot.blindCode to cur.copy(lastLatencyMs = totalMs))
+                            _activeAuditionCode.value = null
+                        }
+                    }
+                }
+                if (session != null) {
+                    val rendered = com.opendroid.ai.core.voice.ExpressiveSpeechRenderer.render(
+                        rawResponseText = phrase,
+                        emotion = emotion,
+                        personalityMode = _auditionMode.value,
+                        expressivenessIntensity = if (_useExpressiveRendering.value) _auditionIntensity.value else 0.1f,
+                        forKokoroBackend = false,
+                        expressionMode = slot.expressionMode,
+                        forOmniVoiceBackend = true
+                    )
+                    session.enqueueClause(rendered.normalizedSpokenText.ifBlank { phrase })
+                    session.finish()
+                } else {
+                    _activeAuditionCode.value = null
+                }
+            }
+            return
+        }
         audioCoordinator.setSpeechDeliveryContext(
             emotion = emotion,
             personalityMode = _auditionMode.value,
@@ -266,6 +425,7 @@ class VoiceAuditionViewModel @Inject constructor(
 
     fun stopAudition() {
         audioCoordinator.setExpressionModeOverride(null)
+        offlineKokoroTtsPort.stop()
         audioCoordinator.stopSpeaking()
         _activeAuditionCode.value = null
     }
@@ -282,6 +442,27 @@ class VoiceAuditionViewModel @Inject constructor(
 
     fun applyChosenVoiceAsDefault(slot: BlindAuditionSlot) {
         viewModelScope.launch {
+            if (slot.useOmniVoice) {
+                val approved = voiceIdentityManager.approveIdentity(
+                    identityId = slot.omniVoiceIdentityId,
+                    paceOverride = config.value.ttsSpeechRate
+                )
+                _voiceIdentities.value = voiceIdentityManager.listProfiles()
+                settingsRepository.updateConfig { cur ->
+                    cur.copy(
+                        voiceOutputProvider = VoiceOutputProvider.OMNIVOICE_ADAPTIVE,
+                        omniVoiceIdentityId = approved.identityId,
+                        omniVoiceGenerationMode = if (slot.omniVoiceGenerationMode == OmniVoiceGenerationMode.ULTRA) {
+                            OmniVoiceGenerationMode.NATURAL
+                        } else {
+                            slot.omniVoiceGenerationMode
+                        }
+                    )
+                }
+                _appliedStatusMessage.value =
+                    "Activated OmniVoice ${approved.shortLabel} (${slot.omniVoiceGenerationMode.label})."
+                return@launch
+            }
             val nextProvider = VoiceOutputProvider.KOKORO_NEURAL
             audioCoordinator.setExpressionModeOverride(null)
             settingsRepository.updateConfig { cur ->

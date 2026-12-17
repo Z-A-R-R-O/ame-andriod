@@ -19,7 +19,8 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 
 enum class TtsModelArchitecture {
-    KOKORO_82M
+    KOKORO_82M,
+    OMNIVOICE_GGUF
 }
 
 /**
@@ -129,14 +130,27 @@ open class VoiceModelManager(
     private val _liteRtDownloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
     val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> = _liteRtDownloadProgress.asStateFlow()
 
+    private val _omniVoiceAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
+    val omniVoiceAvailability: StateFlow<VoiceModelAvailability> = _omniVoiceAvailability.asStateFlow()
+
+    private val _omniVoiceDownloadProgress = MutableStateFlow<VoiceDownloadProgress?>(null)
+    val omniVoiceDownloadProgress: StateFlow<VoiceDownloadProgress?> = _omniVoiceDownloadProgress.asStateFlow()
+
     fun modelDirectory(): File = File(modelsRootDir, KokoroModelSpec.MODEL_ID)
 
     fun liteRtDirectory(): File = File(modelsRootDir, LiteRtKokoroModelSpec.MODEL_ID)
+
+    fun omniVoiceDirectory(): File = File(modelsRootDir, OmniVoiceModelSpec.MODEL_ID)
+
+    fun voiceIdentitiesDirectory(): File = File(modelsRootDir, "identities")
+
+    fun vkPipelineCacheFile(): File = File(modelsRootDir, "vk_cache/omnivoice_vk_pipeline.cache")
 
     fun refreshAvailability(): VoiceModelAvailability {
         val kokoroStatus = validateInstalled()
         _availability.value = kokoroStatus
         _liteRtGpuAvailability.value = validateLiteRtGpuInstalled()
+        _omniVoiceAvailability.value = validateOmniVoiceInstalled()
         return kokoroStatus
     }
 
@@ -380,7 +394,7 @@ open class VoiceModelManager(
                 activeCall = call
                 call.execute().use { response ->
                     if (!response.isSuccessful) {
-                        return Result.failure(IllegalStateException("Lexicon download failed with HTTP ${response.code}"))
+                        return Result.failure(IllegalStateException("${destFile.name} download failed with HTTP ${response.code}"))
                     }
                     var downloaded = 0L
                     response.body.byteStream().use { input ->
@@ -405,12 +419,12 @@ open class VoiceModelManager(
                 }
                 if (tmpFile.length() != expectedBytes) {
                     tmpFile.delete()
-                    return Result.failure(IllegalStateException("Lexicon size mismatch"))
+                    return Result.failure(IllegalStateException("${destFile.name} size mismatch (${tmpFile.length()} vs $expectedBytes)"))
                 }
                 val sha = computeSha256(tmpFile)
                 if (!sha.equals(expectedSha256, ignoreCase = true)) {
                     tmpFile.delete()
-                    return Result.failure(IllegalStateException("Lexicon SHA-256 checksum mismatch"))
+                    return Result.failure(IllegalStateException("${destFile.name} SHA-256 checksum mismatch"))
                 }
                 if (!tmpFile.renameTo(destFile)) {
                     tmpFile.copyTo(destFile, overwrite = true)
@@ -435,6 +449,144 @@ open class VoiceModelManager(
     fun deleteModel(): Boolean = deleteDirectory(modelDirectory())
 
     fun deleteLiteRtModel(): Boolean = deleteDirectory(liteRtDirectory())
+
+    fun deleteOmniVoiceModels(): Boolean = deleteDirectory(omniVoiceDirectory())
+
+    open fun resolveOmniVoiceModelFile(preferLowMemoryQuant: Boolean = false): File? {
+        val dir = omniVoiceDirectory()
+        val ordered = if (preferLowMemoryQuant) {
+            listOf(
+                File(dir, OmniVoiceModelSpec.QUANT_Q4_FILE) to (OmniVoiceModelSpec.QUANT_Q4_BYTES to OmniVoiceModelSpec.QUANT_Q4_SHA256),
+                File(dir, OmniVoiceModelSpec.QUANT_Q8_FILE) to (OmniVoiceModelSpec.QUANT_Q8_BYTES to OmniVoiceModelSpec.QUANT_Q8_SHA256)
+            )
+        } else {
+            listOf(
+                File(dir, OmniVoiceModelSpec.QUANT_Q8_FILE) to (OmniVoiceModelSpec.QUANT_Q8_BYTES to OmniVoiceModelSpec.QUANT_Q8_SHA256),
+                File(dir, OmniVoiceModelSpec.QUANT_Q4_FILE) to (OmniVoiceModelSpec.QUANT_Q4_BYTES to OmniVoiceModelSpec.QUANT_Q4_SHA256)
+            )
+        }
+        return ordered.firstOrNull { (file, spec) ->
+            validateSingleFileModel(file, spec.first, spec.second) is VoiceModelAvailability.Installed
+        }?.first
+    }
+
+    open fun resolveOmniVoiceTokenizerFile(): File? {
+        val tok = File(omniVoiceDirectory(), OmniVoiceModelSpec.TOKENIZER_FILE)
+        return tok.takeIf {
+            validateSingleFileModel(
+                file = it,
+                expectedBytes = OmniVoiceModelSpec.TOKENIZER_BYTES,
+                expectedSha256 = OmniVoiceModelSpec.TOKENIZER_SHA256
+            ) is VoiceModelAvailability.Installed
+        }
+    }
+
+    open fun validateOmniVoiceInstalled(preferLowMemoryQuant: Boolean = false): VoiceModelAvailability {
+        val dir = omniVoiceDirectory()
+        val tokFile = File(dir, OmniVoiceModelSpec.TOKENIZER_FILE)
+        val tokCheck = validateSingleFileModel(
+            file = tokFile,
+            expectedBytes = OmniVoiceModelSpec.TOKENIZER_BYTES,
+            expectedSha256 = OmniVoiceModelSpec.TOKENIZER_SHA256
+        )
+        val q8File = File(dir, OmniVoiceModelSpec.QUANT_Q8_FILE)
+        val q4File = File(dir, OmniVoiceModelSpec.QUANT_Q4_FILE)
+
+        val preferred = if (preferLowMemoryQuant) {
+            listOf(
+                q4File to (OmniVoiceModelSpec.QUANT_Q4_BYTES to OmniVoiceModelSpec.QUANT_Q4_SHA256),
+                q8File to (OmniVoiceModelSpec.QUANT_Q8_BYTES to OmniVoiceModelSpec.QUANT_Q8_SHA256)
+            )
+        } else {
+            listOf(
+                q8File to (OmniVoiceModelSpec.QUANT_Q8_BYTES to OmniVoiceModelSpec.QUANT_Q8_SHA256),
+                q4File to (OmniVoiceModelSpec.QUANT_Q4_BYTES to OmniVoiceModelSpec.QUANT_Q4_SHA256)
+            )
+        }
+
+        val presentModel = preferred.firstOrNull { (file, _) -> file.exists() }
+            ?: preferred.first()
+        val modelCheck = validateSingleFileModel(
+            file = presentModel.first,
+            expectedBytes = presentModel.second.first,
+            expectedSha256 = presentModel.second.second
+        )
+
+        if (tokCheck is VoiceModelAvailability.NotInstalled && modelCheck is VoiceModelAvailability.NotInstalled) {
+            return VoiceModelAvailability.NotInstalled
+        }
+        if (tokCheck is VoiceModelAvailability.Corrupted) return tokCheck
+        if (modelCheck is VoiceModelAvailability.Corrupted) return modelCheck
+        if (tokCheck !is VoiceModelAvailability.Installed || modelCheck !is VoiceModelAvailability.Installed) {
+            return VoiceModelAvailability.NotInstalled
+        }
+        return VoiceModelAvailability.Installed(
+            modelDir = dir,
+            totalBytes = tokCheck.totalBytes + modelCheck.totalBytes
+        )
+    }
+
+    suspend fun downloadOmniVoiceModels(
+        consentConfirmed: Boolean,
+        useLowMemoryQ4: Boolean = false
+    ): Result<VoiceModelAvailability.Installed> {
+        if (!consentConfirmed) {
+            return Result.failure(IllegalStateException("Owner download consent is required."))
+        }
+        downloadCancelled = false
+        val destDir = omniVoiceDirectory().apply { mkdirs() }
+        val tokDest = File(destDir, OmniVoiceModelSpec.TOKENIZER_FILE)
+        val tokReady = validateSingleFileModel(
+            tokDest,
+            OmniVoiceModelSpec.TOKENIZER_BYTES,
+            OmniVoiceModelSpec.TOKENIZER_SHA256
+        ) is VoiceModelAvailability.Installed
+        if (!tokReady) {
+            val tokRes = downloadVerifiedSingleFile(
+                url = OmniVoiceModelSpec.TOKENIZER_URL,
+                destFile = tokDest,
+                expectedBytes = OmniVoiceModelSpec.TOKENIZER_BYTES,
+                expectedSha256 = OmniVoiceModelSpec.TOKENIZER_SHA256,
+                progressLabel = "Downloading OmniVoice Codec Tokenizer (${OmniVoiceModelSpec.TOKENIZER_MB} MB)...",
+                progressSink = _omniVoiceDownloadProgress
+            )
+            if (tokRes.isFailure) {
+                refreshAvailability()
+                return Result.failure(tokRes.exceptionOrNull()!!)
+            }
+        }
+
+        val modelName = if (useLowMemoryQ4) OmniVoiceModelSpec.QUANT_Q4_FILE else OmniVoiceModelSpec.QUANT_Q8_FILE
+        val modelUrl = if (useLowMemoryQ4) OmniVoiceModelSpec.QUANT_Q4_URL else OmniVoiceModelSpec.QUANT_Q8_URL
+        val modelBytes = if (useLowMemoryQ4) OmniVoiceModelSpec.QUANT_Q4_BYTES else OmniVoiceModelSpec.QUANT_Q8_BYTES
+        val modelSha = if (useLowMemoryQ4) OmniVoiceModelSpec.QUANT_Q4_SHA256 else OmniVoiceModelSpec.QUANT_Q8_SHA256
+        val modelMb = if (useLowMemoryQ4) OmniVoiceModelSpec.QUANT_Q4_MB else OmniVoiceModelSpec.QUANT_Q8_MB
+        val modelDest = File(destDir, modelName)
+
+        val modelReady = validateSingleFileModel(modelDest, modelBytes, modelSha) is VoiceModelAvailability.Installed
+        if (!modelReady) {
+            val modelRes = downloadVerifiedSingleFile(
+                url = modelUrl,
+                destFile = modelDest,
+                expectedBytes = modelBytes,
+                expectedSha256 = modelSha,
+                progressLabel = "Downloading OmniVoice $modelName ($modelMb MB)...",
+                progressSink = _omniVoiceDownloadProgress
+            )
+            if (modelRes.isFailure) {
+                refreshAvailability()
+                return Result.failure(modelRes.exceptionOrNull()!!)
+            }
+        }
+
+        refreshAvailability()
+        val installed = validateOmniVoiceInstalled(preferLowMemoryQuant = useLowMemoryQ4)
+        return if (installed is VoiceModelAvailability.Installed) {
+            Result.success(installed)
+        } else {
+            Result.failure(IllegalStateException("OmniVoice integrity check failed: $installed"))
+        }
+    }
 
     open fun validateLiteRtGpuInstalled(): VoiceModelAvailability =
         validateSingleFileModel(
@@ -597,4 +749,38 @@ object LiteRtKokoroModelSpec {
     const val CPU_MB = 281L
     const val CPU_SHA256 =
         "e7b931ee5d4b7104012a838c9eee240d19ea69cb3ca269041a3274f83dbb7fa1"
+}
+
+/**
+ * Checksum-pinned metadata for OmniVoice GGUF weights (`Serveurperso/OmniVoice-GGUF` derived
+ * from `k2-fsa/OmniVoice`). Kept completely outside the base APK and verified atomically via SHA-256.
+ */
+object OmniVoiceModelSpec {
+    const val MODEL_ID = "omnivoice-gguf"
+    const val DISPLAY_NAME = "OmniVoice Adaptive (Vulkan GPU GGUF)"
+    const val LICENSE = "Runtime MIT / Code Apache-2.0 / Pretrained Weights CC-BY-NC"
+
+    const val QUANT_Q8_FILE = "omnivoice-base-Q8_0.gguf"
+    const val QUANT_Q8_URL =
+        "https://huggingface.co/Serveurperso/OmniVoice-GGUF/resolve/main/omnivoice-base-Q8_0.gguf"
+    const val QUANT_Q8_BYTES = 656_395_008L
+    const val QUANT_Q8_MB = 626L
+    const val QUANT_Q8_SHA256 =
+        "2882d887921798aea13d45236556bdf8012842ab6f8cd2690943eead6289f298"
+
+    const val QUANT_Q4_FILE = "omnivoice-base-Q4_K_M.gguf"
+    const val QUANT_Q4_URL =
+        "https://huggingface.co/Serveurperso/OmniVoice-GGUF/resolve/main/omnivoice-base-Q4_K_M.gguf"
+    const val QUANT_Q4_BYTES = 407_485_216L
+    const val QUANT_Q4_MB = 389L
+    const val QUANT_Q4_SHA256 =
+        "4836ba5affcb83c04d08b3e96b6e48ac839947ee3864188739807b68e0e159c6"
+
+    const val TOKENIZER_FILE = "omnivoice-tokenizer-Q4_K_M.gguf"
+    const val TOKENIZER_URL =
+        "https://huggingface.co/Serveurperso/OmniVoice-GGUF/resolve/main/omnivoice-tokenizer-Q4_K_M.gguf"
+    const val TOKENIZER_BYTES = 252_474_112L
+    const val TOKENIZER_MB = 241L
+    const val TOKENIZER_SHA256 =
+        "988fc32bc699bce361c44e9af8383be9811960441f293eb5ab4ec6bf6386378d"
 }

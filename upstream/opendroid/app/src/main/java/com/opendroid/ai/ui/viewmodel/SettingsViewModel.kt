@@ -58,6 +58,9 @@ import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
 import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.ModelDownloadProgress
+import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
+import com.opendroid.ai.core.voice.OmniVoiceGenerationMode
+import com.opendroid.ai.core.voice.ResonanceIdentityCatalog
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelAvailability
 import com.opendroid.ai.core.voice.SpeechModelId
@@ -65,6 +68,8 @@ import com.opendroid.ai.core.voice.SpeechModelManager
 import com.opendroid.ai.core.voice.SpeechProviderMode
 import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceDownloadProgress
+import com.opendroid.ai.core.voice.VoiceIdentityManager
+import com.opendroid.ai.core.voice.VoiceIdentityProfile
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceModelManager
 import com.opendroid.ai.core.voice.VoiceOutputProvider
@@ -98,6 +103,8 @@ class SettingsViewModel private constructor(
     private val speechModelManager: SpeechModelManager?,
     private val voiceModelManager: VoiceModelManager?,
     private val audioCoordinator: AudioSessionCoordinator?,
+    private val voiceIdentityManager: VoiceIdentityManager?,
+    private val offlineKokoroTtsPort: OfflineKokoroTtsPort?,
     @Suppress("UNUSED_PARAMETER") hasSpeechManager: Boolean
 ) : ViewModel() {
 
@@ -115,7 +122,9 @@ class SettingsViewModel private constructor(
         mcpConfigStore: McpConfigStore,
         speechModelManager: SpeechModelManager,
         voiceModelManager: VoiceModelManager,
-        audioCoordinator: AudioSessionCoordinator
+        audioCoordinator: AudioSessionCoordinator,
+        voiceIdentityManager: VoiceIdentityManager,
+        offlineKokoroTtsPort: OfflineKokoroTtsPort
     ) : this(
         context = context,
         settingsRepository = settingsRepository,
@@ -130,6 +139,8 @@ class SettingsViewModel private constructor(
         speechModelManager = speechModelManager,
         voiceModelManager = voiceModelManager,
         audioCoordinator = audioCoordinator,
+        voiceIdentityManager = voiceIdentityManager,
+        offlineKokoroTtsPort = offlineKokoroTtsPort,
         hasSpeechManager = true
     )
 
@@ -158,6 +169,8 @@ class SettingsViewModel private constructor(
         speechModelManager = null,
         voiceModelManager = null,
         audioCoordinator = null,
+        voiceIdentityManager = null,
+        offlineKokoroTtsPort = null,
         hasSpeechManager = false
     )
 
@@ -181,6 +194,20 @@ class SettingsViewModel private constructor(
 
     val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> =
         voiceModelManager?.liteRtDownloadProgress ?: MutableStateFlow(null)
+
+    val omniVoiceAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.omniVoiceAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
+    val omniVoiceDownloadProgress: StateFlow<VoiceDownloadProgress?> =
+        voiceModelManager?.omniVoiceDownloadProgress ?: MutableStateFlow(null)
+
+    private val _voiceIdentities = MutableStateFlow(
+        voiceIdentityManager?.listProfiles() ?: ResonanceIdentityCatalog.CANDIDATES
+    )
+    val voiceIdentities: StateFlow<List<VoiceIdentityProfile>> = _voiceIdentities.asStateFlow()
+
+    val omniVoiceDiagnostics: String
+        get() = offlineKokoroTtsPort?.omniVoiceDiagnostics().orEmpty().ifBlank { "Standby" }
 
     private val _voiceModelError = MutableStateFlow<String?>(null)
     val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
@@ -1385,6 +1412,7 @@ class SettingsViewModel private constructor(
     fun refreshVoiceState() {
         viewModelScope.launch(Dispatchers.IO) {
             voiceModelManager?.refreshAvailability()
+            voiceIdentityManager?.listProfiles()?.let { _voiceIdentities.value = it }
             val installedVoices = runCatching { audioCoordinator?.getInstalledLocalVoices().orEmpty() }.getOrDefault(emptyList())
             _availableLocalVoices.value = installedVoices
         }
@@ -1444,6 +1472,89 @@ class SettingsViewModel private constructor(
     fun deleteLiteRtGpuVoiceModel() {
         voiceModelManager?.deleteLiteRtModel()
         _voiceModelError.value = null
+    }
+
+    fun downloadOmniVoiceVoiceModels(consentConfirmed: Boolean, useLowMemoryQ4: Boolean = false) {
+        val mgr = voiceModelManager ?: return
+        _voiceModelError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mgr.downloadOmniVoiceModels(consentConfirmed, useLowMemoryQ4)
+            if (res.isFailure) {
+                _voiceModelError.value = res.exceptionOrNull()?.message ?: "OmniVoice download failed"
+            }
+        }
+    }
+
+    fun deleteOmniVoiceVoiceModels() {
+        voiceModelManager?.deleteOmniVoiceModels()
+        _voiceModelError.value = null
+    }
+
+    fun updateOmniVoiceIdentity(identityId: String) {
+        val chosen = voiceIdentityManager?.selectActiveIdentity(identityId)
+            ?: ResonanceIdentityCatalog.findById(identityId)
+        voiceIdentityManager?.listProfiles()?.let { _voiceIdentities.value = it }
+        _llmConfig.value = _llmConfig.value.copy(omniVoiceIdentityId = chosen.identityId)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(omniVoiceIdentityId = stored.omniVoiceIdentityId) }
+            ) { current ->
+                current.copy(omniVoiceIdentityId = chosen.identityId)
+            }
+        }
+    }
+
+    fun updateOmniVoiceGenerationMode(mode: OmniVoiceGenerationMode) {
+        _llmConfig.value = _llmConfig.value.copy(omniVoiceGenerationMode = mode)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(omniVoiceGenerationMode = stored.omniVoiceGenerationMode) }
+            ) { current ->
+                current.copy(omniVoiceGenerationMode = mode)
+            }
+        }
+    }
+
+    fun updateOmniVoiceThermalAutoAdapt(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(omniVoiceThermalAutoAdapt = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(omniVoiceThermalAutoAdapt = stored.omniVoiceThermalAutoAdapt) }
+            ) { current ->
+                current.copy(omniVoiceThermalAutoAdapt = enabled)
+            }
+        }
+    }
+
+    fun updateOmniVoicePredictivePrewarm(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(omniVoicePredictivePrewarm = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(omniVoicePredictivePrewarm = stored.omniVoicePredictivePrewarm) }
+            ) { current ->
+                current.copy(omniVoicePredictivePrewarm = enabled)
+            }
+        }
+    }
+
+    fun previewActiveVoiceIdentity() {
+        val cfg = _llmConfig.value
+        val key = if (offlineKokoroTtsPort?.isOmniVoiceReadyForTurn(cfg) == true) {
+            cfg.omniVoiceIdentityId
+        } else {
+            KokoroVoiceProfile.AME_WHITE.id
+        }
+        if (_previewingVoiceKey.value == key) {
+            stopVoicePreview()
+            return
+        }
+        _previewingVoiceKey.value = key
+        if (key == KokoroVoiceProfile.AME_WHITE.id) {
+            previewVoiceOption(key)
+            return
+        }
+        audioCoordinator?.stopSpeaking()
+        audioCoordinator?.speak("Hey Zarro! I'm Ame, right here whenever you want to talk.")
     }
 
     fun updateKokoroBackendMode(mode: KokoroBackendMode) {

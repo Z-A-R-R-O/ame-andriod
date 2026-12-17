@@ -56,6 +56,9 @@ import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroModelSpec
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
 import com.opendroid.ai.core.voice.LiteRtKokoroModelSpec
+import com.opendroid.ai.core.voice.OmniVoiceGenerationMode
+import com.opendroid.ai.core.voice.OmniVoiceModelSpec
+import com.opendroid.ai.core.voice.ResonanceIdentityCatalog
 import com.opendroid.ai.core.voice.TtsModelArchitecture
 import com.opendroid.ai.core.voice.LocalVoiceCatalog
 import com.opendroid.ai.core.voice.SpeechLanguage
@@ -158,6 +161,9 @@ fun SettingsScreen(
     val voiceDownloadProgress by viewModel.voiceDownloadProgress.collectAsState()
     val liteRtGpuAvailability by viewModel.liteRtGpuAvailability.collectAsState()
     val liteRtDownloadProgress by viewModel.liteRtDownloadProgress.collectAsState()
+    val omniVoiceAvailability by viewModel.omniVoiceAvailability.collectAsState()
+    val omniVoiceDownloadProgress by viewModel.omniVoiceDownloadProgress.collectAsState()
+    val voiceIdentities by viewModel.voiceIdentities.collectAsState()
     val voiceModelError by viewModel.voiceModelError.collectAsState()
     val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
@@ -2305,6 +2311,9 @@ fun SettingsScreen(
                         var cleanupStatusMessage by remember { mutableStateOf<String?>(null) }
                         val isKokoroReady = voiceModelAvailability is VoiceModelAvailability.Installed
                         val isLiteRtGpuReady = liteRtGpuAvailability is VoiceModelAvailability.Installed
+                        val isOmniVoiceReady = omniVoiceAvailability is VoiceModelAvailability.Installed
+                        val activeIdentity = voiceIdentities.firstOrNull { it.identityId == config.omniVoiceIdentityId }
+                            ?: ResonanceIdentityCatalog.findById(config.omniVoiceIdentityId)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2312,37 +2321,86 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Voice · Ame White",
+                                    text = if (isOmniVoiceReady) {
+                                        "Voice · ${activeIdentity.shortLabel}"
+                                    } else {
+                                        "Voice · Ame White"
+                                    },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = if (isLiteRtGpuReady) {
-                                        "Engine: Automatic (GPU Accelerated · ALIVE Hybrid)"
-                                    } else {
-                                        "Engine: CPU Fallback (${KokoroModelSpec.DISPLAY_NAME})"
+                                    text = when {
+                                        isOmniVoiceReady -> "Engine: OmniVoice Adaptive · Fallback: White GPU"
+                                        isLiteRtGpuReady -> "Engine: Ame White GPU FP16 · ALIVE Hybrid"
+                                        else -> "Engine: CPU Fallback (${KokoroModelSpec.DISPLAY_NAME})"
                                     },
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )
                             }
-                            val previewingWhite = previewingVoiceKey == KokoroVoiceProfile.AME_WHITE.id
-                            if (isKokoroReady || isLiteRtGpuReady) {
+                            val previewingActive = previewingVoiceKey == config.omniVoiceIdentityId ||
+                                previewingVoiceKey == KokoroVoiceProfile.AME_WHITE.id
+                            if (isOmniVoiceReady || isKokoroReady || isLiteRtGpuReady) {
                                 TextButton(
                                     onClick = {
-                                        if (previewingWhite) viewModel.stopVoicePreview()
-                                        else viewModel.previewVoiceOption(KokoroVoiceProfile.AME_WHITE.id)
+                                        if (previewingActive) viewModel.stopVoicePreview()
+                                        else viewModel.previewActiveVoiceIdentity()
                                     }
                                 ) {
                                     Text(
-                                        text = if (previewingWhite) "Stop" else "Preview",
+                                        text = if (previewingActive) "Stop" else "Preview",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = AccentCyan
                                     )
                                 }
                             }
+                        }
+
+                        if (isOmniVoiceReady) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                voiceIdentities.forEach { prof ->
+                                    FilterChip(
+                                        selected = config.omniVoiceIdentityId == prof.identityId,
+                                        onClick = { viewModel.updateOmniVoiceIdentity(prof.identityId) },
+                                        label = { Text(prof.shortLabel, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Performance Mode",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    OmniVoiceGenerationMode.AUTO to "Adaptive",
+                                    OmniVoiceGenerationMode.INSTANT to "Instant",
+                                    OmniVoiceGenerationMode.NATURAL to "Natural",
+                                    OmniVoiceGenerationMode.EXPRESSIVE to "Expressive"
+                                ).forEach { (gm, label) ->
+                                    FilterChip(
+                                        selected = config.omniVoiceGenerationMode == gm,
+                                        onClick = { viewModel.updateOmniVoiceGenerationMode(gm) },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = { onNavigateToVoiceAudition() },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text("Open Audition Studio & Compare Identities ->", fontSize = 11.sp, color = AccentCyan)
                         }
 
                         // Simple Everyday Expression Preset + Hybrid Toggle
@@ -2455,6 +2513,101 @@ fun SettingsScreen(
                             )
                         }
                         if (showAdvancedVoice) {
+                            // OmniVoice Adaptive GGUF Download, Integrity & Thermal Governance
+                            Text(
+                                text = "OmniVoice Adaptive (Vulkan GPU): " + when (omniVoiceAvailability) {
+                                    is VoiceModelAvailability.Installed -> "Verified · ${viewModel.omniVoiceDiagnostics}"
+                                    is VoiceModelAvailability.Corrupted -> "Needs Repair"
+                                    VoiceModelAvailability.NotInstalled -> "Not Installed"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isOmniVoiceReady) AppTheme.colors.accentSuccess else TextSecondary
+                            )
+                            if (omniVoiceDownloadProgress != null) {
+                                val prog = omniVoiceDownloadProgress!!
+                                Text(
+                                    text = "${prog.stageLabel} ${(prog.fraction * 100).toInt()}%",
+                                    fontSize = 11.sp,
+                                    color = AccentCyan
+                                )
+                                LinearProgressIndicator(
+                                    progress = { prog.fraction },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                TextButton(onClick = { viewModel.cancelKokoroVoiceDownload() }) {
+                                    Text("Cancel Download", color = AccentRed, fontSize = 12.sp)
+                                }
+                            } else if (!isOmniVoiceReady) {
+                                Text(
+                                    text = "On-device expressive voice GGUF (${OmniVoiceModelSpec.QUANT_Q8_MB + OmniVoiceModelSpec.TOKENIZER_MB} MB Q8_0 or ${OmniVoiceModelSpec.QUANT_Q4_MB + OmniVoiceModelSpec.TOKENIZER_MB} MB Q4_K_M, SHA-256 verified, outside APK).",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { viewModel.downloadOmniVoiceVoiceModels(consentConfirmed = true, useLowMemoryQ4 = false) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Get Q8_0 (${OmniVoiceModelSpec.QUANT_Q8_MB + OmniVoiceModelSpec.TOKENIZER_MB} MB)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.downloadOmniVoiceVoiceModels(consentConfirmed = true, useLowMemoryQ4 = true) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Get Q4_K_M (${OmniVoiceModelSpec.QUANT_Q4_MB + OmniVoiceModelSpec.TOKENIZER_MB} MB)", fontSize = 11.sp)
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "SHA-256 verified · ${OmniVoiceModelSpec.LICENSE}",
+                                        fontSize = 10.sp,
+                                        color = TextSecondary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.deleteOmniVoiceVoiceModels() }) {
+                                        Text("Remove", color = AccentRed, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Thermal & Battery Auto-Adapt", fontSize = 12.sp, color = TextPrimary)
+                                    Text("Reduces steps or falls back to White GPU cleanly between turns", fontSize = 10.sp, color = TextSecondary)
+                                }
+                                Switch(
+                                    checked = config.omniVoiceThermalAutoAdapt,
+                                    onCheckedChange = { viewModel.updateOmniVoiceThermalAutoAdapt(it) }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Predictive Vulkan Prewarm", fontSize = 12.sp, color = TextPrimary)
+                                    Text("Warms OmniVoice during speech capture/thinking when RAM permits", fontSize = 10.sp, color = TextSecondary)
+                                }
+                                Switch(
+                                    checked = config.omniVoicePredictivePrewarm,
+                                    onCheckedChange = { viewModel.updateOmniVoicePredictivePrewarm(it) }
+                                )
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3615,7 +3768,8 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(
-                                    VoiceOutputProvider.AUTO to "Auto (White GPU)",
+                                    VoiceOutputProvider.AUTO to "Auto (Adaptive)",
+                                    VoiceOutputProvider.OMNIVOICE_ADAPTIVE to "OmniVoice",
                                     VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
                                     VoiceOutputProvider.LOCAL_ANDROID to "Device",
                                     VoiceOutputProvider.ELEVENLABS to "Cloud"

@@ -26,7 +26,10 @@ data class BlindAuditionSlot(
     val expressionMode: WhiteExpressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID,
     val engineSummary: String,
     val capabilityHonestyNote: String,
-    val supportsNativeTags: Boolean
+    val supportsNativeTags: Boolean,
+    val useOmniVoice: Boolean = false,
+    val omniVoiceIdentityId: String = ResonanceIdentityCatalog.PROVISIONAL_DEFAULT_ID,
+    val omniVoiceGenerationMode: OmniVoiceGenerationMode = OmniVoiceGenerationMode.NATURAL
 )
 
 data class ExpressionCategoryPreview(
@@ -177,23 +180,73 @@ object VoiceAuditionCatalog {
         KokoroVoiceProfile.AME_WHITE
     )
 
+    /** 10 mandatory Section 27 listening comparison prompts (White vs CADENCE White vs OmniVoice Adaptive/Ultra). */
+    val SECTION_27_COMPARISON_PROMPTS: List<AuditionPrompt> = listOf(
+        AuditionPrompt("s27_01", "Warm Greeting", "Heyyyy, Zarrooo! How was your day?"),
+        AuditionPrompt("s27_02", "Aww + Gratitude", "Awwwwww! Haha... thank youuuu, Zarrooo!"),
+        AuditionPrompt("s27_03", "Playful So Cute", "Hehehe... that's so cuteeee!"),
+        AuditionPrompt("s27_04", "Oh Surprise", "Ohhhhh! Reallyyyy?!"),
+        AuditionPrompt("s27_05", "Yesss Celebrate", "Yessssss! We finally did it!"),
+        AuditionPrompt("s27_06", "Comfort Exhausted", "Awww... what happened? You sound exhausted."),
+        AuditionPrompt("s27_07", "Playful Protest", "Nooooo! Haha, you didn't actually say that!"),
+        AuditionPrompt("s27_08", "Thoughtful Pause", "Hmmmmmm... waittt, let me think."),
+        AuditionPrompt("s27_09", "Soft Goodnight", "Goodnighttt, Zarrooo. Rest well, okay?"),
+        AuditionPrompt("s27_10", "Tech Clarity", "Your Galaxy S24 offline voice pipeline is running locally and securely right now.")
+    )
+
     fun buildBlindDeck(
         installedProfiles: List<KokoroVoiceProfile>,
-        shuffleSeed: Int = 42
+        shuffleSeed: Int = 42,
+        omniVoiceInstalled: Boolean = false,
+        selectedIdentity: VoiceIdentityProfile = ResonanceIdentityCatalog.findById(null)
     ): List<BlindAuditionSlot> {
-        val baseProfile = installedProfiles.firstOrNull() ?: return emptyList()
-        val modes = WhiteExpressionMode.entries.shuffled(kotlin.random.Random(shuffleSeed))
-        val capNote = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID.honestyNote
-        return modes.mapIndexed { idx, mode ->
-            val letter = ('A' + idx).toString()
-            BlindAuditionSlot(
-                blindCode = "Mix $letter",
+        val baseProfile = installedProfiles.firstOrNull() ?: KokoroVoiceProfile.AME_WHITE
+        val kokoroCapNote = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID.honestyNote
+        val omniCapNote = VoiceCapabilityRegistry.OMNIVOICE_ADAPTIVE.honestyNote
+
+        val candidates = mutableListOf<BlindAuditionSlot>()
+        if (installedProfiles.isNotEmpty()) {
+            val baseProfile = installedProfiles.first()
+            WhiteExpressionMode.entries.forEach { mode ->
+                candidates += BlindAuditionSlot(
+                    blindCode = "Candidate",
+                    profile = baseProfile,
+                    expressionMode = mode,
+                    engineSummary = "${mode.label} · ${mode.subtitle}",
+                    capabilityHonestyNote = kokoroCapNote,
+                    supportsNativeTags = mode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                )
+            }
+        }
+        if (omniVoiceInstalled) {
+            candidates += BlindAuditionSlot(
+                blindCode = "Candidate",
                 profile = baseProfile,
-                expressionMode = mode,
-                engineSummary = "${mode.label} · ${mode.subtitle}",
-                capabilityHonestyNote = capNote,
-                supportsNativeTags = mode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                expressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID,
+                engineSummary = "OmniVoice ${selectedIdentity.shortLabel} · Adaptive (${OmniVoiceGenerationMode.NATURAL.label})",
+                capabilityHonestyNote = omniCapNote,
+                supportsNativeTags = true,
+                useOmniVoice = true,
+                omniVoiceIdentityId = selectedIdentity.identityId,
+                omniVoiceGenerationMode = OmniVoiceGenerationMode.NATURAL
+            )
+            candidates += BlindAuditionSlot(
+                blindCode = "Candidate",
+                profile = baseProfile,
+                expressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID,
+                engineSummary = "OmniVoice ${selectedIdentity.shortLabel} · Expressive (10 steps)",
+                capabilityHonestyNote = omniCapNote,
+                supportsNativeTags = true,
+                useOmniVoice = true,
+                omniVoiceIdentityId = selectedIdentity.identityId,
+                omniVoiceGenerationMode = OmniVoiceGenerationMode.EXPRESSIVE
             )
         }
+        return candidates
+            .shuffled(kotlin.random.Random(shuffleSeed))
+            .mapIndexed { idx, slot ->
+                val letter = ('A' + idx).toString()
+                slot.copy(blindCode = "Mix $letter")
+            }
     }
 }

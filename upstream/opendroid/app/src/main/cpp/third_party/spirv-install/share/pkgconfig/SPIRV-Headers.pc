@@ -1,0 +1,8 @@
+includedir=C:/Ame/pulse-evidence/velocity/deps/spirv-install/include
+
+Name: SPIRV-Headers
+Description: Header files from the SPIR-V registry
+Version: 1.202610.0
+Requires:
+Libs:
+Cflags: -I${includedir}

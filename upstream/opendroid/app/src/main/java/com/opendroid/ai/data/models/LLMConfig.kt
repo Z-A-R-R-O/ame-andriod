@@ -13,8 +13,10 @@ import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.LearnedSpeechCorrection
+import com.opendroid.ai.core.voice.OmniVoiceGenerationMode
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
 import com.opendroid.ai.core.voice.PersonalDictionaryEntry
+import com.opendroid.ai.core.voice.ResonanceIdentityCatalog
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
 import com.opendroid.ai.core.personality.PersonalityProfileConfig
 import com.opendroid.ai.core.voice.WakeEngineConfig
@@ -126,6 +128,10 @@ data class LLMConfig(
     val voiceOutputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO,
     val kokoroBackendMode: KokoroBackendMode = KokoroBackendMode.AUTO,
     val voiceProfileId: String = com.opendroid.ai.core.voice.KokoroVoiceProfile.DEFAULT.id,
+    val omniVoiceIdentityId: String = ResonanceIdentityCatalog.PROVISIONAL_DEFAULT_ID,
+    val omniVoiceGenerationMode: OmniVoiceGenerationMode = OmniVoiceGenerationMode.AUTO,
+    val omniVoiceThermalAutoAdapt: Boolean = true,
+    val omniVoicePredictivePrewarm: Boolean = true,
     val ttsSpeechRate: Float = com.opendroid.ai.core.voice.KokoroModelSpec.DEFAULT_SPEED,
     val ttsSpeechPitch: Float = 1.02f,
     val ttsPreferredVoiceName: String = "",

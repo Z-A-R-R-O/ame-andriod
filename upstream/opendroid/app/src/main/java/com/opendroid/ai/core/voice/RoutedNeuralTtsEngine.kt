@@ -9,22 +9,27 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates neural TTS execution between the LiteRT-LM hardware-accelerated Kokoro-82M engine
- * (GPU FP16 via OpenCL / CPU XNNPACK) and the preserved Sherpa-ONNX CPU backend (rollback fallback
- * and KittenTTS Nano v0.8 fast presets).
+ * Coordinates neural TTS execution across:
+ * 1. **OmniVoice Adaptive** (Vulkan GPU GGUF + cached `.rvq` identity + native nonverbal cues)
+ * 2. **LiteRT-LM Kokoro-82M** (OpenCL GPU FP16 / CPU XNNPACK — Ame White)
+ * 3. **Sherpa-ONNX Kokoro CPU** (permanent offline rollback fallback)
  *
- * Ensures only one native neural TTS runtime stays resident at a time and automatically falls
- * back to Sherpa-ONNX Kokoro CPU on Android < 9 (API < 28), missing LiteRT models, or GPU failure.
+ * Ensures at most ONE native GPU/neural TTS runtime stays resident at a time and executes any
+ * thermal or memory fallback strictly at response boundaries (never mid-utterance).
  */
 class RoutedNeuralTtsEngine(
     private val liteRtEngine: MediaPipeKokoroTtsEngine,
     private val sherpaEngine: SherpaKokoroTtsEngine,
     configFlow: Flow<LLMConfig>? = null,
-    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val omniVoiceEngine: OmniVoiceTtsEngine? = null
 ) : OfflineKokoroTtsPort {
 
     @Volatile
     private var backendMode: KokoroBackendMode = KokoroBackendMode.AUTO
+
+    @Volatile
+    private var voiceOutputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO
 
     @Volatile
     private var activeDelegate: OfflineKokoroTtsPort? = null
@@ -34,17 +39,24 @@ class RoutedNeuralTtsEngine(
             scope.launch {
                 configFlow.collect { cfg ->
                     backendMode = cfg.kokoroBackendMode
+                    voiceOutputProvider = cfg.voiceOutputProvider
+                    omniVoiceEngine?.configurePreferences(
+                        identityId = cfg.omniVoiceIdentityId,
+                        generationMode = cfg.omniVoiceGenerationMode,
+                        thermalAutoAdapt = cfg.omniVoiceThermalAutoAdapt,
+                        predictivePrewarm = cfg.omniVoicePredictivePrewarm
+                    )
                 }
             }
         }
     }
 
     override val isLoaded: Boolean
-        get() = liteRtEngine.isLoaded || sherpaEngine.isLoaded
+        get() = (omniVoiceEngine?.isLoaded == true) || liteRtEngine.isLoaded || sherpaEngine.isLoaded
 
     override val lastLoadDurationMs: Long
         get() = activeDelegate?.lastLoadDurationMs
-            ?: maxOf(liteRtEngine.lastLoadDurationMs, sherpaEngine.lastLoadDurationMs)
+            ?: maxOf(omniVoiceEngine?.lastLoadDurationMs ?: 0L, maxOf(liteRtEngine.lastLoadDurationMs, sherpaEngine.lastLoadDurationMs))
 
     override val sampleRateHz: Int
         get() = activeDelegate?.sampleRateHz ?: liteRtEngine.sampleRateHz
@@ -53,26 +65,73 @@ class RoutedNeuralTtsEngine(
         backendMode = mode
     }
 
-    override fun isModelAvailable(): Boolean =
-        liteRtEngine.isModelAvailable() || sherpaEngine.isModelAvailable()
+    override fun isOmniVoiceReadyForTurn(config: LLMConfig?): Boolean {
+        val ov = omniVoiceEngine ?: return false
+        val provider = config?.voiceOutputProvider ?: voiceOutputProvider
+        if (provider != VoiceOutputProvider.AUTO && provider != VoiceOutputProvider.OMNIVOICE_ADAPTIVE) {
+            return false
+        }
+        return ov.isModelAvailable() && !ov.shouldYieldToKokoroAtTurnStart()
+    }
 
-    override fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean =
-        architecture == TtsModelArchitecture.KOKORO_82M &&
-            (liteRtEngine.isModelAvailable() || sherpaEngine.isArchitectureAvailable(architecture))
+    override fun omniVoiceDiagnostics(): String =
+        omniVoiceEngine?.currentDiagnosticsSummary() ?: "OmniVoice unconfigured"
+
+    override fun isModelAvailable(): Boolean =
+        (omniVoiceEngine?.isModelAvailable() == true) ||
+            liteRtEngine.isModelAvailable() ||
+            sherpaEngine.isModelAvailable()
+
+    override fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean = when (architecture) {
+        TtsModelArchitecture.OMNIVOICE_GGUF -> omniVoiceEngine?.isModelAvailable() == true
+        TtsModelArchitecture.KOKORO_82M ->
+            liteRtEngine.isModelAvailable() || sherpaEngine.isArchitectureAvailable(architecture)
+    }
 
     override fun warmUp(architecture: TtsModelArchitecture) {
-        if (architecture != TtsModelArchitecture.KOKORO_82M) return
+        if (architecture == TtsModelArchitecture.OMNIVOICE_GGUF) {
+            val ov = omniVoiceEngine ?: return
+            if (!ov.isModelAvailable()) return
+            if (liteRtEngine.isLoaded) liteRtEngine.unload()
+            if (sherpaEngine.isLoaded) sherpaEngine.unload()
+            ov.warmUp(TtsModelArchitecture.OMNIVOICE_GGUF)
+            return
+        }
         when (selectKokoroRoute()) {
             Route.LITERT_GPU, Route.LITERT_CPU -> {
+                if (omniVoiceEngine?.isLoaded == true) omniVoiceEngine.unload()
                 if (sherpaEngine.isLoaded) sherpaEngine.unload()
                 liteRtEngine.warmUp(architecture)
             }
             Route.SHERPA_CPU -> {
+                if (omniVoiceEngine?.isLoaded == true) omniVoiceEngine.unload()
                 if (liteRtEngine.isLoaded) liteRtEngine.unload()
                 sherpaEngine.warmUp(architecture)
             }
             Route.NONE -> Unit
         }
+    }
+
+    override fun openOmniVoiceTurnSession(
+        identityId: String,
+        speed: Float,
+        explicitMode: OmniVoiceGenerationMode?,
+        onPlaybackStarted: (() -> Unit)?,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): KokoroStreamSession? {
+        val ov = omniVoiceEngine ?: return null
+        if (!ov.isModelAvailable()) return null
+        if (explicitMode == null && ov.shouldYieldToKokoroAtTurnStart()) {
+            return null
+        }
+        switchDelegateTo(ov)
+        return ov.openStreamingSessionWithIdentity(
+            identityId = identityId,
+            speed = speed,
+            explicitAuditionMode = explicitMode,
+            onPlaybackStarted = onPlaybackStarted,
+            onCompleted = onCompleted
+        )
     }
 
     override fun openStreamingSession(
@@ -160,17 +219,20 @@ class RoutedNeuralTtsEngine(
     }
 
     override fun stop() {
+        omniVoiceEngine?.stop()
         liteRtEngine.stop()
         sherpaEngine.stop()
     }
 
     override fun unload() {
         activeDelegate = null
+        omniVoiceEngine?.unload()
         liteRtEngine.unload()
         sherpaEngine.unload()
     }
 
     override fun onTrimMemory(level: Int) {
+        omniVoiceEngine?.onTrimMemory(level)
         liteRtEngine.onTrimMemory(level)
     }
 

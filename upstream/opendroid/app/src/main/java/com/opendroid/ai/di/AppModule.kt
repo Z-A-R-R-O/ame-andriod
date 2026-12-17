@@ -29,6 +29,8 @@ import com.opendroid.ai.core.voice.MediaPipeKokoroTtsEngine
 import com.opendroid.ai.core.voice.MicPermissionChecker
 import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
 import com.opendroid.ai.core.voice.OfflineWhisperDecoderPort
+import com.opendroid.ai.core.voice.OmniVoiceAdaptiveController
+import com.opendroid.ai.core.voice.OmniVoiceTtsEngine
 import com.opendroid.ai.core.voice.RoutedNeuralTtsEngine
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SherpaKokoroTtsEngine
@@ -45,6 +47,7 @@ import com.opendroid.ai.core.voice.StreamingPartialAsrPort
 import com.opendroid.ai.core.voice.TextToSpeechEngine
 import com.opendroid.ai.core.voice.TextToSpeechPort
 import com.opendroid.ai.core.voice.VadPort
+import com.opendroid.ai.core.voice.VoiceIdentityManager
 import com.opendroid.ai.core.voice.VoiceModelManager
 import com.opendroid.ai.core.voice.VoicePipelineTracer
 import com.opendroid.ai.core.voice.WakeAudioHandoffBridge
@@ -308,10 +311,38 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideVoiceIdentityManager(
+        voiceModelManager: VoiceModelManager
+    ): VoiceIdentityManager = VoiceIdentityManager(voiceModelManager.voiceIdentitiesDirectory())
+
+    @Provides
+    @Singleton
+    fun provideOmniVoiceAdaptiveController(): OmniVoiceAdaptiveController =
+        OmniVoiceAdaptiveController()
+
+    @Provides
+    @Singleton
+    fun provideOmniVoiceTtsEngine(
+        @ApplicationContext context: Context,
+        voiceModelManager: VoiceModelManager,
+        identityManager: VoiceIdentityManager,
+        adaptiveController: OmniVoiceAdaptiveController,
+        pipelineTracer: VoicePipelineTracer
+    ): OmniVoiceTtsEngine = OmniVoiceTtsEngine(
+        context = context,
+        voiceModelManager = voiceModelManager,
+        identityManager = identityManager,
+        adaptiveController = adaptiveController,
+        pipelineTracer = pipelineTracer
+    )
+
+    @Provides
+    @Singleton
     fun provideOfflineKokoroTtsPort(
         @ApplicationContext context: Context,
         settingsRepository: SettingsRepository,
         voiceModelManager: VoiceModelManager,
+        omniVoiceEngine: OmniVoiceTtsEngine,
         pipelineTracer: VoicePipelineTracer
     ): OfflineKokoroTtsPort = RoutedNeuralTtsEngine(
         liteRtEngine = MediaPipeKokoroTtsEngine(
@@ -323,7 +354,8 @@ object AppModule {
             voiceModelManager = voiceModelManager,
             pipelineTracer = pipelineTracer
         ),
-        configFlow = settingsRepository.llmConfig
+        configFlow = settingsRepository.llmConfig,
+        omniVoiceEngine = omniVoiceEngine
     )
 
     @Provides

@@ -111,6 +111,15 @@ interface OfflineKokoroTtsPort {
         onPlaybackStarted: (() -> Unit)? = null,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? = openStreamingSession(profile.speakerId, speed, onPlaybackStarted, onCompleted)
+    fun openOmniVoiceTurnSession(
+        identityId: String,
+        speed: Float,
+        explicitMode: OmniVoiceGenerationMode? = null,
+        onPlaybackStarted: (() -> Unit)? = null,
+        onCompleted: (completedNaturally: Boolean) -> Unit
+    ): KokoroStreamSession? = null
+    fun isOmniVoiceReadyForTurn(config: com.opendroid.ai.data.models.LLMConfig? = null): Boolean = false
+    fun omniVoiceDiagnostics(): String = ""
     fun speakStreaming(
         text: String,
         speakerId: Int,

@@ -52,13 +52,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opendroid.ai.core.personality.AmePersonalityMode
+import com.opendroid.ai.core.voice.IdentityApprovalStatus
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
-import com.opendroid.ai.core.voice.VoiceCapabilityRegistry
-import com.opendroid.ai.core.voice.WhiteExpressionMode
+import com.opendroid.ai.core.voice.OmniVoiceGenerationMode
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.VoiceAuditionCatalog
+import com.opendroid.ai.core.voice.VoiceCapabilityRegistry
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.voice.VoiceModelAvailability
+import com.opendroid.ai.core.voice.WhiteExpressionMode
 import com.opendroid.ai.ui.components.AmeCard
 import com.opendroid.ai.ui.theme.AccentCyan
 import com.opendroid.ai.ui.theme.AccentRed
@@ -94,6 +97,11 @@ fun VoiceAuditionScreen(
     val livePartial by viewModel.liveMicPartial.collectAsState()
     val liveTrials by viewModel.liveMicTrials.collectAsState()
     val liveError by viewModel.liveMicError.collectAsState()
+    val voiceIdentities by viewModel.voiceIdentities.collectAsState()
+    val selectedIdentityId by viewModel.selectedIdentityId.collectAsState()
+    val selectedGenMode by viewModel.selectedGenerationMode.collectAsState()
+    val omniVoiceAvailability by viewModel.omniVoiceAvailability.collectAsState()
+    val useSection27Bank by viewModel.useSection27Bank.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -155,6 +163,86 @@ fun VoiceAuditionScreen(
 
             if (selectedTab == 0) {
                 item {
+                    val activeIdentity = voiceIdentities.firstOrNull { it.identityId == selectedIdentityId }
+                        ?: voiceIdentities.firstOrNull()
+                    val ovReady = omniVoiceAvailability is VoiceModelAvailability.Installed
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
+                        Text(
+                            text = "RESONANCE Identity · ${activeIdentity?.shortLabel ?: "Sweet Spark"}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (ovReady) {
+                                "OmniVoice Adaptive ready (${activeIdentity?.approvalStatus?.label ?: "Provisional"}) · ${viewModel.omniVoiceDiagnostics}"
+                            } else {
+                                "OmniVoice GGUF models not installed yet — install in Voice Settings; White GPU previews remain active."
+                            },
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            voiceIdentities.forEach { idProf ->
+                                val approvedSuffix = if (idProf.approvalStatus == IdentityApprovalStatus.APPROVED) " ★" else ""
+                                FilterChip(
+                                    selected = idProf.identityId == selectedIdentityId,
+                                    onClick = { viewModel.selectIdentityCandidate(idProf.identityId) },
+                                    label = { Text("${idProf.shortLabel}$approvedSuffix", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        if (activeIdentity != null) {
+                            Text(
+                                text = activeIdentity.subtitle,
+                                fontSize = 10.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                OmniVoiceGenerationMode.INSTANT,
+                                OmniVoiceGenerationMode.NATURAL,
+                                OmniVoiceGenerationMode.EXPRESSIVE,
+                                OmniVoiceGenerationMode.ULTRA
+                            ).forEach { gm ->
+                                FilterChip(
+                                    selected = selectedGenMode == gm,
+                                    onClick = { viewModel.selectGenerationMode(gm) },
+                                    label = { Text("${gm.label} (${gm.defaultSteps})", fontSize = 10.sp) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.auditionActiveIdentityWithOmniVoice() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Preview Identity", fontSize = 11.sp)
+                            }
+                            Button(
+                                onClick = { viewModel.confirmAndActivateSelectedIdentity() },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Confirm & Activate", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                item {
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
                         Text("1. Tap Any Emotional Expression to Hear It Live", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         Text(
@@ -189,14 +277,30 @@ fun VoiceAuditionScreen(
                 }
 
                 item {
+                    val activeBank = if (useSection27Bank) {
+                        VoiceAuditionCatalog.SECTION_27_COMPARISON_PROMPTS
+                    } else {
+                        VoiceAuditionCatalog.PROMPTS
+                    }
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
-                        Text("2. 3-Way Comparison Phrase (${VoiceAuditionCatalog.PROMPTS.size} samples)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("2. Comparison Phrase (${activeBank.size} samples)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            FilterChip(
+                                selected = useSection27Bank,
+                                onClick = { viewModel.toggleSection27Bank(!useSection27Bank) },
+                                label = { Text("Section 27 (10)", fontSize = 10.sp) }
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            VoiceAuditionCatalog.PROMPTS.forEach { p ->
+                            activeBank.forEach { p ->
                                 FilterChip(
                                     selected = selectedPrompt.id == p.id && customPromptText.isBlank(),
                                     onClick = {

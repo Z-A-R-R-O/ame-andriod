@@ -23,6 +23,11 @@ android {
         versionName "0.1.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_static"
+            }
+        }
         if (!enableAbiSplits) {
             ndk {
                 if (targetAbiProp) {
@@ -197,6 +202,12 @@ android {
         // (e.g. Gradle 9.7.0 broke CI repo-wide). Version bumps are deliberate
         // upgrades, not lint findings - keep the hint visible but never gating.
         informational 'AndroidGradlePluginVersion'
+    }
+    externalNativeBuild {
+        cmake {
+            path file("src/main/cpp/CMakeLists.txt")
+            version "3.31.6"
+        }
     }
 }
 

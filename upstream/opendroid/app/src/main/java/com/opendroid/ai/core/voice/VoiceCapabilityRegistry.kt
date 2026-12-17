@@ -151,6 +151,33 @@ object VoiceCapabilityRegistry {
         honestyNote = "Multilingual device fallback (Tamil/Hindi); pitch & speech rate supported, native neural emotion unsupported."
     )
 
+    val OMNIVOICE_ADAPTIVE = VoiceBackendCapabilityProfile(
+        backendId = "omnivoice_adaptive_vulkan",
+        displayName = "OmniVoice Adaptive (Vulkan GPU)",
+        architecture = TtsModelArchitecture.OMNIVOICE_GGUF,
+        license = "Runtime MIT / Code Apache-2.0 / Pretrained Weights CC-BY-NC",
+        capabilities = mapOf(
+            VoiceCapability.NATURAL_SPEECH to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.NATIVE_LAUGHTER to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.NATIVE_GIGGLES to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.NATIVE_SIGHING to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.BREATHING to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.SPEAKER_CONDITIONING to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.EMOTION_CONDITIONING to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.NATURAL_LANGUAGE_VOCAL_DIRECTION to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.PHONEME_INPUT to CapabilitySupport.UNSUPPORTED,
+            VoiceCapability.PHONEME_DURATION_CONTROL to CapabilitySupport.APPROXIMATED,
+            VoiceCapability.PITCH_CONTROL to CapabilitySupport.APPROXIMATED,
+            VoiceCapability.SPEAKING_RATE_CONTROL to CapabilitySupport.APPROXIMATED,
+            VoiceCapability.STREAMING to CapabilitySupport.VERIFIED_EXTENSION,
+            VoiceCapability.CANCELLATION to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.OFFLINE_EXECUTION to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.HARDWARE_ACCELERATION to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.MULTILINGUAL_SYNTHESIS to CapabilitySupport.APPROXIMATED
+        ),
+        honestyNote = "On-device Q8_0 Vulkan MaskGIT with native [laughter], [sigh], and surprise cues, cached .rvq speaker identity, clause-level AudioTrack pipelining, and automatic GPU Kokoro fallback. CMUdict bracket phonemes are unsupported and sanitized safely."
+    )
+
     val ELEVENLABS_CLOUD = VoiceBackendCapabilityProfile(
         backendId = "elevenlabs_cloud",
         displayName = "ElevenLabs Cloud TTS",
@@ -169,8 +196,10 @@ object VoiceCapabilityRegistry {
     fun resolveForProfile(
         profile: KokoroVoiceProfile?,
         preferGpuKokoro: Boolean = true,
-        hybridExpressionsEnabled: Boolean = true
+        hybridExpressionsEnabled: Boolean = true,
+        useOmniVoice: Boolean = false
     ): VoiceBackendCapabilityProfile = when {
+        useOmniVoice -> OMNIVOICE_ADAPTIVE
         profile?.architecture == TtsModelArchitecture.KOKORO_82M || profile == null -> when {
             hybridExpressionsEnabled && preferGpuKokoro -> WHITE_ALIVE_HYBRID
             preferGpuKokoro -> LITERT_KOKORO_GPU
@@ -180,6 +209,7 @@ object VoiceCapabilityRegistry {
     }
 
     fun allBackends(): List<VoiceBackendCapabilityProfile> = listOf(
+        OMNIVOICE_ADAPTIVE,
         WHITE_ALIVE_HYBRID,
         LITERT_KOKORO_GPU,
         SHERPA_KOKORO_CPU,
