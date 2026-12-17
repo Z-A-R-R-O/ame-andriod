@@ -12,6 +12,11 @@ import com.opendroid.ai.core.voice.SpeechRecognitionOptions
 import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceOutputProvider
 import com.opendroid.ai.core.voice.KokoroBackendMode
+import com.opendroid.ai.core.voice.LearnedSpeechCorrection
+import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
+import com.opendroid.ai.core.voice.PersonalDictionaryEntry
+import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.personality.PersonalityProfileConfig
 import com.opendroid.ai.core.voice.WakeEngineConfig
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
@@ -105,6 +110,11 @@ data class LLMConfig(
     val speechModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
     val speechQualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
     val speechCustomVocabulary: List<String> = listOf("Ame", "Zarro"),
+    val personalDictionary: List<PersonalDictionaryEntry>? = null,
+    val learnedSpeechCorrections: List<LearnedSpeechCorrection> = emptyList(),
+    val speechCorrectionLearningEnabled: Boolean = true,
+    val voiceInputSourceMode: VoiceInputSourceMode = VoiceInputSourceMode.AUTO,
+    val personalityProfile: PersonalityProfileConfig = PersonalityProfileConfig(),
     val enableNeuralNoiseSuppression: Boolean = true,
     val enableIntelligentSpeechRouting: Boolean = true,
     val continuousConversationEnabled: Boolean = false,
@@ -132,6 +142,9 @@ fun LLMConfig.toWakeEngineConfig(): WakeEngineConfig = WakeEngineConfig(
     cooldownMs = wakeCooldownMs.coerceIn(500L, 10_000L)
 )
 
+fun LLMConfig.resolvedPersonalDictionary(): List<PersonalDictionaryEntry> =
+    PersonalDictionaryDefaults.resolveEntries(personalDictionary)
+
 fun LLMConfig.toSpeechRecognitionOptions(isNetworkConnected: Boolean = true): SpeechRecognitionOptions =
     SpeechRecognitionOptions(
         mode = speechProviderMode,
@@ -139,6 +152,9 @@ fun LLMConfig.toSpeechRecognitionOptions(isNetworkConnected: Boolean = true): Sp
         selectedModelId = speechModelId,
         qualityProfile = speechQualityProfile,
         customVocabulary = speechCustomVocabulary,
+        personalDictionary = resolvedPersonalDictionary(),
+        learnedCorrections = if (speechCorrectionLearningEnabled) learnedSpeechCorrections else emptyList(),
+        voiceInputSourceMode = voiceInputSourceMode,
         enableNeuralNoiseSuppression = enableNeuralNoiseSuppression,
         enableIntelligentSpeechRouting = enableIntelligentSpeechRouting,
         allowCloudFallback = allowCloudSpeechFallback,

@@ -16,14 +16,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 /**
  * Lightweight capture quality & hardware-effect telemetry without storing audio data.
  */
 data class AudioCaptureStats(
+    val audioSourceLabel: String = "VOICE_RECOGNITION",
     val noiseSuppressorAttached: Boolean = false,
     val clippedFrames: Long = 0L,
-    val seamlessWakeHandoffUsed: Boolean = false
+    val seamlessWakeHandoffUsed: Boolean = false,
+    val peakAmplitude: Float = 0f,
+    val rmsDb: Float = Float.NEGATIVE_INFINITY,
+    val noiseFloorDb: Float = Float.NEGATIVE_INFINITY,
+    val estimatedSnrDb: Float = 0f
 )
 
 /**
@@ -178,10 +185,22 @@ class AndroidWakeAudioSource(
     private var activeChunkSink: AtomicReference<(FloatArray, Int) -> Unit>? = null
     private var activeErrorSink: AtomicReference<(String) -> Unit>? = null
     private var activeParkedCapture: WakeAudioHandoffBridge.ParkedCapture? = null
+    @Volatile
+    private var preferredSourceMode: VoiceInputSourceMode = VoiceInputSourceMode.AUTO
+    @Volatile
+    private var sessionEnableNoiseSuppressor: Boolean = enableNoiseSuppressor
 
     @Volatile
     var captureStats: AudioCaptureStats = AudioCaptureStats()
         private set
+
+    fun configureCaptureOptions(
+        sourceMode: VoiceInputSourceMode,
+        attachPlatformNoiseSuppressor: Boolean
+    ) {
+        preferredSourceMode = sourceMode
+        sessionEnableNoiseSuppressor = attachPlatformNoiseSuppressor
+    }
 
     @SuppressLint("MissingPermission")
     override fun start(
@@ -240,9 +259,19 @@ class AndroidWakeAudioSource(
         val chunkBytes = chunkSamples * 2
         val bufferBytes = maxOf(minBufBytes, chunkBytes * 4)
 
+        val selectedAudioSource = when (preferredSourceMode) {
+            VoiceInputSourceMode.MIC_UNPROCESSED -> MediaRecorder.AudioSource.MIC
+            VoiceInputSourceMode.AUTO,
+            VoiceInputSourceMode.VOICE_RECOGNITION_RAW -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
+        val selectedSourceLabel = when (selectedAudioSource) {
+            MediaRecorder.AudioSource.MIC -> "MIC"
+            else -> "VOICE_RECOGNITION"
+        }
+
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                selectedAudioSource,
                 sampleRateHz,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -259,7 +288,10 @@ class AndroidWakeAudioSource(
             return false
         }
 
-        val ns = if (enableNoiseSuppressor && runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)) {
+        val ns = if (sessionEnableNoiseSuppressor &&
+            preferredSourceMode == VoiceInputSourceMode.AUTO &&
+            runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
+        ) {
             runCatching {
                 NoiseSuppressor.create(record.audioSessionId)?.apply {
                     enabled = true
@@ -288,6 +320,7 @@ class AndroidWakeAudioSource(
             activeChunkSink = sinkRef
             activeErrorSink = errRef
             captureStats = AudioCaptureStats(
+                audioSourceLabel = selectedSourceLabel,
                 noiseSuppressorAttached = ns != null,
                 clippedFrames = 0L,
                 seamlessWakeHandoffUsed = false
@@ -295,6 +328,9 @@ class AndroidWakeAudioSource(
 
             val pcmShort = ShortArray(chunkSamples)
             val normalizedFloat = FloatArray(chunkSamples)
+            var peakOverall = 0f
+            var noiseFloorRms = 1.0f
+            var maxSpeechRms = 0f
 
             val worker = Thread({
                 try {
@@ -303,14 +339,36 @@ class AndroidWakeAudioSource(
                         if (!localRunning.get()) break
                         if (read > 0) {
                             var clipped = false
+                            var sumSq = 0.0
                             for (i in 0 until read) {
                                 val s = pcmShort[i]
                                 if (abs(s.toInt()) >= 32760) clipped = true
-                                normalizedFloat[i] = s / PCM16_SCALE
+                                val sampleF = s / PCM16_SCALE
+                                normalizedFloat[i] = sampleF
+                                sumSq += sampleF * sampleF
+                                val a = abs(sampleF)
+                                if (a > peakOverall) peakOverall = a
                             }
-                            if (clipped) {
-                                captureStats = captureStats.copy(clippedFrames = captureStats.clippedFrames + 1L)
+                            val chunkRms = sqrt((sumSq / read).coerceAtLeast(1e-12)).toFloat()
+                            if (chunkRms < noiseFloorRms) {
+                                noiseFloorRms = chunkRms
+                            } else {
+                                noiseFloorRms = noiseFloorRms * 0.992f + chunkRms * 0.008f
                             }
+                            if (chunkRms > maxSpeechRms) {
+                                maxSpeechRms = chunkRms
+                            }
+                            val rmsDb = (20f * log10(chunkRms.coerceAtLeast(1e-6f)))
+                            val floorDb = (20f * log10(noiseFloorRms.coerceAtLeast(1e-6f)))
+                            val peakSpeechDb = (20f * log10(maxSpeechRms.coerceAtLeast(1e-6f)))
+                            val snrDb = (peakSpeechDb - floorDb).coerceAtLeast(0f)
+                            captureStats = captureStats.copy(
+                                clippedFrames = if (clipped) captureStats.clippedFrames + 1L else captureStats.clippedFrames,
+                                peakAmplitude = peakOverall,
+                                rmsDb = rmsDb,
+                                noiseFloorDb = floorDb,
+                                estimatedSnrDb = snrDb
+                            )
                             amplitudeMonitor?.updateFromNormalizedPcm(normalizedFloat, read)
                             sinkRef.get().invoke(normalizedFloat, read)
                         } else if (read < 0) {

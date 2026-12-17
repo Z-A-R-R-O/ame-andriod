@@ -311,6 +311,54 @@ object BundledDenoiserSpec {
     const val FRAME_SHIFT_SAMPLES = 256
 }
 
+@Serializable
+enum class VoiceInputSourceMode(val label: String, val summary: String) {
+    AUTO(
+        label = "Smart Auto",
+        summary = "Uses VOICE_RECOGNITION without stacking OS NoiseSuppressor when GTCRN is active."
+    ),
+    VOICE_RECOGNITION_RAW(
+        label = "Clean Voice Mic",
+        summary = "Hardware voice-tuned mic without Android NoiseSuppressor effect."
+    ),
+    MIC_UNPROCESSED(
+        label = "Direct Raw Mic",
+        summary = "Standard raw MIC source when hardware DSP attenuates quiet or far-field speech."
+    )
+}
+
+/**
+ * Genuine ASR confidence tier backed strictly by measurable cross-pass or acoustic signals.
+ * Uses [UNKNOWN] when the underlying engine does not report calibrated token confidence.
+ */
+enum class AsrConfidenceLevel {
+    HIGH,
+    MEDIUM,
+    LOW,
+    UNKNOWN
+}
+
+data class AsrConfidenceSignal(
+    val level: AsrConfidenceLevel = AsrConfidenceLevel.UNKNOWN,
+    val source: String = "unavailable",
+    val details: String = ""
+)
+
+data class SpeechInputDiagnosticSnapshot(
+    val audioSourceLabel: String = "",
+    val platformNoiseSuppressorAttached: Boolean = false,
+    val neuralDenoiserActive: Boolean = false,
+    val rmsDb: Float = Float.NEGATIVE_INFINITY,
+    val peakAmplitude: Float = 0f,
+    val noiseFloorDb: Float = Float.NEGATIVE_INFINITY,
+    val estimatedSnrDb: Float = 0f,
+    val clippedFrames: Long = 0L,
+    val vadSegmentCount: Int = 0,
+    val usedSecondaryPass: Boolean = false,
+    val modelIdUsed: String = "",
+    val endpointReason: String = ""
+)
+
 /**
  * Runtime options passed cleanly on each recognition request.
  */
@@ -320,6 +368,9 @@ data class SpeechRecognitionOptions(
     val selectedModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
     val qualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
     val customVocabulary: List<String> = listOf("Ame", "Zarro"),
+    val personalDictionary: List<PersonalDictionaryEntry> = PersonalDictionaryDefaults.defaultEntries(),
+    val learnedCorrections: List<LearnedSpeechCorrection> = emptyList(),
+    val voiceInputSourceMode: VoiceInputSourceMode = VoiceInputSourceMode.AUTO,
     val allowCloudFallback: Boolean = false,
     val cloudEndpointUrl: String = DEFAULT_CLOUD_ENDPOINT,
     val cloudModel: String = DEFAULT_CLOUD_MODEL,
@@ -344,7 +395,12 @@ data class SpeechTranscriptResult(
     val detectedLanguage: String = "",
     val backendUsed: ActiveSpeechBackend,
     val inferenceMs: Long = 0L,
-    val audioDurationMs: Long = 0L
+    val audioDurationMs: Long = 0L,
+    val originalRawText: String = text,
+    val alternativeText: String? = null,
+    val confidenceSignal: AsrConfidenceSignal? = null,
+    val usedSecondaryPass: Boolean = false,
+    val inputDiagnostics: SpeechInputDiagnosticSnapshot? = null
 )
 
 /**
@@ -356,7 +412,9 @@ data class SpeechDiagnostics(
     val lastModelLoadMs: Long = 0L,
     val lastInferenceMs: Long = 0L,
     val lastAudioDurationMs: Long = 0L,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val lastInputDiagnostics: SpeechInputDiagnosticSnapshot? = null,
+    val lastConfidenceSignal: AsrConfidenceSignal? = null
 )
 
 /**
@@ -441,45 +499,38 @@ interface OfflineWhisperDecoderPort {
  */
 object PersonalVocabularyPostProcessor {
 
-    private val AME_MISRECOGNITIONS = Regex(
-        """\b(hey[, ]+aim|hey[, ]+am\s+i|hey[, ]+i['’]?m|hey[, ]+am+e|hey[, ]+ami|ah[\s-]+meh|ah[\s-]+may|am+e|ami)\b""",
-        RegexOption.IGNORE_CASE
-    )
     private val BLANK_MARKERS = Regex("""^\s*(\[BLANK_AUDIO]|\(silence\)|\[Pause]|\[Music]|\.\.\.)\s*$""", RegexOption.IGNORE_CASE)
-    private val LEADING_WAKE_PREFIX = Regex("""^(hey[, ]+ame|ame)[,:\s]+(?=\S)""", RegexOption.IGNORE_CASE)
 
     fun apply(
         rawText: String,
         customVocabulary: List<String>,
-        stripLeadingWakePrefix: Boolean = false
+        stripLeadingWakePrefix: Boolean = false,
+        personalDictionary: List<PersonalDictionaryEntry> = PersonalDictionaryDefaults.defaultEntries(),
+        learnedCorrections: List<LearnedSpeechCorrection> = emptyList(),
+        isVoiceWakeTriggered: Boolean = false
     ): String {
-        var text = rawText.trim()
+        val text = rawText.trim()
         if (text.isEmpty() || BLANK_MARKERS.matches(text)) return ""
 
-        // Normalize common English ASR mishearings of "Hey Ame" / "Ah-meh" when Ame is in vocabulary.
-        if (customVocabulary.any { it.equals("Ame", ignoreCase = true) }) {
-            text = AME_MISRECOGNITIONS.replace(text) { match ->
-                if (match.value.lowercase().startsWith("hey")) "Hey Ame" else "Ame"
-            }
+        // Preserve behavior when "Ame" was explicitly omitted in test/caller customVocabulary,
+        // while still applying Assistant-Context-Only disambiguation ("Call Amy" stays "Amy").
+        val effectiveDictionary = if (customVocabulary.any { it.equals("Ame", ignoreCase = true) }) {
+            personalDictionary
+        } else {
+            personalDictionary.filterNot { it.canonicalTerm.equals("Ame", ignoreCase = true) }
         }
 
-        // Only when triggered from wake-to-query continuity pre-roll, remove accidental leading wake bleed
-        // when a substantive command follows, without altering standalone phrases or manual dictation.
-        if (stripLeadingWakePrefix) {
-            val stripped = LEADING_WAKE_PREFIX.replaceFirst(text, "").trim()
-            if (stripped.isNotEmpty()) {
-                text = stripped
-            }
-        }
-
-        // Enforce exact casing for user-provided custom terms / names (case-insensitive whole word).
-        for (term in customVocabulary) {
-            val cleaned = term.trim()
-            if (cleaned.length < 2) continue
-            val wordRegex = Regex("""(?<!\p{L})${Regex.escape(cleaned)}(?!\p{L})""", RegexOption.IGNORE_CASE)
-            text = wordRegex.replace(text, Regex.escapeReplacement(cleaned))
-        }
-        return text
+        val understood = SpeechUnderstandingEngine().understand(
+            SpeechUnderstandingInput(
+                rawTranscript = text,
+                personalDictionary = effectiveDictionary,
+                learnedCorrections = learnedCorrections,
+                legacyCustomVocabulary = customVocabulary,
+                isVoiceWakeTriggered = isVoiceWakeTriggered,
+                stripLeadingWakePrefix = stripLeadingWakePrefix
+            )
+        )
+        return understood.normalizedTranscript
     }
 
     /** Normalizes uppercase streaming Zipformer transcripts into clean sentence case before vocabulary casing. */

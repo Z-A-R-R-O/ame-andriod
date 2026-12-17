@@ -494,6 +494,18 @@ class AudioSessionCoordinator(
         ttsEngine.finishSpeechStream(utteranceId)
     }
 
+    fun setSpeechDeliveryContext(
+        emotion: com.opendroid.ai.core.personality.TentativeEmotion,
+        personalityMode: com.opendroid.ai.core.personality.AmePersonalityMode,
+        expressivenessIntensity: Float
+    ) {
+        ttsEngine.setDeliveryContext(
+            emotion = emotion,
+            personalityMode = personalityMode,
+            expressivenessIntensity = expressivenessIntensity
+        )
+    }
+
     /**
      * Speaks a strictly offline local voice preview through the coordinator so wake detection
      * stays paused and Emergency Stop / Stop Speaking cancel the preview immediately.

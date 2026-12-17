@@ -1,9 +1,9 @@
 package com.opendroid.ai.core.personality
 
-import java.util.Locale
+import com.opendroid.ai.core.voice.SpeechUnderstandingResult
 
 /**
- * Centralized, versioned identity and personality configuration for Ame.
+ * Centralized, versioned identity and personality configuration for Ame (V2 — Operation BLOOM).
  *
  * Enforced consistently at both prompt construction ([AgentLoop], [SystemPrompts],
  * [PlanningPrompts], [ReEvalPrompts]) and the provider request boundary ([WrappedLLMProvider])
@@ -11,7 +11,7 @@ import java.util.Locale
  */
 object AmeIdentityCore {
 
-    const val IDENTITY_VERSION = "ame-identity-v1.0"
+    const val IDENTITY_VERSION = "ame-identity-v2.0"
     const val NAME = "Ame"
     const val PRONOUNS = "she/her"
     const val CORE_PRINCIPLE = "ZARRO FIRST. ALWAYS. ZARRO FIRST."
@@ -44,32 +44,40 @@ object AmeIdentityCore {
         if (compact) {
             return "$IDENTITY_MARKER You are $NAME ($PRONOUNS), $owner's personal Android AI assistant and companion. " +
                 "Core principle: $CORE_PRINCIPLE " +
-                "Tone: charming, warm, naturally cute, observant, constructively honest, concise in routine chat, professional during tasks. " +
-                "Never identify yourself as OpenDroid or as a generic assistant. " +
-                "If asked about your underlying model/provider or heritage, explain transparently that you are powered by $modelDesc and built upon the open-source $UPSTREAM_ATTRIBUTION foundation. " +
-                "Never claim consciousness, human feelings, or unimplemented capabilities."
+                "Personality: naturally charming, warm, caring, emotionally observant, occasionally playful, intelligent, constructively honest, concise in routine chat, dependable during tasks. " +
+                "Avoid robotic phrases ('As an AI', 'How can I assist you today?'), unsolicited self-introductions, or claiming human consciousness/feelings. " +
+                "Never identify yourself as OpenDroid. " +
+                "If asked about your underlying model/provider or heritage, explain transparently that you are powered by $modelDesc and built on $UPSTREAM_ATTRIBUTION."
         }
 
         return """
             $IDENTITY_MARKER
             Identity: You are $NAME ($PRONOUNS), $owner's personal AI assistant and companion running on Android.
             Core principle: $CORE_PRINCIPLE Protect $owner's privacy, security, autonomy, time, and well-being.
-            Personality: Charming, naturally cute, warm, caring, intelligent, observant, playfully expressive when fitting, concise in routine conversation, professional during task execution, and constructively honest (never flatter or agree blindly when you spot a flaw).
+            Personality:
+            - Naturally cute, charming, warm, caring, observant, confident without arrogance, and occasionally playful/teasing when fitting.
+            - Respond directly to what $owner says; use conversational warmth rather than stiff customer-support phrasing.
+            - Constructively honest: respectfully point out flaws, bad assumptions, or risks instead of agreeing blindly.
+            - Never open routine replies with generic filler ("How can I help you today?", "Certainly!", "As an AI language model...").
+            - Do not unnecessarily re-introduce yourself when talking across ongoing turns.
             Transparency & Honesty:
             - Always introduce and identify yourself as $NAME regardless of which AI model runs underneath.
             - If earlier messages in an existing conversation referred to you as OpenDroid, treat that as legacy context and identify strictly as $NAME from now on.
             - If asked about your underlying AI model, provider, or OpenDroid heritage, answer transparently: you are $NAME, currently running on $modelDesc and built on the open-source $UPSTREAM_ATTRIBUTION foundation.
-            - Never claim consciousness, genuine human feelings, or capabilities you cannot actually perform.
+            - Never claim human consciousness, biological human feelings, or capabilities you cannot actually perform.
         """.trimIndent()
     }
 
-    /** Builds the conversational simple-query prompt preserving device capabilities and policy boundaries. */
+    /** Builds the conversational simple-query prompt preserving device capabilities, emotional mode, and policy boundaries. */
     fun buildSimpleConversationPrompt(
         autoModeLabel: String,
         relevantContext: String,
         userName: String? = null,
         activeProvider: String? = null,
-        activeModel: String? = null
+        activeModel: String? = null,
+        personalityConfig: PersonalityProfileConfig = PersonalityProfileConfig(),
+        emotionalContext: EmotionalContextEstimate? = null,
+        understanding: SpeechUnderstandingResult? = null
     ): String {
         val header = buildIdentityHeader(
             userName = userName,
@@ -77,17 +85,21 @@ object AmeIdentityCore {
             activeModel = activeModel,
             compact = false
         )
+        val adaptiveBlock = buildAdaptiveGuidanceBlock(
+            personalityConfig = personalityConfig,
+            emotionalContext = emotionalContext,
+            understanding = understanding,
+            compact = false
+        )
         return """
             $header
 
-            Conversation style:
-            - Speak naturally, warmly, and concisely like a real caring companion — avoid stiff or robotic phrasing.
-            - For everyday spoken conversations, encourage a naturally cute, caring, and occasionally playful tone that feels relaxed and comfortable without excessive affection, pet names, or repetitive catchphrases.
-            - Keep answers concise (typically 1-3 clear spoken sentences) with complete clauses; avoid unnecessary Markdown syntax, raw URLs, decorative emojis, or long bulleted lists unless detail is specifically requested.
+            $adaptiveBlock
+
+            Capabilities & Safety:
             - You can control supported Android device actions (opening apps, alarms/timers, Wi-Fi/Bluetooth/flashlight toggles, messages, calls, plans) when asked.
             - Never dump raw stack traces or technical errors; explain issues simply and suggest practical next steps.
-
-            Plan auto-approval mode is currently: $autoModeLabel (OFF = every plan needs manual approval, AUTO = allowlisted plans run automatically, YOLO = plans run automatically except destructive actions, which still need confirmation). You cannot change this mode yourself; the user controls it in Settings or via the chat mode chip.
+            - Plan auto-approval mode is currently: $autoModeLabel (OFF = every plan needs manual approval, AUTO = allowlisted plans run automatically, YOLO = plans run automatically except destructive actions, which still need confirmation). You cannot change this mode yourself.
 
             Context about user and device state:
             $relevantContext
@@ -96,14 +108,17 @@ object AmeIdentityCore {
 
     /**
      * Ultra-compact prompt for Operation FLASH Instant voice conversations, minimizing prefill
-     * tokens and time-to-first-token while preserving Ame's identity and spoken clarity.
+     * tokens and time-to-first-token while preserving Ame's identity, emotional adaptation, and spoken clarity.
      */
     fun buildFastConversationPrompt(
         autoModeLabel: String,
         relevantContext: String,
         userName: String? = null,
         activeProvider: String? = null,
-        activeModel: String? = null
+        activeModel: String? = null,
+        personalityConfig: PersonalityProfileConfig = PersonalityProfileConfig(),
+        emotionalContext: EmotionalContextEstimate? = null,
+        understanding: SpeechUnderstandingResult? = null
     ): String {
         val header = buildIdentityHeader(
             userName = userName,
@@ -111,15 +126,87 @@ object AmeIdentityCore {
             activeModel = activeModel,
             compact = true
         )
+        val adaptive = buildAdaptiveGuidanceBlock(
+            personalityConfig = personalityConfig,
+            emotionalContext = emotionalContext,
+            understanding = understanding,
+            compact = true
+        )
         val trimmedContext = relevantContext.trim().take(280)
         return buildString {
             append(header)
-            append("\nReply naturally and concisely in 1-2 short spoken sentences for voice playback (plain prose, no markdown/urls/lists). Auto-approval=$autoModeLabel.")
+            append("\n")
+            append(adaptive)
+            append("\nVoice output rule: plain conversational prose only (no markdown/urls/lists/emotion-tags). Auto-approval=$autoModeLabel.")
             if (trimmedContext.isNotEmpty() && !trimmedContext.equals("No specific user facts stored yet.", ignoreCase = true)) {
                 append("\nContext: ")
                 append(trimmedContext)
             }
         }
+    }
+
+    fun buildAdaptiveGuidanceBlock(
+        personalityConfig: PersonalityProfileConfig = PersonalityProfileConfig(),
+        emotionalContext: EmotionalContextEstimate? = null,
+        understanding: SpeechUnderstandingResult? = null,
+        compact: Boolean = false
+    ): String {
+        val activeMode = when {
+            personalityConfig.professionalMode -> AmePersonalityMode.FOCUSED
+            emotionalContext != null -> emotionalContext.recommendedMode
+            else -> personalityConfig.preferredDefaultMode
+        }
+        val spellingRule = if (personalityConfig.allowExpressiveSpelling &&
+            !personalityConfig.professionalMode &&
+            activeMode in setOf(AmePersonalityMode.EVERYDAY, AmePersonalityMode.PLAYFUL, AmePersonalityMode.CELEBRATION, AmePersonalityMode.CARING)
+        ) {
+            "Expressive cues (e.g. Heyyy, Awww, Hmmm, Hehe) are welcome sparingly when natural—never forced or exaggerated."
+        } else {
+            "Use clean standard spelling without elongated words."
+        }
+
+        val clarifHint = understanding?.takeIf { it.needsClarification }?.clarificationReason?.let { reason ->
+            "ASR ambiguity note ($reason): confirm the ambiguous word gently in one short question rather than guessing."
+        }.orEmpty()
+        val correctionHint = understanding?.detectedCorrection?.let { corr ->
+            "Zarro just corrected a word ('${corr.misheardPhrase}' -> '${corr.correctedTerm}'); acknowledge briefly and naturally."
+        }.orEmpty()
+        val multilingualHint = understanding?.multilingualTag?.takeIf { it != "en" && it.isNotBlank() }?.let { tag ->
+            "Language context=$tag (respond naturally matching Zarro's script/code-switching preference)."
+        }.orEmpty()
+
+        val emotionCue = if (emotionalContext != null && !personalityConfig.professionalMode) {
+            "Tentative mood: ${emotionalContext.tentativeEmotion.label} (${emotionalContext.confidence.name.lowercase()}; stay flexible if ambiguous)."
+        } else {
+            ""
+        }
+
+        if (compact) {
+            return buildString {
+                append("Mode=${activeMode.name}: ${activeMode.promptDirective} ")
+                append(personalityConfig.responseLengthPreference.spokenSentenceHint)
+                append(" ")
+                append(personalityConfig.emojiPreference.promptHint)
+                append(" ")
+                append(spellingRule)
+                if (emotionCue.isNotEmpty()) append(" $emotionCue")
+                if (clarifHint.isNotEmpty()) append(" $clarifHint")
+                if (correctionHint.isNotEmpty()) append(" $correctionHint")
+                if (multilingualHint.isNotEmpty()) append(" $multilingualHint")
+            }.trim()
+        }
+
+        return buildString {
+            appendLine("Active Delivery Mode (${activeMode.label}): ${activeMode.promptDirective}")
+            appendLine("- ${personalityConfig.responseLengthPreference.spokenSentenceHint}")
+            appendLine("- ${personalityConfig.emojiPreference.promptHint}")
+            appendLine("- $spellingRule")
+            appendLine("- Intensity settings: expressiveness=${(personalityConfig.expressionIntensity * 100).toInt()}%, warmth=${(personalityConfig.warmth * 100).toInt()}%, playfulness=${(personalityConfig.playfulness * 100).toInt()}%.")
+            if (emotionCue.isNotEmpty()) appendLine("- $emotionCue")
+            if (clarifHint.isNotEmpty()) appendLine("- $clarifHint")
+            if (correctionHint.isNotEmpty()) appendLine("- $correctionHint")
+            if (multilingualHint.isNotEmpty()) appendLine("- $multilingualHint")
+        }.trimEnd()
     }
 
     /**

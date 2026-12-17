@@ -3,6 +3,8 @@ package com.opendroid.ai.core.voice
 import android.content.Context
 import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
+import com.opendroid.ai.core.personality.AmePersonalityMode
+import com.opendroid.ai.core.personality.TentativeEmotion
 import com.opendroid.ai.data.repository.SettingsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -66,6 +68,22 @@ class TextToSpeechEngine(
 
     private val streamLock = Any()
     private var activeStream: ActiveStreamTurn? = null
+    @Volatile
+    private var activeEmotion: TentativeEmotion = TentativeEmotion.NEUTRAL
+    @Volatile
+    private var activePersonalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY
+    @Volatile
+    private var activeExpressiveness: Float = 0.65f
+
+    override fun setDeliveryContext(
+        emotion: TentativeEmotion,
+        personalityMode: AmePersonalityMode,
+        expressivenessIntensity: Float
+    ) {
+        activeEmotion = emotion
+        activePersonalityMode = personalityMode
+        activeExpressiveness = expressivenessIntensity.coerceIn(0f, 1f)
+    }
 
     // deleteOnExit never runs on Android, so clips from earlier processes are still here.
     // speak() waits for this so it cannot delete a clip that is about to play.
@@ -209,7 +227,14 @@ class TextToSpeechEngine(
     }
 
     override fun enqueueSpeechClause(utteranceId: String, clauseText: String) {
-        val prepared = SpokenTextPreparer.prepareForSpeech(clauseText)
+        val rendered = ExpressiveSpeechRenderer.render(
+            rawResponseText = clauseText,
+            emotion = activeEmotion,
+            personalityMode = activePersonalityMode,
+            expressivenessIntensity = activeExpressiveness,
+            forKokoroBackend = false // Kokoro engine applies custom pronunciations consistently on final enqueue
+        )
+        val prepared = rendered.normalizedSpokenText
         if (prepared.isBlank()) return
 
         val turn = synchronized(streamLock) {
@@ -426,7 +451,14 @@ class TextToSpeechEngine(
         forceLocal: Boolean,
         voiceOverrideName: String?
     ): String {
-        val preparedText = SpokenTextPreparer.prepareForSpeech(rawText)
+        val rendered = ExpressiveSpeechRenderer.render(
+            rawResponseText = rawText,
+            emotion = activeEmotion,
+            personalityMode = activePersonalityMode,
+            expressivenessIntensity = activeExpressiveness,
+            forKokoroBackend = false
+        )
+        val preparedText = rendered.normalizedSpokenText
         val speechGeneration = generation.get()
         if (preparedText.isBlank()) {
             mainHandler.post {

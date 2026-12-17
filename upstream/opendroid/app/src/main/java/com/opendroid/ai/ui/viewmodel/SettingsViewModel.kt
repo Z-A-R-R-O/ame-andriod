@@ -68,6 +68,15 @@ import com.opendroid.ai.core.voice.VoiceDownloadProgress
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceModelManager
 import com.opendroid.ai.core.voice.VoiceOutputProvider
+import com.opendroid.ai.core.voice.AliasNormalizationScope
+import com.opendroid.ai.core.voice.PersonalDictionaryCategory
+import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
+import com.opendroid.ai.core.voice.SpeechCorrectionLearner
+import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.personality.PersonalityProfileConfig
+import com.opendroid.ai.core.personality.TentativeEmotion
+import com.opendroid.ai.core.personality.AmePersonalityMode
+import com.opendroid.ai.core.voice.ExpressiveSpeechRenderer
 import kotlin.coroutines.coroutineContext
 
 @HiltViewModel
@@ -1123,6 +1132,144 @@ class SettingsViewModel private constructor(
                 current.copy(speechCustomVocabulary = list)
             }
         }
+    }
+
+    fun updateVoiceInputSourceMode(mode: VoiceInputSourceMode) {
+        _llmConfig.value = _llmConfig.value.copy(voiceInputSourceMode = mode)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(voiceInputSourceMode = stored.voiceInputSourceMode) }
+            ) { current ->
+                current.copy(voiceInputSourceMode = mode)
+            }
+        }
+    }
+
+    fun updateSpeechCorrectionLearningEnabled(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(speechCorrectionLearningEnabled = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(speechCorrectionLearningEnabled = stored.speechCorrectionLearningEnabled) }
+            ) { current ->
+                current.copy(speechCorrectionLearningEnabled = enabled)
+            }
+        }
+    }
+
+    fun upsertPersonalDictionaryEntry(
+        canonicalTerm: String,
+        rawAliases: String,
+        category: PersonalDictionaryCategory,
+        phoneticHint: String = "",
+        scope: AliasNormalizationScope = AliasNormalizationScope.ALWAYS,
+        entryId: String? = null
+    ) {
+        val aliases = rawAliases.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        val updated = SpeechCorrectionLearner.upsertDictionaryEntry(
+            existing = PersonalDictionaryDefaults.resolveEntries(_llmConfig.value.personalDictionary),
+            canonicalTerm = canonicalTerm,
+            aliases = aliases,
+            category = category,
+            phoneticHint = phoneticHint,
+            scope = scope,
+            entryId = entryId
+        )
+        _llmConfig.value = _llmConfig.value.copy(personalDictionary = updated)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(personalDictionary = stored.personalDictionary) }
+            ) { current ->
+                val base = PersonalDictionaryDefaults.resolveEntries(current.personalDictionary)
+                current.copy(
+                    personalDictionary = SpeechCorrectionLearner.upsertDictionaryEntry(
+                        existing = base,
+                        canonicalTerm = canonicalTerm,
+                        aliases = aliases,
+                        category = category,
+                        phoneticHint = phoneticHint,
+                        scope = scope,
+                        entryId = entryId
+                    )
+                )
+            }
+        }
+    }
+
+    fun deletePersonalDictionaryEntry(entryId: String) {
+        val currentList = PersonalDictionaryDefaults.resolveEntries(_llmConfig.value.personalDictionary)
+        val filtered = currentList.filterNot { it.id == entryId }
+        _llmConfig.value = _llmConfig.value.copy(personalDictionary = filtered)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(personalDictionary = stored.personalDictionary) }
+            ) { current ->
+                val base = PersonalDictionaryDefaults.resolveEntries(current.personalDictionary)
+                current.copy(personalDictionary = base.filterNot { it.id == entryId })
+            }
+        }
+    }
+
+    fun clearLearnedSpeechCorrections() {
+        _llmConfig.value = _llmConfig.value.copy(learnedSpeechCorrections = emptyList())
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(learnedSpeechCorrections = stored.learnedSpeechCorrections) }
+            ) { current ->
+                current.copy(learnedSpeechCorrections = emptyList())
+            }
+        }
+    }
+
+    fun updatePersonalityProfile(transform: (PersonalityProfileConfig) -> PersonalityProfileConfig) {
+        val next = transform(_llmConfig.value.personalityProfile).let { profile ->
+            profile.copy(
+                expressionIntensity = profile.expressionIntensity.coerceIn(0f, 1f),
+                playfulness = profile.playfulness.coerceIn(0f, 1f),
+                warmth = profile.warmth.coerceIn(0f, 1f)
+            )
+        }
+        _llmConfig.value = _llmConfig.value.copy(personalityProfile = next)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(personalityProfile = stored.personalityProfile) }
+            ) { current ->
+                transform(current.personalityProfile).let { p ->
+                    current.copy(
+                        personalityProfile = p.copy(
+                            expressionIntensity = p.expressionIntensity.coerceIn(0f, 1f),
+                            playfulness = p.playfulness.coerceIn(0f, 1f),
+                            warmth = p.warmth.coerceIn(0f, 1f)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun previewExpressiveSpeech() {
+        val profile = _llmConfig.value.personalityProfile
+        val sample = when {
+            profile.professionalMode -> "Hello Zarro. Ready whenever you want to focus on work."
+            profile.playfulness >= 0.55f -> "Heyyy, Zarrooo! Ohhh, I'm wide awake and ready when you are."
+            else -> "Hi Zarro. I'm right here with you whenever you need anything."
+        }
+        val mode = if (profile.professionalMode) AmePersonalityMode.FOCUSED else profile.preferredDefaultMode
+        val rendered = ExpressiveSpeechRenderer.render(
+            rawResponseText = sample,
+            emotion = if (profile.professionalMode) TentativeEmotion.FOCUSED else TentativeEmotion.HAPPY,
+            personalityMode = mode,
+            expressivenessIntensity = profile.expressionIntensity,
+            forKokoroBackend = false
+        )
+        audioCoordinator?.setSpeechDeliveryContext(
+            emotion = if (profile.professionalMode) TentativeEmotion.FOCUSED else TentativeEmotion.HAPPY,
+            personalityMode = mode,
+            expressivenessIntensity = profile.expressionIntensity
+        )
+        audioCoordinator?.previewLocalVoice(
+            voiceName = _llmConfig.value.voiceProfileId,
+            sampleText = rendered.normalizedSpokenText
+        )
     }
 
     fun updateVoiceOutputProvider(provider: VoiceOutputProvider) {

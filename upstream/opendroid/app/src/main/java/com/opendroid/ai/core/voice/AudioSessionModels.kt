@@ -155,6 +155,11 @@ interface SpeechRecognitionPort {
  */
 interface TextToSpeechPort {
     var onCompletionListener: ((utteranceId: String) -> Unit)?
+    fun setDeliveryContext(
+        emotion: com.opendroid.ai.core.personality.TentativeEmotion = com.opendroid.ai.core.personality.TentativeEmotion.NEUTRAL,
+        personalityMode: com.opendroid.ai.core.personality.AmePersonalityMode = com.opendroid.ai.core.personality.AmePersonalityMode.EVERYDAY,
+        expressivenessIntensity: Float = 0.65f
+    ) {}
     fun speak(text: String, utteranceId: String = java.util.UUID.randomUUID().toString()): String
     fun beginSpeechStream(utteranceId: String = java.util.UUID.randomUUID().toString()): Boolean = true
     fun enqueueSpeechClause(utteranceId: String, clauseText: String) {}

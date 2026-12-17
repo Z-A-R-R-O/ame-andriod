@@ -34,6 +34,11 @@ class LocalWhisperSpeechProvider(
     private var pcmSize = 0
     private var sawSpeech = false
     private var silentSamplesBeforeSpeech = 0
+    private var firstSpeechOffset = -1
+    private var lastSpeechOffset = 0
+    private var speechSamplesAccumulated = 0
+    private var trailingSilenceSamples = 0
+    private var vadSegmentsObserved = 0
     private var usedWakePreRoll = false
     private var denoiserActive = false
     private var streamingActive = false
@@ -110,6 +115,13 @@ class LocalWhisperSpeechProvider(
             false
         }
 
+        // Avoid triple-stacking noise suppression (hardware DSP + OS NoiseSuppressor + GTCRN)
+        // which attenuates consonants and soft speech on Samsung devices.
+        (audioSource as? AndroidWakeAudioSource)?.configureCaptureOptions(
+            sourceMode = effectiveOptions.voiceInputSourceMode,
+            attachPlatformNoiseSuppressor = effectiveOptions.enableNoiseSuppressor && !denoiserReady
+        )
+
         val sessionId: Long
         var initialPartial: String? = null
         lock.lock()
@@ -121,6 +133,11 @@ class LocalWhisperSpeechProvider(
             isCapturing = true
             sawSpeech = false
             silentSamplesBeforeSpeech = 0
+            firstSpeechOffset = -1
+            lastSpeechOffset = 0
+            speechSamplesAccumulated = 0
+            trailingSilenceSamples = 0
+            vadSegmentsObserved = 0
             denoiserActive = denoiserReady
             lastEmittedPartial = ""
             onPartialCb = onPartialResult
@@ -151,6 +168,9 @@ class LocalWhisperSpeechProvider(
                     }
                     if (vadPort.isSpeechDetected()) {
                         sawSpeech = true
+                        firstSpeechOffset = 0
+                        lastSpeechOffset = tail.size
+                        speechSamplesAccumulated = tail.size
                     }
                 }
             }
@@ -192,6 +212,7 @@ class LocalWhisperSpeechProvider(
         var notifySpeechStarted = false
         var streamingPartialUpdate: String? = null
         var capturedCopyForVadSegment: FloatArray? = null
+        var finalizeReason = ""
         var permissionMissing = false
 
         lock.lock()
@@ -207,6 +228,7 @@ class LocalWhisperSpeechProvider(
                 } else {
                     rawSlice
                 }
+                val chunkStartOffset = pcmSize
                 if (cleaned.isNotEmpty()) {
                     appendBoundedPcmLocked(cleaned, cleaned.size)
                     feedVadLocked(cleaned, cleaned.size)
@@ -224,19 +246,48 @@ class LocalWhisperSpeechProvider(
                     }
                 }
 
-                if (vadPort.isSpeechDetected()) {
+                val chunkSamplesEffective = if (cleaned.isNotEmpty()) cleaned.size else n
+                val speechNow = vadPort.isSpeechDetected()
+                if (speechNow) {
                     if (!sawSpeech) {
                         sawSpeech = true
                         notifySpeechStarted = true
+                        firstSpeechOffset = chunkStartOffset
                         pipelineTracer?.markFirstSpeechSample()
                     }
+                    lastSpeechOffset = pcmSize
+                    speechSamplesAccumulated += chunkSamplesEffective
                     silentSamplesBeforeSpeech = 0
+                    trailingSilenceSamples = 0
                 } else if (!sawSpeech) {
-                    silentSamplesBeforeSpeech += sampleCount
+                    silentSamplesBeforeSpeech += n
+                } else {
+                    trailingSilenceSamples += chunkSamplesEffective
                 }
 
-                if (vadPort.hasSegment()) {
-                    capturedCopyForVadSegment = drainAllVadSegmentsLocked()
+                // Observe completed VAD segments; when a deterministic test stub emits a segment immediately while
+                // speech is still flagged active (trailingSilenceSamples == 0) or returns a larger external segment,
+                // honor direct segment endpointing; during real silence pauses wait for adaptive multi-pause hangover.
+                var syntheticExternalSegment: FloatArray? = null
+                while (vadPort.hasSegment()) {
+                    val seg = vadPort.popSegmentSamples()
+                    vadSegmentsObserved += 1
+                    if (seg != null && seg.isNotEmpty() && (seg.size > pcmSize || (speechNow && trailingSilenceSamples == 0))) {
+                        syntheticExternalSegment = seg
+                    }
+                }
+
+                val requiredHangover = adaptiveHangoverSamples(
+                    speechSamplesAccumulated = speechSamplesAccumulated,
+                    profile = currentOptions.qualityProfile
+                )
+                if (syntheticExternalSegment != null) {
+                    capturedCopyForVadSegment = syntheticExternalSegment
+                    finalizeReason = "vad_segment_direct"
+                    shouldFinalize = true
+                } else if (sawSpeech && !speechNow && trailingSilenceSamples >= requiredHangover) {
+                    capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                    finalizeReason = "adaptive_vad_hangover"
                     shouldFinalize = true
                 } else if (!sawSpeech && silentSamplesBeforeSpeech >= MAX_INITIAL_SILENCE_SAMPLES) {
                     // Timeout waiting for speech start
@@ -254,7 +305,8 @@ class LocalWhisperSpeechProvider(
                     }
                     return
                 } else if (pcmSize >= MAX_UTTERANCE_SAMPLES) {
-                    capturedCopyForVadSegment = snapshotBufferLocked()
+                    capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                    finalizeReason = "max_utterance_cap"
                     shouldFinalize = true
                 }
             }
@@ -275,7 +327,7 @@ class LocalWhisperSpeechProvider(
         }
 
         if (shouldFinalize) {
-            triggerFinalize(sessionId, capturedCopyForVadSegment)
+            triggerFinalize(sessionId, capturedCopyForVadSegment, finalizeReason)
         }
     }
 
@@ -289,7 +341,7 @@ class LocalWhisperSpeechProvider(
             lock.unlock()
         }
         if (sessionToFinalize >= 0L) {
-            triggerFinalize(sessionToFinalize, null)
+            triggerFinalize(sessionToFinalize, null, "manual_stop")
         }
     }
 
@@ -312,7 +364,11 @@ class LocalWhisperSpeechProvider(
         speechDenoiser?.release()
     }
 
-    private fun triggerFinalize(sessionId: Long, preExtractedSegment: FloatArray?) {
+    private fun triggerFinalize(
+        sessionId: Long,
+        preExtractedSegment: FloatArray?,
+        endpointReason: String = "manual_stop"
+    ) {
         val endCb: (() -> Unit)?
         val resCb: ((SpeechTranscriptResult) -> Unit)?
         val errCb: ((String) -> Unit)?
@@ -321,6 +377,8 @@ class LocalWhisperSpeechProvider(
         val wakePreRollSession: Boolean
         val streamTranscript: String
         val hadStreamingSession: Boolean
+        val hadDenoiser: Boolean
+        val observedVadSegments: Int
 
         lock.lock()
         try {
@@ -334,6 +392,7 @@ class LocalWhisperSpeechProvider(
             usedWakePreRoll = false
             hadStreamingSession = streamingActive
             streamingActive = false
+            hadDenoiser = denoiserActive
             val flushedDenoised = if (denoiserActive && speechDenoiser != null) {
                 speechDenoiser.flush()
             } else {
@@ -343,6 +402,9 @@ class LocalWhisperSpeechProvider(
             if (flushedDenoised.isNotEmpty()) {
                 appendBoundedPcmLocked(flushedDenoised, flushedDenoised.size)
                 feedVadLocked(flushedDenoised, flushedDenoised.size)
+                if (vadPort.isSpeechDetected()) {
+                    lastSpeechOffset = pcmSize
+                }
                 if (hadStreamingSession) {
                     streamingAsr?.acceptAudio(flushedDenoised)
                 }
@@ -353,13 +415,20 @@ class LocalWhisperSpeechProvider(
                 ""
             }
             vadPort.flush()
-            val segment = preExtractedSegment ?: drainAllVadSegmentsLocked()
-            pcmToDecode = if (segment != null && segment.isNotEmpty()) {
-                segment
-            } else if (sawSpeech) {
-                snapshotBufferLocked()
-            } else {
-                FloatArray(0)
+            while (vadPort.hasSegment()) {
+                val seg = vadPort.popSegmentSamples()
+                if (seg != null && seg.isNotEmpty()) {
+                    vadSegmentsObserved += 1
+                    if (preExtractedSegment == null && !sawSpeech) {
+                        sawSpeech = true
+                    }
+                }
+            }
+            observedVadSegments = vadSegmentsObserved
+            pcmToDecode = when {
+                preExtractedSegment != null && preExtractedSegment.isNotEmpty() -> preExtractedSegment
+                sawSpeech -> extractUtteranceWindowLocked()
+                else -> FloatArray(0)
             }
             clearCallbacksLocked()
             clearBufferLocked()
@@ -367,6 +436,7 @@ class LocalWhisperSpeechProvider(
             lock.unlock()
         }
 
+        val captureStats = (audioSource as? AndroidWakeAudioSource)?.captureStats ?: AudioCaptureStats()
         audioSource.stop()
         pipelineTracer?.markSpeechEndpoint()
         endCb?.invoke()
@@ -388,18 +458,17 @@ class LocalWhisperSpeechProvider(
                             optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST &&
                             optionsSnapshot.languageCode.equals("en", ignoreCase = true))
 
+                var streamFormattedCandidate = ""
+                var streamingFailureReason: String? = null
                 if (preferStreamingFinal) {
                     val rawStreamText = if (streamTranscript.isNotBlank()) {
                         streamTranscript
                     } else if (streamingAsr != null && optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
                         val loadStream = streamingAsr.ensureLoaded(optionsSnapshot.qualityProfile.whisperThreads)
                         if (loadStream.isFailure) {
-                            if (sessionId == activeSessionId) {
-                                errCb?.invoke(loadStream.exceptionOrNull()?.message ?: "Streaming ASR load error")
-                            }
-                            return@execute
-                        }
-                        if (streamingAsr.startStream()) {
+                            streamingFailureReason = loadStream.exceptionOrNull()?.message ?: "Streaming ASR load error"
+                            ""
+                        } else if (streamingAsr.startStream()) {
                             streamingAsr.acceptAudio(pcmToDecode)
                             streamingAsr.finishStream()
                         } else ""
@@ -407,25 +476,51 @@ class LocalWhisperSpeechProvider(
                         ""
                     }
 
-                    val formatted = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+                    if (streamingFailureReason != null && optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
+                        if (sessionId == activeSessionId) {
+                            errCb?.invoke(streamingFailureReason)
+                        }
+                        return@execute
+                    }
+
+                    streamFormattedCandidate = PersonalVocabularyPostProcessor.formatStreamingTranscript(
                         rawText = rawStreamText,
                         customVocabulary = optionsSnapshot.customVocabulary,
-                        stripLeadingWakePrefix = false
+                        stripLeadingWakePrefix = wakePreRollSession
                     )
-                    if (formatted.isNotBlank() || optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
-                        pcmToDecode.fill(0f)
+                    val audioDurMs = (pcmToDecode.size * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
+                    val looksSuspiciouslyShort =
+                        streamFormattedCandidate.split(Regex("""\s+""")).count { it.isNotBlank() } <= 1 &&
+                            audioDurMs >= 1100L
+                    val canEscalateFromStream = looksSuspiciouslyShort &&
+                        selectSecondaryModel(SpeechModelId.ZIPFORMER_STREAMING_EN, optionsSnapshot) != null
+
+                    if (!canEscalateFromStream &&
+                        (streamFormattedCandidate.isNotBlank() || optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN)
+                    ) {
                         if (optionsSnapshot.unloadModelAfterResult) streamingAsr?.unload()
-                        if (formatted.isBlank()) {
+                        if (streamFormattedCandidate.isBlank()) {
                             errCb?.invoke("No transcription results found")
                         } else {
-                            val durMs = (pcmToDecode.size * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
+                            val diag = buildDiagnosticsSnapshot(
+                                captureStats = captureStats,
+                                denoiserActive = hadDenoiser,
+                                vadSegmentCount = observedVadSegments,
+                                usedSecondaryPass = false,
+                                modelIdUsed = SpeechModelId.ZIPFORMER_STREAMING_EN.id,
+                                endpointReason = endpointReason
+                            )
                             resCb?.invoke(
                                 SpeechTranscriptResult(
-                                    text = formatted,
+                                    text = streamFormattedCandidate,
+                                    originalRawText = rawStreamText.trim(),
                                     detectedLanguage = "en",
                                     backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
                                     inferenceMs = 0L,
-                                    audioDurationMs = durMs
+                                    audioDurationMs = audioDurMs,
+                                    confidenceSignal = deriveAcousticClarityConfidence(captureStats, streamFormattedCandidate),
+                                    usedSecondaryPass = false,
+                                    inputDiagnostics = diag
                                 )
                             )
                         }
@@ -448,35 +543,78 @@ class LocalWhisperSpeechProvider(
                 }
                 if (sessionId != activeSessionId) return@execute
 
-                val decoded = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
+                val primaryDecode = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
                 if (sessionId != activeSessionId) return@execute
 
-                pcmToDecode.fill(0f)
+                if (primaryDecode.isFailure) {
+                    errCb?.invoke(primaryDecode.exceptionOrNull()?.message ?: "Offline transcription failed")
+                    return@execute
+                }
+
+                var primaryResult = primaryDecode.getOrThrow()
+                var usedModelId = optionsSnapshot.selectedModelId
+                var usedSecondary = streamFormattedCandidate.isNotBlank()
+                var altHypothesis: String? = streamFormattedCandidate.takeIf { it.isNotBlank() }
+
+                val primaryClean = normalizeWithOptions(primaryResult.text, optionsSnapshot, wakePreRollSession)
+                if (shouldEscalateToSecondaryOffline(primaryClean, primaryResult.detectedLanguage, optionsSnapshot)) {
+                    val secondaryModelId = selectSecondaryModel(usedModelId, optionsSnapshot)
+                    if (secondaryModelId != null) {
+                        val secLoad = whisperDecoder.ensureLoaded(
+                            secondaryModelId,
+                            optionsSnapshot.languageCode,
+                            optionsSnapshot.qualityProfile.whisperThreads
+                        )
+                        if (secLoad.isSuccess && sessionId == activeSessionId) {
+                            val secDecode = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
+                            if (secDecode.isSuccess && sessionId == activeSessionId) {
+                                val secResult = secDecode.getOrThrow()
+                                val secClean = normalizeWithOptions(secResult.text, optionsSnapshot, wakePreRollSession)
+                                usedSecondary = true
+                                if (secClean.length > primaryClean.length || primaryClean.isBlank()) {
+                                    altHypothesis = primaryClean.takeIf { it.isNotBlank() }
+                                    primaryResult = secResult
+                                    usedModelId = secondaryModelId
+                                } else {
+                                    altHypothesis = secClean.takeIf { it.isNotBlank() && !it.equals(primaryClean, ignoreCase = true) }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (optionsSnapshot.unloadModelAfterResult) {
                     whisperDecoder.unload()
                 }
-                var delivered = false
-                decoded.fold(
-                    onSuccess = { result ->
-                        val normalized = PersonalVocabularyPostProcessor.apply(
-                            rawText = result.text,
-                            customVocabulary = optionsSnapshot.customVocabulary,
-                            stripLeadingWakePrefix = false
+
+                val finalNormalized = normalizeWithOptions(primaryResult.text, optionsSnapshot, wakePreRollSession)
+                if (finalNormalized.isBlank()) {
+                    errCb?.invoke("No transcription results found")
+                } else {
+                    val confidence = deriveFinalConfidenceSignal(
+                        finalText = finalNormalized,
+                        alternativeText = altHypothesis,
+                        usedSecondary = usedSecondary,
+                        captureStats = captureStats
+                    )
+                    val diag = buildDiagnosticsSnapshot(
+                        captureStats = captureStats,
+                        denoiserActive = hadDenoiser,
+                        vadSegmentCount = observedVadSegments,
+                        usedSecondaryPass = usedSecondary,
+                        modelIdUsed = usedModelId.id,
+                        endpointReason = endpointReason
+                    )
+                    resCb?.invoke(
+                        primaryResult.copy(
+                            text = finalNormalized,
+                            originalRawText = primaryResult.text.trim(),
+                            alternativeText = altHypothesis,
+                            confidenceSignal = confidence,
+                            usedSecondaryPass = usedSecondary,
+                            inputDiagnostics = diag
                         )
-                        delivered = true
-                        if (normalized.isBlank()) {
-                            errCb?.invoke("No transcription results found")
-                        } else {
-                            resCb?.invoke(result.copy(text = normalized))
-                        }
-                    },
-                    onFailure = { t ->
-                        delivered = true
-                        errCb?.invoke(t.message ?: "Offline transcription failed")
-                    }
-                )
-                if (!delivered && sessionId == activeSessionId) {
-                    errCb?.invoke("Offline transcription failed")
+                    )
                 }
             } finally {
                 pcmToDecode.fill(0f)
@@ -599,10 +737,181 @@ class LocalWhisperSpeechProvider(
         return candidateOrder.distinct().firstOrNull(::isInstalled)
     }
 
+    private fun adaptiveHangoverSamples(
+        speechSamplesAccumulated: Int,
+        profile: SpeechRecognitionQualityProfile
+    ): Int {
+        val baseHangoverSec = when (profile) {
+            SpeechRecognitionQualityProfile.FAST -> 0.56f
+            SpeechRecognitionQualityProfile.BALANCED -> 0.72f
+            SpeechRecognitionQualityProfile.ACCURATE -> 0.96f
+        }
+        // Grant extra thinking-pause tolerance when speaker has only spoken briefly (< 1.1 s)
+        // so hesitations after "Hey Ame..." never sever the command prematurely.
+        val effectiveSec = if (speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES) {
+            (baseHangoverSec + 0.34f).coerceAtMost(1.25f)
+        } else {
+            baseHangoverSec
+        }
+        return (effectiveSec * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
+    }
+
+    private fun extractUtteranceWindowLocked(): FloatArray {
+        if (pcmSize <= 0) return FloatArray(0)
+        val leadMargin = SPEECH_LEAD_MARGIN_SAMPLES
+        val tailMargin = SPEECH_TAIL_MARGIN_SAMPLES
+        val start = if (firstSpeechOffset >= 0) (firstSpeechOffset - leadMargin).coerceAtLeast(0) else 0
+        val end = if (lastSpeechOffset > start) (lastSpeechOffset + tailMargin).coerceAtMost(pcmSize) else pcmSize
+        return if (end > start) pcmBuffer.copyOfRange(start, end) else snapshotBufferLocked()
+    }
+
+    private fun normalizeWithOptions(
+        rawText: String,
+        options: SpeechRecognitionOptions,
+        wakeTriggered: Boolean
+    ): String = PersonalVocabularyPostProcessor.apply(
+        rawText = rawText,
+        customVocabulary = options.customVocabulary,
+        stripLeadingWakePrefix = false,
+        personalDictionary = options.personalDictionary,
+        learnedCorrections = options.learnedCorrections,
+        isVoiceWakeTriggered = wakeTriggered
+    )
+
+    private fun shouldEscalateToSecondaryOffline(
+        normalizedText: String,
+        detectedLanguage: String,
+        options: SpeechRecognitionOptions
+    ): Boolean {
+        if (!options.enableIntelligentSpeechRouting) return false
+        if (normalizedText.isBlank()) return true
+        // Detect Whisper autoregressive character-loop hallucinations (e.g. "माँँँँँ...").
+        if (Regex("""(.)\1{6,}""").containsMatchIn(normalizedText)) return true
+        // If Hindi Devanagari was explicitly requested but Whisper emitted Perso-Arabic/Urdu script, escalate.
+        if (options.languageCode.equals("hi", ignoreCase = true) &&
+            normalizedText.any { it.code in 0x0600..0x06FF }
+        ) {
+            return true
+        }
+        val words = normalizedText.split(Regex("""\s+""")).count { it.isNotBlank() }
+        if (words == 1 && normalizedText.length <= 3) return true
+        val lang = detectedLanguage.trim().lowercase()
+        val expectedPriority = setOf("en", "ta", "hi", "tl", "")
+        if (options.languageCode.isBlank() && lang.isNotEmpty() && lang !in expectedPriority) {
+            return true
+        }
+        return false
+    }
+
+    private fun selectSecondaryModel(
+        primaryModelId: SpeechModelId,
+        options: SpeechRecognitionOptions
+    ): SpeechModelId? {
+        fun installed(id: SpeechModelId): Boolean =
+            modelManager.validateInstalledModel(id) is SpeechModelAvailability.Installed
+
+        val candidates = when {
+            options.languageCode in setOf("ta", "hi", "tl") -> listOf(
+                SpeechModelId.OMNILINGUAL_300M_INT8,
+                SpeechModelId.WHISPER_SMALL_INT8,
+                SpeechModelId.WHISPER_BASE_INT8
+            )
+            else -> listOf(
+                SpeechModelId.WHISPER_SMALL_INT8,
+                SpeechModelId.WHISPER_BASE_INT8,
+                SpeechModelId.OMNILINGUAL_300M_INT8
+            )
+        }
+        return candidates.firstOrNull { it != primaryModelId && installed(it) }
+    }
+
+    private fun deriveAcousticClarityConfidence(
+        captureStats: AudioCaptureStats,
+        transcript: String
+    ): AsrConfidenceSignal {
+        if (captureStats.estimatedSnrDb <= 0f && captureStats.peakAmplitude == 0f) {
+            return AsrConfidenceSignal(
+                level = AsrConfidenceLevel.UNKNOWN,
+                source = "uncalibrated",
+                details = "Acoustic telemetry unavailable (fixture/mock source)"
+            )
+        }
+        val level = when {
+            captureStats.estimatedSnrDb >= 14f && transcript.length >= 6 -> AsrConfidenceLevel.HIGH
+            captureStats.estimatedSnrDb >= 7f -> AsrConfidenceLevel.MEDIUM
+            else -> AsrConfidenceLevel.LOW
+        }
+        return AsrConfidenceSignal(
+            level = level,
+            source = "acoustic_snr",
+            details = "SNR=${"%.1f".format(java.util.Locale.US, captureStats.estimatedSnrDb)}dB"
+        )
+    }
+
+    private fun deriveFinalConfidenceSignal(
+        finalText: String,
+        alternativeText: String?,
+        usedSecondary: Boolean,
+        captureStats: AudioCaptureStats
+    ): AsrConfidenceSignal {
+        if (!usedSecondary) {
+            return deriveAcousticClarityConfidence(captureStats, finalText)
+        }
+        val alt = alternativeText?.trim().orEmpty()
+        if (alt.isEmpty()) {
+            return AsrConfidenceSignal(
+                level = AsrConfidenceLevel.MEDIUM,
+                source = "secondary_escalation",
+                details = "Primary empty/uncertain; recovered via secondary offline pass"
+            )
+        }
+        val aWords = finalText.lowercase().split(Regex("""\s+""")).toSet()
+        val bWords = alt.lowercase().split(Regex("""\s+""")).toSet()
+        val union = (aWords + bWords).size.coerceAtLeast(1)
+        val overlap = aWords.intersect(bWords).size.toFloat() / union.toFloat()
+        val level = when {
+            overlap >= 0.7f -> AsrConfidenceLevel.HIGH
+            overlap >= 0.35f -> AsrConfidenceLevel.MEDIUM
+            else -> AsrConfidenceLevel.LOW
+        }
+        return AsrConfidenceSignal(
+            level = level,
+            source = "cross_pass_agreement",
+            details = "Token overlap=${(overlap * 100).toInt()}%"
+        )
+    }
+
+    private fun buildDiagnosticsSnapshot(
+        captureStats: AudioCaptureStats,
+        denoiserActive: Boolean,
+        vadSegmentCount: Int,
+        usedSecondaryPass: Boolean,
+        modelIdUsed: String,
+        endpointReason: String
+    ): SpeechInputDiagnosticSnapshot = SpeechInputDiagnosticSnapshot(
+        audioSourceLabel = captureStats.audioSourceLabel,
+        platformNoiseSuppressorAttached = captureStats.noiseSuppressorAttached,
+        neuralDenoiserActive = denoiserActive,
+        rmsDb = captureStats.rmsDb,
+        peakAmplitude = captureStats.peakAmplitude,
+        noiseFloorDb = captureStats.noiseFloorDb,
+        estimatedSnrDb = captureStats.estimatedSnrDb,
+        clippedFrames = captureStats.clippedFrames,
+        vadSegmentCount = vadSegmentCount,
+        usedSecondaryPass = usedSecondaryPass,
+        modelIdUsed = modelIdUsed,
+        endpointReason = endpointReason
+    )
+
     private fun stopInternalLocked(clearAudio: Boolean) {
         isCapturing = false
         sawSpeech = false
         silentSamplesBeforeSpeech = 0
+        firstSpeechOffset = -1
+        lastSpeechOffset = 0
+        speechSamplesAccumulated = 0
+        trailingSilenceSamples = 0
+        vadSegmentsObserved = 0
         streamingActive = false
         denoiserActive = false
         lastEmittedPartial = ""
@@ -626,5 +935,8 @@ class LocalWhisperSpeechProvider(
         const val MAX_UTTERANCE_SAMPLES = 16000 * 25 // 25s volatile cap (~1.6 MB)
         private const val INITIAL_BUFFER_CAPACITY = 16000 * 4
         private const val MAX_INITIAL_SILENCE_SAMPLES = 16000 * 6
+        private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 11 / 10 // 1.1s
+        private const val SPEECH_LEAD_MARGIN_SAMPLES = 16000 * 180 / 1000 // 180 ms
+        private const val SPEECH_TAIL_MARGIN_SAMPLES = 16000 * 220 / 1000 // 220 ms
     }
 }

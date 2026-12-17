@@ -41,7 +41,7 @@ class SherpaSileroVad(
     override fun configure(minSilenceDurationSec: Float, speechThreshold: Float) {
         synchronized(lock) {
             val clampedSilence = minSilenceDurationSec.coerceIn(0.32f, 1.50f)
-            val clampedThreshold = speechThreshold.coerceIn(0.25f, 0.75f)
+            val clampedThreshold = speechThreshold.coerceIn(0.22f, 0.75f)
             if (kotlin.math.abs(configuredMinSilenceSec - clampedSilence) > 0.02f ||
                 kotlin.math.abs(configuredThreshold - clampedThreshold) > 0.02f
             ) {
@@ -137,7 +137,7 @@ class SherpaSileroVad(
 
     companion object {
         const val DEFAULT_MIN_SILENCE_SEC = 0.55f
-        const val DEFAULT_SPEECH_THRESHOLD = 0.42f
+        const val DEFAULT_SPEECH_THRESHOLD = 0.36f
     }
 }
 
@@ -419,10 +419,18 @@ class SherpaOnlineSpeechDenoiser(
         val parts = mutableListOf<FloatArray>()
         var total = 0
         if (remainder.isNotEmpty()) {
-            val tail = active.run(remainder, BundledDenoiserSpec.SAMPLE_RATE_HZ).samples
+            val validLen = remainder.size
+            // Pad ragged tail cleanly to exact GTCRN STFT frameShift before inference, then trim zero pad back.
+            val padded = if (validLen < frameShift) {
+                FloatArray(frameShift).also { System.arraycopy(remainder, 0, it, 0, validLen) }
+            } else {
+                remainder
+            }
+            val tail = active.run(padded, BundledDenoiserSpec.SAMPLE_RATE_HZ).samples
             if (tail.isNotEmpty()) {
-                parts += tail
-                total += tail.size
+                val trimmed = if (tail.size > validLen && validLen < frameShift) tail.copyOf(validLen) else tail
+                parts += trimmed
+                total += trimmed.size
             }
             remainder = FloatArray(0)
         }

@@ -526,6 +526,17 @@ class AgentLoop @Inject constructor(
     // Silences speech in progress; set by the TTS service and called from cancelCurrentTask.
     var onStopSpeakingCallback: (() -> Unit)? = null
 
+    // Operation BLOOM & HEAR II runtime hooks wired by OpenDroidService without changing DI signature.
+    var lastSpeechResultProvider: (() -> com.opendroid.ai.core.voice.SpeechTranscriptResult?)? = null
+    var onSpeechDeliveryContextCallback: ((
+        emotion: com.opendroid.ai.core.personality.TentativeEmotion,
+        mode: com.opendroid.ai.core.personality.AmePersonalityMode,
+        intensity: Float
+    ) -> Unit)? = null
+
+    private val speechUnderstandingEngine = com.opendroid.ai.core.voice.SpeechUnderstandingEngine()
+    private val conversationEmotionEngine = com.opendroid.ai.core.personality.ConversationEmotionEngine()
+
     // The contact picker the running task is waiting on, if any. Only its card may answer,
     // so a tap on an older card can never be read as an answer to this one.
     private class ActiveContactPicker(val messageId: String)
@@ -912,22 +923,6 @@ class AgentLoop @Inject constructor(
             val autoModeLabel = llmConfig.approvalSettings().mode.name
             val resolvedModel = llmConfig.selectedModelFor(ProviderCatalog.canonicalName(provider.name))
 
-            val systemPrompt = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
-                com.opendroid.ai.core.personality.AmeIdentityCore.buildFastConversationPrompt(
-                    autoModeLabel = autoModeLabel,
-                    relevantContext = relevantContext,
-                    activeProvider = provider.name,
-                    activeModel = resolvedModel
-                )
-            } else {
-                com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
-                    autoModeLabel = autoModeLabel,
-                    relevantContext = relevantContext,
-                    activeProvider = provider.name,
-                    activeModel = resolvedModel
-                )
-            }
-
             val lastMsgs = conversationRepository.getLastMessages(sessionId, responseProfile.historyLimit).map { msg ->
                 val withImage = if (msg.id == userMsg.id) {
                     msg.copy(imageBase64 = userMsg.imageBase64)
@@ -941,6 +936,77 @@ class AgentLoop @Inject constructor(
                 } else {
                     withImage
                 }
+            }
+
+            // HEAR II: Understand transcript/message context without overwriting user's original message.
+            val recentSpeech = lastSpeechResultProvider?.invoke()
+                ?.takeIf { it.text.equals(userMsg.text, ignoreCase = true) || it.originalRawText.equals(userMsg.text, ignoreCase = true) }
+            val understanding = speechUnderstandingEngine.understand(
+                com.opendroid.ai.core.voice.SpeechUnderstandingInput(
+                    rawTranscript = userMsg.text,
+                    alternativeTranscript = recentSpeech?.alternativeText,
+                    detectedLanguage = recentSpeech?.detectedLanguage.orEmpty(),
+                    preferredLanguage = llmConfig.speechLanguageCode,
+                    confidenceSignal = recentSpeech?.confidenceSignal,
+                    personalDictionary = com.opendroid.ai.core.voice.PersonalDictionaryDefaults.resolveEntries(llmConfig.personalDictionary),
+                    learnedCorrections = if (llmConfig.speechCorrectionLearningEnabled) llmConfig.learnedSpeechCorrections else emptyList(),
+                    legacyCustomVocabulary = llmConfig.speechCustomVocabulary,
+                    recentMessages = lastMsgs.dropLast(1)
+                )
+            )
+            // Persist user-approved correction learning asynchronously with zero raw audio.
+            val extractedCorrection = understanding.detectedCorrection
+            if (extractedCorrection != null && llmConfig.speechCorrectionLearningEnabled) {
+                scope.launch {
+                    runCatching {
+                        settingsRepository.updateConfig { latest ->
+                            latest.copy(
+                                learnedSpeechCorrections = com.opendroid.ai.core.voice.SpeechCorrectionLearner.recordCorrection(
+                                    existing = latest.learnedSpeechCorrections,
+                                    misheardPhrase = extractedCorrection.misheardPhrase,
+                                    correctedTerm = extractedCorrection.correctedTerm
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Operation BLOOM: Interpret tentative emotional state & adaptive mode in-process (0 extra LLM calls).
+            val currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val emotionalContext = conversationEmotionEngine.analyze(
+                userText = understanding.normalizedTranscript,
+                understanding = understanding,
+                recentMessages = lastMsgs.dropLast(1),
+                personalityConfig = llmConfig.personalityProfile,
+                hourOfDay24 = currentHour
+            )
+            onSpeechDeliveryContextCallback?.invoke(
+                emotionalContext.tentativeEmotion,
+                emotionalContext.recommendedMode,
+                llmConfig.personalityProfile.expressionIntensity
+            )
+
+            val systemPrompt = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
+                com.opendroid.ai.core.personality.AmeIdentityCore.buildFastConversationPrompt(
+                    autoModeLabel = autoModeLabel,
+                    relevantContext = relevantContext,
+                    activeProvider = provider.name,
+                    activeModel = resolvedModel,
+                    personalityConfig = llmConfig.personalityProfile,
+                    emotionalContext = emotionalContext,
+                    understanding = understanding
+                )
+            } else {
+                com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
+                    autoModeLabel = autoModeLabel,
+                    relevantContext = relevantContext,
+                    activeProvider = provider.name,
+                    activeModel = resolvedModel,
+                    personalityConfig = llmConfig.personalityProfile,
+                    emotionalContext = emotionalContext,
+                    understanding = understanding
+                )
             }
 
             val replyId = UUID.randomUUID().toString()

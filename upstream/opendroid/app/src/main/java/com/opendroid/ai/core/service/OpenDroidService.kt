@@ -117,6 +117,10 @@ class OpenDroidService : Service() {
 
         // Bind Agent Loop TTS (both single-shot and Operation FLOW clause streaming) to the coordinator.
         agentLoop.voicePipelineTracer = voicePipelineTracer
+        agentLoop.lastSpeechResultProvider = { routedSpeechEngine.lastTranscriptResult.value }
+        agentLoop.onSpeechDeliveryContextCallback = { emotion, mode, intensity ->
+            audioSessionCoordinator.setSpeechDeliveryContext(emotion, mode, intensity)
+        }
         agentLoop.onSpeakCallback = { text ->
             val spokenId = audioSessionCoordinator.speak(text)
             if (spokenId.isEmpty() && agentLoop.agentState.value is AgentState.Speaking) {

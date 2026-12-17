@@ -747,8 +747,8 @@ class MediaPipeKokoroTtsEngine(
                 if (underruns > 0) {
                     Log.w(TAG, "LiteRT AudioTrack reported $underruns underruns")
                 }
+                runCatching { onCompleted(natural) }
                 doneLatch.countDown()
-                onCompleted(natural)
             }
         }
     }

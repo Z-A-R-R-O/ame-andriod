@@ -156,6 +156,15 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/voice/RoutedNeuralTtsEngine.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/MediaPipeAndRoutedTtsTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/White3BenchmarkInstrumentedTest.kt",
+        # AME-001 PULSE Extension Operation BLOOM x HEAR II
+        "app/src/main/java/com/opendroid/ai/core/personality/PersonalityModels.kt",
+        "app/src/main/java/com/opendroid/ai/core/personality/ConversationEmotionEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/PersonalDictionary.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpeechUnderstandingEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/ExpressiveSpeechRenderer.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/SpeechUnderstandingAndHear2Test.kt",
+        "app/src/test/java/com/opendroid/ai/core/personality/BloomPersonalityAndEmotionTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/BloomHear2BenchmarkInstrumentedTest.kt",
     }
 )
 

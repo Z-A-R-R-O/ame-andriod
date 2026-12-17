@@ -66,6 +66,12 @@ import com.opendroid.ai.core.voice.SpeechProviderMode
 import com.opendroid.ai.core.voice.SpeechRecognitionQualityProfile
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceOutputProvider
+import com.opendroid.ai.core.voice.AliasNormalizationScope
+import com.opendroid.ai.core.voice.PersonalDictionaryCategory
+import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
+import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.personality.EmojiPreference
+import com.opendroid.ai.core.personality.ResponseLengthPreference
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
 import com.opendroid.ai.core.voice.WakeSensitivity
@@ -453,6 +459,125 @@ fun SettingsScreen(
                                 viewModel.updatePlayWakeGreeting(enabled)
                             }
                         )
+                    }
+                }
+                item {
+                    val personality = config.personalityProfile
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
+                        Text(
+                            text = "Personality & Expression (BLOOM)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.xs))
+                        Text(
+                            text = "Adapts Ame's conversational warmth, natural pacing, and emotional awareness to context.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.md))
+                        AmeSwitchRow(
+                            title = "Automatic Contextual Adaptation",
+                            subtitle = "Gently shift between Everyday, Playful, Caring, Focused, Celebration, and Calm tones.",
+                            checked = personality.autoContextualAdaptation,
+                            onCheckedChange = { enabled ->
+                                viewModel.updatePersonalityProfile { it.copy(autoContextualAdaptation = enabled) }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        AmeSwitchRow(
+                            title = "Professional Mode",
+                            subtitle = "Keep replies strictly focused, concise, and formal for work sessions.",
+                            checked = personality.professionalMode,
+                            onCheckedChange = { enabled ->
+                                viewModel.updatePersonalityProfile { it.copy(professionalMode = enabled) }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        AmeSwitchRow(
+                            title = "Natural Expressive Spelling",
+                            subtitle = "Allow conversational cues like Heyyy, Awww, and Hmmm in relaxed chats (normalized cleanly for speech).",
+                            checked = personality.allowExpressiveSpelling,
+                            onCheckedChange = { enabled ->
+                                viewModel.updatePersonalityProfile { it.copy(allowExpressiveSpelling = enabled) }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.md))
+                        Text(
+                            text = "Expression Intensity (${(personality.expressionIntensity * 100).toInt()}%)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = personality.expressionIntensity,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(expressionIntensity = v) } },
+                            valueRange = 0f..1f
+                        )
+                        Text(
+                            text = "Playfulness (${(personality.playfulness * 100).toInt()}%)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = personality.playfulness,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(playfulness = v) } },
+                            valueRange = 0f..1f
+                        )
+                        Text(
+                            text = "Warmth (${(personality.warmth * 100).toInt()}%)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = personality.warmth,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(warmth = v) } },
+                            valueRange = 0f..1f
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        Text(
+                            text = "Response Length",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ResponseLengthPreference.entries.forEach { pref ->
+                                FilterChip(
+                                    selected = personality.responseLengthPreference == pref,
+                                    onClick = { viewModel.updatePersonalityProfile { it.copy(responseLengthPreference = pref) } },
+                                    label = { Text(pref.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        Text(
+                            text = "Emoji Preference",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            EmojiPreference.entries.forEach { pref ->
+                                FilterChip(
+                                    selected = personality.emojiPreference == pref,
+                                    onClick = { viewModel.updatePersonalityProfile { it.copy(emojiPreference = pref) } },
+                                    label = { Text(pref.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(AmeSpacing.md))
+                        Button(
+                            onClick = { viewModel.previewExpressiveSpeech() },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Preview Expressive Voice (Ame White)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -2987,6 +3112,32 @@ fun SettingsScreen(
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Microphone Audio Source (${config.voiceInputSourceMode.label})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = config.voiceInputSourceMode.summary,
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VoiceInputSourceMode.entries.forEach { srcMode ->
+                                    FilterChip(
+                                        selected = config.voiceInputSourceMode == srcMode,
+                                        onClick = { viewModel.updateVoiceInputSourceMode(srcMode) },
+                                        label = { Text(srcMode.label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
                             OutlinedTextField(
                                 value = vocabText,
                                 onValueChange = {
@@ -2997,6 +3148,169 @@ fun SettingsScreen(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            val dictionaryEntries = PersonalDictionaryDefaults.resolveEntries(config.personalDictionary)
+                            var newDictTerm by remember { mutableStateOf("") }
+                            var newDictAliases by remember { mutableStateOf("") }
+                            var newDictCategory by remember { mutableStateOf(PersonalDictionaryCategory.CUSTOM) }
+                            var newDictAssistOnly by remember { mutableStateOf(false) }
+
+                            Text(
+                                text = "Personal Dictionary & Speech Learning",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Disambiguates names/aliases like Zarro, Zenro, and Amy->Ame (assistant context only). No raw audio is stored.",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            dictionaryEntries.forEach { entry ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${entry.canonicalTerm} (${entry.category.label})",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = TextPrimary
+                                        )
+                                        val aliasLine = if (entry.aliases.isNotEmpty()) {
+                                            "Aliases: ${entry.aliases.joinToString(", ")}"
+                                        } else {
+                                            "Exact canonical term"
+                                        }
+                                        val scopeTag = if (entry.scope == AliasNormalizationScope.ASSISTANT_CONTEXT_ONLY) {
+                                            " · assistant-context only"
+                                        } else ""
+                                        Text(
+                                            text = "$aliasLine$scopeTag",
+                                            fontSize = 10.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    TextButton(onClick = { viewModel.deletePersonalDictionaryEntry(entry.id) }) {
+                                        Text("Remove", fontSize = 10.sp, color = AccentRed)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = newDictTerm,
+                                onValueChange = { newDictTerm = it },
+                                label = { Text("Add term (e.g. Zarro, Zenro)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = newDictAliases,
+                                onValueChange = { newDictAliases = it },
+                                label = { Text("Misheard aliases (comma-separated, e.g. zara, zaro)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    PersonalDictionaryCategory.NAME,
+                                    PersonalDictionaryCategory.CONTACT,
+                                    PersonalDictionaryCategory.APP,
+                                    PersonalDictionaryCategory.PROJECT,
+                                    PersonalDictionaryCategory.CUSTOM
+                                ).forEach { cat ->
+                                    FilterChip(
+                                        selected = newDictCategory == cat,
+                                        onClick = { newDictCategory = cat },
+                                        label = { Text(cat.label, fontSize = 10.sp) }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = { newDictAssistOnly = !newDictAssistOnly }) {
+                                    Text(
+                                        text = if (newDictAssistOnly) "Scope: Assistant-context only" else "Scope: Always match",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (newDictTerm.trim().length >= 2) {
+                                            viewModel.upsertPersonalDictionaryEntry(
+                                                canonicalTerm = newDictTerm,
+                                                rawAliases = newDictAliases,
+                                                category = newDictCategory,
+                                                scope = if (newDictAssistOnly) AliasNormalizationScope.ASSISTANT_CONTEXT_ONLY else AliasNormalizationScope.ALWAYS
+                                            )
+                                            newDictTerm = ""
+                                            newDictAliases = ""
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground)
+                                ) {
+                                    Text("Add Term", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Learn from Spoken Corrections",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Remembers text pairs like \"No Ame, I said X\" (${config.learnedSpeechCorrections.size} learned). No audio saved.",
+                                        fontSize = 10.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.speechCorrectionLearningEnabled,
+                                    onCheckedChange = { viewModel.updateSpeechCorrectionLearningEnabled(it) }
+                                )
+                            }
+                            if (config.learnedSpeechCorrections.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = config.learnedSpeechCorrections.take(3).joinToString(" · ") {
+                                            "${it.misheardPhrase} -> ${it.correctedTerm}"
+                                        },
+                                        fontSize = 10.sp,
+                                        color = TextSecondary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.clearLearnedSpeechCorrections() }) {
+                                        Text("Clear Learned", fontSize = 10.sp, color = AccentRed)
+                                    }
+                                }
+                            }
 
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(

@@ -26,6 +26,9 @@ class RoutedSpeechRecognitionEngine(
     private val _diagnostics = MutableStateFlow(SpeechDiagnostics())
     val diagnostics: StateFlow<SpeechDiagnostics> = _diagnostics.asStateFlow()
 
+    private val _lastTranscriptResult = MutableStateFlow<SpeechTranscriptResult?>(null)
+    val lastTranscriptResult: StateFlow<SpeechTranscriptResult?> = _lastTranscriptResult.asStateFlow()
+
     override fun acceptWakePreRoll(pcm16k: FloatArray?) {
         lock.lock()
         try {
@@ -134,10 +137,22 @@ class RoutedSpeechRecognitionEngine(
             systemProvider.startListening(
                 onResult = { raw ->
                     if (sessionId != activeSessionId) return@startListening
-                    val normalized = PersonalVocabularyPostProcessor.apply(raw, options.customVocabulary)
+                    val normalized = PersonalVocabularyPostProcessor.apply(
+                        rawText = raw,
+                        customVocabulary = options.customVocabulary,
+                        personalDictionary = options.personalDictionary,
+                        learnedCorrections = options.learnedCorrections
+                    )
+                    val sysResult = SpeechTranscriptResult(
+                        text = normalized,
+                        originalRawText = raw,
+                        detectedLanguage = options.languageCode.ifEmpty { "system" },
+                        backendUsed = ActiveSpeechBackend.ANDROID_SYSTEM
+                    )
+                    _lastTranscriptResult.value = sysResult
                     _diagnostics.value = _diagnostics.value.copy(
                         activeBackend = ActiveSpeechBackend.NONE,
-                        lastDetectedLanguage = options.languageCode.ifEmpty { "system" }
+                        lastDetectedLanguage = sysResult.detectedLanguage
                     )
                     onResult(normalized)
                 },
@@ -175,12 +190,15 @@ class RoutedSpeechRecognitionEngine(
             },
             onResult = { result ->
                 if (sessionId != activeSessionId) return@startCapture
+                _lastTranscriptResult.value = result
                 _diagnostics.value = _diagnostics.value.copy(
                     activeBackend = ActiveSpeechBackend.NONE,
                     lastDetectedLanguage = result.detectedLanguage,
                     lastInferenceMs = result.inferenceMs,
                     lastAudioDurationMs = result.audioDurationMs,
-                    lastError = null
+                    lastError = null,
+                    lastInputDiagnostics = result.inputDiagnostics,
+                    lastConfidenceSignal = result.confidenceSignal
                 )
                 onResult(result.text)
             },
