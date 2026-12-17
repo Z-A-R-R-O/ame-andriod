@@ -188,6 +188,10 @@ class RoutedNeuralTtsEngine(
         sherpaEngine.unload()
     }
 
+    override fun onTrimMemory(level: Int) {
+        liteRtEngine.onTrimMemory(level)
+    }
+
     private fun switchDelegateTo(target: OfflineKokoroTtsPort) {
         val prev = activeDelegate
         if (prev != null && prev !== target) {

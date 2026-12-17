@@ -55,8 +55,8 @@ object SpokenTextPreparer {
     private val customPronunciationRules: List<Pair<Regex, String>> = listOf(
         Regex("""\bAme's\b""", RegexOption.IGNORE_CASE) to "Ah-meh's",
         Regex("""\bAme\b""", RegexOption.IGNORE_CASE) to "Ah-meh",
-        Regex("""\bZarro's\b""", RegexOption.IGNORE_CASE) to "Zah-roh's",
-        Regex("""\bZarro\b""", RegexOption.IGNORE_CASE) to "Zah-roh",
+        Regex("""\bZarro's\b""", RegexOption.IGNORE_CASE) to "Zah-roo's",
+        Regex("""\bZarro\b""", RegexOption.IGNORE_CASE) to "Zah-roo",
         Regex("""\bZenro's\b""", RegexOption.IGNORE_CASE) to "Zen-roh's",
         Regex("""\bZenro\b""", RegexOption.IGNORE_CASE) to "Zen-roh"
     )

@@ -151,6 +151,11 @@ android {
     }
     // `packagingOptions` was removed in AGP 9; `packaging` is the supported name.
     packaging {
+        jniLibs {
+            // TextToSpeech uses libmediapipe_tasks_audio_jni.so only; MediaPipeTaskRunner's
+            // libmediapipe_tasks_jni.so (~17 MB) is only for AudioClassifier/vision tasks.
+            excludes += '**/libmediapipe_tasks_jni.so'
+        }
         resources {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'
         }

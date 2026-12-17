@@ -72,6 +72,7 @@ interface OfflineKokoroTtsPort {
     ): Boolean = speakStreaming(text, profile.speakerId, speed, onCompleted)
     fun stop()
     fun unload()
+    fun onTrimMemory(level: Int) {}
 }
 
 data class KokoroSynthesisBenchmarkResult(

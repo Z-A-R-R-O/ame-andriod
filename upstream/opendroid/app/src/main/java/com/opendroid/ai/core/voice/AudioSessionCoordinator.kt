@@ -600,6 +600,9 @@ class AudioSessionCoordinator(
         when (agentState) {
             is AgentState.Thinking,
             is AgentState.ExecutingPlan -> {
+                if (_state.value == AudioSessionState.THINKING) {
+                    runCatching { ttsEngine.warmUp() }
+                }
                 if (_state.value in setOf(AudioSessionState.DISABLED, AudioSessionState.STANDBY)) {
                     stopWakeEngineLocked()
                     transitionToLocked(
@@ -1216,6 +1219,7 @@ class AudioSessionCoordinator(
         activeApprovalDeadlineMs = 0L
         activeApprovalResult = null
         if (moveToThinking) {
+            runCatching { ttsEngine.warmUp() }
             transitionToLocked(
                 target = AudioSessionState.THINKING,
                 reason = reason,

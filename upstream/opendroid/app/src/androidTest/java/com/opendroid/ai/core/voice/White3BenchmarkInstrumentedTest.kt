@@ -24,6 +24,13 @@ import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsPocketModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
+import com.opendroid.ai.OpenDroidApp
+import com.opendroid.ai.core.llm.LLMRequest
+import com.opendroid.ai.core.llm.ResponseFormat
+import com.opendroid.ai.core.personality.AmeIdentityCore
+import com.opendroid.ai.data.models.ChatMessage
+import com.opendroid.ai.data.models.selectedModelFor
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
@@ -952,6 +959,211 @@ class White3BenchmarkInstrumentedTest {
             }
         } finally {
             routed.unload()
+        }
+    }
+
+    @Test
+    fun benchmarkPolishMetricsOnGalaxyS24() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as OpenDroidApp
+        val settingsRepo = app.settingsRepository.get()
+        val llmFactory = app.llmProviderFactory.get()
+        val voiceMgr = VoiceModelManager(context)
+        val extRoot = context.getExternalFilesDir(null) ?: error("External files unavailable")
+        val reportDir = File(extRoot, "white3_bench").apply { mkdirs() }
+
+        val sb = StringBuilder()
+        fun rec(s: String) {
+            Log.i(TAG, s)
+            sb.appendLine(s)
+        }
+
+        val config = runBlocking { settingsRepo.llmConfig.first() }
+        rec(
+            "CONFIG provider=${config.activeProvider} model=${config.selectedModelFor(config.activeProvider)} " +
+                "profile=${config.aiResponseProfile} voiceProvider=${config.voiceOutputProvider} " +
+                "kokoroBackend=${config.kokoroBackendMode} rate=${config.ttsSpeechRate}"
+        )
+
+        val tracer = VoicePipelineTracer()
+        val liteRt = MediaPipeKokoroTtsEngine(context, voiceMgr, tracer)
+
+        try {
+            // 1. Prewarm overlap check (warmUp runs concurrently with simulated 900ms LLM generation)
+            val prewarm0 = SystemClock.elapsedRealtime()
+            liteRt.warmUp(TtsModelArchitecture.KOKORO_82M)
+            Thread.sleep(900)
+            val tOpen0 = SystemClock.elapsedRealtime()
+            val warmRes = liteRt.ensureLoaded(preferGpu = true, speakingRate = config.ttsSpeechRate)
+            assertTrue("LiteRT GPU load failed without libmediapipe_tasks_jni: ${warmRes.exceptionOrNull()}", warmRes.isSuccess)
+            val waitAfterOverlapMs = SystemClock.elapsedRealtime() - tOpen0
+            val totalWarmSinceTriggerMs = SystemClock.elapsedRealtime() - prewarm0
+            rec("PREWARM_OVERLAP_900MS waitRemainingMs=$waitAfterOverlapMs totalSinceWarmMs=$totalWarmSinceTriggerMs engineLoadMs=${liteRt.lastLoadDurationMs}")
+
+            // Warm up shader execution
+            val warmupLatch = java.util.concurrent.CountDownLatch(1)
+            val ws = liteRt.openSessionForBackend(KokoroVoiceProfile.AME_WHITE, config.ttsSpeechRate, preferGpu = true) { warmupLatch.countDown() }!!
+            ws.enqueueClause("Warm.")
+            ws.finish()
+            warmupLatch.await(15, java.util.concurrent.TimeUnit.SECONDS)
+
+            // 2. Jitter-Buffer Policy Sweep (0, 250, 500, 750, 950 ms) under staggered streaming clauses (450ms SSE gap)
+            val jitterThresholds = listOf(0, 250, 500, 750, 950)
+            val sweepScenarios = listOf(
+                "short_lead" to listOf("Sure Zarro.", "Your afternoon schedule looks clear and calm for today."),
+                "medium_lead" to listOf("Got it Zarro, let me check.", "Everything on your calendar is clear and ready for tomorrow.")
+            )
+            for ((scenario, clauses) in sweepScenarios) {
+                for (jitterMs in jitterThresholds) {
+                    liteRt.startJitterBufferMs = jitterMs
+                    tracer.beginTurn(fromWake = false)
+                    tracer.markAiRequestSubmitted()
+                    tracer.markFirstAiToken()
+                    tracer.markFirstSpeakableClause()
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var firstPlayMs = -1L
+                    var completed = false
+                    val t0 = SystemClock.elapsedRealtime()
+                    val session = liteRt.openSessionForBackend(
+                        profile = KokoroVoiceProfile.AME_WHITE,
+                        speed = config.ttsSpeechRate,
+                        preferGpu = true,
+                        onPlaybackStarted = { firstPlayMs = SystemClock.elapsedRealtime() - t0 },
+                        onCompleted = { nat ->
+                            completed = nat
+                            latch.countDown()
+                        }
+                    )!!
+                    session.enqueueClause(clauses[0])
+                    Thread.sleep(450) // realistic streaming clause arrival gap
+                    session.enqueueClause(clauses[1])
+                    session.finish()
+                    assertTrue("Sweep timed out for $scenario/$jitterMs", latch.await(30, java.util.concurrent.TimeUnit.SECONDS))
+                    assertTrue("Sweep did not complete naturally for $scenario/$jitterMs", completed)
+                    val totalMs = SystemClock.elapsedRealtime() - t0
+                    val snap = tracer.latestSnapshot.value!!
+                    rec("JITTER_SWEEP scenario=$scenario thresholdMs=$jitterMs firstPlayMs=$firstPlayMs totalMs=$totalMs playDurMs=${snap.playbackDurationMs} underruns=${snap.underrunCount}")
+                }
+            }
+
+            // Set recommended balanced threshold for live cloud + sustained test
+            liteRt.startJitterBufferMs = 650
+
+            // 3. Configured Cloud AI Provider Streaming Latency (privacy-preserving harmless greeting)
+            runBlocking {
+                val activeProvider = llmFactory.getActiveProvider()
+                val available = runCatching { activeProvider.isAvailable() }.getOrDefault(false)
+                if (!available) {
+                    rec("CLOUD_AI provider=${config.activeProvider} available=false status=NOT_CONFIGURED_OR_OFFLINE")
+                } else {
+                    val sys = AmeIdentityCore.buildIdentityHeader(activeProvider = config.activeProvider, compact = true)
+                    val req = LLMRequest(
+                        systemPrompt = sys,
+                        messages = listOf(
+                            ChatMessage(
+                                id = "white3-cloud-probe",
+                                text = "Say hello warmly to Zarro as Ame in one sentence under 16 words.",
+                                sender = ChatMessage.Sender.USER
+                            )
+                        ),
+                        model = config.selectedModelFor(config.activeProvider),
+                        responseFormat = ResponseFormat.TEXT,
+                        thinkingBudget = config.aiResponseProfile.thinkingBudget,
+                        maxTokens = config.aiResponseProfile.maxOutputTokens
+                    )
+                    for (turn in 1..3) {
+                        val segmenter = SpokenClauseSegmenter()
+                        var firstTokMs = -1L
+                        var firstClauseMs = -1L
+                        var firstAudioPlayMs = -1L
+                        val tReq = SystemClock.elapsedRealtime()
+                        tracer.beginTurn(fromWake = false)
+                        tracer.markAiRequestSubmitted()
+                        val ttsLatch = java.util.concurrent.CountDownLatch(1)
+                        var completed = false
+                        val session = liteRt.openSessionForBackend(
+                            profile = KokoroVoiceProfile.AME_WHITE,
+                            speed = config.ttsSpeechRate,
+                            preferGpu = true,
+                            onPlaybackStarted = { firstAudioPlayMs = SystemClock.elapsedRealtime() - tReq },
+                            onCompleted = { nat ->
+                                completed = nat
+                                ttsLatch.countDown()
+                            }
+                        )!!
+                        val acc = StringBuilder()
+                        val aiRes = runCatching {
+                            activeProvider.streamComplete(req).collect { delta ->
+                                if (firstTokMs < 0 && delta.isNotBlank()) {
+                                    firstTokMs = SystemClock.elapsedRealtime() - tReq
+                                    tracer.markFirstAiToken()
+                                }
+                                acc.append(delta)
+                                val clauses = segmenter.appendDelta(delta)
+                                for (c in clauses) {
+                                    if (firstClauseMs < 0) {
+                                        firstClauseMs = SystemClock.elapsedRealtime() - tReq
+                                        tracer.markFirstSpeakableClause()
+                                    }
+                                    session.enqueueClause(c)
+                                }
+                            }
+                            for (c in segmenter.flush()) {
+                                if (firstClauseMs < 0) {
+                                    firstClauseMs = SystemClock.elapsedRealtime() - tReq
+                                    tracer.markFirstSpeakableClause()
+                                }
+                                session.enqueueClause(c)
+                            }
+                        }
+                        val totalAiMs = SystemClock.elapsedRealtime() - tReq
+                        session.finish()
+                        ttsLatch.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                        val totalE2eMs = SystemClock.elapsedRealtime() - tReq
+                        val snap = tracer.latestSnapshot.value
+                        if (aiRes.isSuccess) {
+                            rec("CLOUD_AI turn=$turn provider=${config.activeProvider} model=${req.model} profile=${config.aiResponseProfile} ttftMs=$firstTokMs firstClauseMs=$firstClauseMs totalAiMs=$totalAiMs firstAudioPlayMs=$firstAudioPlayMs totalE2eMs=$totalE2eMs underruns=${snap?.underrunCount} chars=${acc.length} ok=$completed")
+                        } else {
+                            rec("CLOUD_AI turn=$turn provider=${config.activeProvider} ERROR=${aiRes.exceptionOrNull()?.message}")
+                        }
+                    }
+                }
+            }
+
+            // 4. Sustained GPU Thermal, Memory, and Battery Endurance (12 consecutive multi-clause turns)
+            val sustainedTexts = listOf(
+                "Good morning Zarro. Your morning brief is calm, clear, and ready.",
+                "I checked your reminders and noticed only two quick tasks before lunch.",
+                "Everything sounds balanced today. Would you like me to read the highlights first?",
+                "Sure thing Zarro. I will keep updates brief and smooth while you work.",
+                "Zenro is standing by on the network whenever you want to review code.",
+                "Battery and thermal headroom look steady right now on your Galaxy S24."
+            )
+            rec("SUSTAINED_START ${telemetry(context)}")
+            for (i in 1..12) {
+                val txt = sustainedTexts[(i - 1) % sustainedTexts.size]
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var playStartMs = -1L
+                val t0 = SystemClock.elapsedRealtime()
+                val s = liteRt.openSessionForBackend(
+                    profile = KokoroVoiceProfile.AME_WHITE,
+                    speed = config.ttsSpeechRate,
+                    preferGpu = true,
+                    onPlaybackStarted = { playStartMs = SystemClock.elapsedRealtime() - t0 },
+                    onCompleted = { latch.countDown() }
+                )!!
+                SherpaKokoroTtsEngine.splitIntoSpokenSentences(txt).forEach(s::enqueueClause)
+                s.finish()
+                assertTrue("Sustained turn $i timed out", latch.await(25, java.util.concurrent.TimeUnit.SECONDS))
+                val totalMs = SystemClock.elapsedRealtime() - t0
+                val snap = tracer.latestSnapshot.value
+                rec("SUSTAINED turn=$i firstPlayMs=$playStartMs totalMs=$totalMs underruns=${snap?.underrunCount} ${telemetry(context)}")
+            }
+            rec("SUSTAINED_END ${telemetry(context)}")
+
+            File(reportDir, "white3_polish_bench.txt").writeText(sb.toString())
+        } finally {
+            liteRt.unload()
         }
     }
 }

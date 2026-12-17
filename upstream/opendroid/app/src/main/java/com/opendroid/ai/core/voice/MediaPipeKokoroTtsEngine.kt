@@ -1,5 +1,6 @@
 package com.opendroid.ai.core.voice
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -84,6 +85,16 @@ class MediaPipeKokoroTtsEngine(
     @Volatile
     private var activeTrack: AudioTrack? = null
 
+    @Volatile
+    private var isBackgrounded: Boolean = false
+
+    @Volatile
+    private var warmUpQueuedOrActive: Boolean = false
+
+    /** Adaptive start jitter buffer (ms); benchmarked across 0..950 ms on Galaxy S24. */
+    @Volatile
+    internal var startJitterBufferMs: Int = DEFAULT_START_JITTER_MS
+
     override val isLoaded: Boolean
         get() = bridge != null
 
@@ -118,13 +129,22 @@ class MediaPipeKokoroTtsEngine(
     override fun warmUp(architecture: TtsModelArchitecture) {
         if (architecture != TtsModelArchitecture.KOKORO_82M) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        if (bridge != null || warmUpQueuedOrActive) return
         val useGpu = isBackendAvailable(preferGpu = true)
         if (useGpu || isBackendAvailable(preferGpu = false)) {
+            warmUpQueuedOrActive = true
+            isBackgrounded = false
             synthExecutor.execute {
-                ensureLoaded(
-                    preferGpu = useGpu,
-                    speakingRate = loadedSpeakingRate
-                )
+                try {
+                    if (bridge == null) {
+                        ensureLoaded(
+                            preferGpu = useGpu,
+                            speakingRate = loadedSpeakingRate
+                        )
+                    }
+                } finally {
+                    warmUpQueuedOrActive = false
+                }
             }
         }
     }
@@ -138,7 +158,8 @@ class MediaPipeKokoroTtsEngine(
         }
         val clampedRate = speakingRate.coerceIn(0.65f, 1.6f)
         synchronized(engineLock) {
-            cancelIdleUnloadTimerLocked()
+            isBackgrounded = false
+        cancelIdleUnloadTimerLocked()
             val gpuAvailable = preferGpu && !gpuInitFailedOnDevice &&
                 voiceModelManager.validateLiteRtGpuInstalled() is VoiceModelAvailability.Installed
             val cpuAvailable =
@@ -302,6 +323,7 @@ class MediaPipeKokoroTtsEngine(
             }
             releaseTrackLocked()
         }
+        isBackgrounded = false
         cancelIdleUnloadTimerLocked()
 
         val loadRes = ensureLoaded(preferGpu = preferGpu, speakingRate = speed)
@@ -340,8 +362,37 @@ class MediaPipeKokoroTtsEngine(
     override fun unload() {
         stop()
         synchronized(engineLock) {
-            cancelIdleUnloadTimerLocked()
+            isBackgrounded = false
+        cancelIdleUnloadTimerLocked()
             releaseEngineLocked()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        when {
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                isBackgrounded = true
+                if (bridge != null && !isSynthesizing.get() && activeSession == null) {
+                    scheduleIdleUnloadTimerLocked(BACKGROUND_IDLE_UNLOAD_MS)
+                }
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                isBackgrounded = true
+                if (bridge != null && !isSynthesizing.get() && activeSession == null) {
+                    synthExecutor.execute {
+                        if (!isSynthesizing.get() && activeSession == null) {
+                            synchronized(engineLock) {
+                                if (!isSynthesizing.get() && activeSession == null) {
+                                    isBackgrounded = false
+        cancelIdleUnloadTimerLocked()
+                                    releaseEngineLocked()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -350,7 +401,10 @@ class MediaPipeKokoroTtsEngine(
         idleUnloadFuture = null
     }
 
-    private fun scheduleIdleUnloadTimerLocked() {
+    private fun scheduleIdleUnloadTimerLocked(
+        timeoutMs: Long = if (isBackgrounded) BACKGROUND_IDLE_UNLOAD_MS else FOREGROUND_IDLE_UNLOAD_MS
+    ) {
+        isBackgrounded = false
         cancelIdleUnloadTimerLocked()
         idleUnloadFuture = idleUnloadScheduler.schedule({
             if (!isSynthesizing.get() && activeSession == null) {
@@ -360,7 +414,7 @@ class MediaPipeKokoroTtsEngine(
                     }
                 }
             }
-        }, IDLE_UNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }, timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     private fun releaseTrackLocked() {
@@ -486,7 +540,11 @@ class MediaPipeKokoroTtsEngine(
                         break
                     }
                     if (item is ClauseItem.Finish) break
-                    val text = (item as ClauseItem.Text).text
+                    var text = (item as ClauseItem.Text).text
+                    while (text.length < COALESCE_MIN_CHARS && clauseQueue.peek() is ClauseItem.Text) {
+                        val next = clauseQueue.poll() as? ClauseItem.Text ?: break
+                        text = "$text ${next.text}"
+                    }
                     synthesizeClauseStreaming(text)
                 }
             } catch (t: Throwable) {
@@ -598,7 +656,7 @@ class MediaPipeKokoroTtsEngine(
                     if (!trackStarted) {
                         stagedChunks.add(chunk)
                         stagedSamples += chunk.samples.size
-                        val minStartSamples = (chunk.sampleRateHz * MIN_START_JITTER_MS) / 1000
+                        val minStartSamples = (chunk.sampleRateHz.toLong() * startJitterBufferMs.coerceAtLeast(0)) / 1000L
                         if (stagedSamples >= minStartSamples || !isSynthesizing.get()) {
                             if (!startAndDrainStaged(chunk.sampleRateHz)) break
                         }
@@ -829,13 +887,15 @@ class MediaPipeKokoroTtsEngine(
     companion object {
         private const val TAG = "MediaPipeKokoroTts"
         private const val DEFAULT_SAMPLE_RATE_HZ = 24_000
-        private const val IDLE_UNLOAD_TIMEOUT_MS = 90_000L
+        private const val FOREGROUND_IDLE_UNLOAD_MS = 300_000L
+        private const val BACKGROUND_IDLE_UNLOAD_MS = 45_000L
+        private const val COALESCE_MIN_CHARS = 28
         private const val GPU_CACHE_DIR_NAME = "kokoro_litert_gpu_cache"
         private const val CPU_CACHE_DIR_NAME = "kokoro_litert_cpu_cache"
         private const val MAX_CLAUSE_QUEUE = 64
         private const val MAX_PCM_QUEUE = 32
         private const val PREBUFFER_MS = 100
-        private const val MIN_START_JITTER_MS = 950
+        private const val DEFAULT_START_JITTER_MS = 250
         private const val TAIL_CUSHION_MS = 80
         private const val SILENCE_THRESHOLD = 0.008f
         private const val LEAD_KEEP_MS = 25

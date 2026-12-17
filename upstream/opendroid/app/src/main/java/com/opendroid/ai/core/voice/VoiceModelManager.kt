@@ -253,7 +253,10 @@ open class VoiceModelManager(
         modelsRootDir.mkdirs()
         return runCatching {
             val assetBytes = ctx.assets.open("tts/lexicon-ame-custom.txt").use { it.readBytes() }
-            if (!target.exists() || target.length().toInt() != assetBytes.size) {
+            if (!target.exists() ||
+                target.length().toInt() != assetBytes.size ||
+                !target.readBytes().contentEquals(assetBytes)
+            ) {
                 target.writeBytes(assetBytes)
             }
             target

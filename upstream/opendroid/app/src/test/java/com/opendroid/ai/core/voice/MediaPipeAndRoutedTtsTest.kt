@@ -23,7 +23,7 @@ class MediaPipeAndRoutedTtsTest {
         val input = "Hi Zarro, I'm Ame. Zenro and Ame's game in America works well for Zarro's plan."
         val prepared = SpokenTextPreparer.applyKokoroCustomPronunciations(input)
         assertEquals(
-            "Hi Zah-roh, I'm Ah-meh. Zen-roh and Ah-meh's game in America works well for Zah-roh's plan.",
+            "Hi Zah-roo, I'm Ah-meh. Zen-roh and Ah-meh's game in America works well for Zah-roo's plan.",
             prepared
         )
     }
@@ -91,6 +91,18 @@ class MediaPipeAndRoutedTtsTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun adaptiveJitterDefaultAndTrimMemorySafeWhenIdle() {
+        val context = RuntimeEnvironment.getApplication()
+        val mgr = VoiceModelManager(modelsRootDir = Files.createTempDirectory("white3-trim-mem").toFile())
+        val engine = MediaPipeKokoroTtsEngine(context, mgr)
+        assertEquals(250, engine.startJitterBufferMs)
+        engine.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        engine.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        assertFalse(engine.isLoaded)
     }
 
     @Test

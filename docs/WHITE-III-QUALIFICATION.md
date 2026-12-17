@@ -61,15 +61,35 @@ Executed against the final `arm64-v8a` APK (`app-debug.apk`) with `kokoro_int8_g
 
 ---
 
-## 4. Software Regression & Artifact Receipts
+## 4. Software Regression & Artifact Receipts (Final Polish)
 
 - **Genesis Source Guard:** Updated `.github/scripts/verify-genesis-source.py` with WHITE III downstream paths (validated clean on committed tree).
-- **Full JUnit Suite (`:app:testDebugUnitTest`):** `tests=1545, failures=0, errors=0, skipped=1` (includes 5 new Robolectric unit tests in `MediaPipeAndRoutedTtsTest`; 1 platform-specific Linux test remains intentionally skipped on Windows).
+- **Full JUnit Suite (`:app:testDebugUnitTest`):** `tests=1546, failures=0, errors=0, skipped=1` (includes 6 Robolectric unit tests in `MediaPipeAndRoutedTtsTest`; 1 platform-specific Linux test remains intentionally skipped on Windows).
 - **Lint (`:app:lintDebug` & `:app:lintVitalRelease`):** Passed with **0** new issues (`warningsAsErrors = true`).
-- **Existing Hardware Voice Suite on S24 (`SherpaKokoroTtsInstrumentedTest`, `SherpaOnnxWakeEngineInstrumentedTest`, `SherpaOnnxSpeechEngineInstrumentedTest`):** `OK (5 tests)` in `30.896s`.
-- **`arm64-v8a` APK Receipts (both verified with `zipalign -c -P 16 -v 4`):**
-  - Debug APK: `app/build/outputs/apk/debug/app-debug.apk` (`126,495,387` bytes, SHA-256 `006AD6394788129F3D26A47CB5D47C15F66D94364A6C723FA95851E8FE3E1114`)
-  - Unsigned Release APK (R8 minified): `app/build/outputs/apk/release/app-release-unsigned.apk` (`97,951,049` bytes, SHA-256 `92023A3F6D1DE2E47533173D911E34EB34882D8C6497E92777C9F06C46DD4204`)
-- **Deferred / Unverified on Hardware:**
-  - Extended owner listening comparison & conversational 30-turn live acoustic session with physical microphone / long-duration thermal & battery drain logging (`White3` acoustic metrics above used offline Whisper ASR + `AudioTrack` output).
+- **Galaxy S24 Hardware Regression (`White3BenchmarkInstrumentedTest#verifyRoutedFlashFlowWithLiteRtGpuOnGalaxyS24`, `SherpaKokoroTtsInstrumentedTest`, `SherpaOnnxWakeEngineInstrumentedTest`, `SherpaOnnxSpeechEngineInstrumentedTest`):** `OK (6 tests)` in `57.228s` (with `underruns=0`, `abortMs=0`, Sherpa rollback `ok=true`).
+- **`arm64-v8a` APK Size Reduction & Receipts (16 KB `zipalign -c -P 16 -v 4` verified):**
+  - Excluded unused `libmediapipe_tasks_jni.so` (`17,020,632` B, used only by `AudioClassifier`/vision runners) in `app/build.gradle` while preserving `libmediapipe_tasks_audio_jni.so` for GPU Kokoro.
+  - Debug APK: `app/build/outputs/apk/debug/app-debug.apk` (**`108,538,438`** B, **`-17,956,949` B** / `-17.1 MiB`, SHA-256 `788088B4DB59151A89A8ACC58A18E88AEB6FFCAB1105A781BCACEF845617A755`)
+  - Unsigned Release APK (R8 minified): `app/build/outputs/apk/release/app-release-unsigned.apk` (**`80,927,992`** B, **`-17,023,057` B** / `-16.2 MiB`, SHA-256 `DA1DE9E25B25B43AFA6D4D488A4F90B3F3B2A3B51EAC0E56C1B47DB8CFF1E913`)
+
+---
+
+## 5. Final Polish Qualification (`benchmarkPolishMetricsOnGalaxyS24`)
+
+- **Prewarm & Adaptive Residency:**
+  - `OpenDroidApp` never initializes GPU TTS on app startup or during idle wake `STANDBY`.
+  - `AudioSessionCoordinator` triggers `ttsEngine.warmUp()` on voice capture / moving to `THINKING`, overlapping LLM generation (`900 ms` simulated overlap cut remaining load wait from `3,209 ms` to `2,311 ms`; subsequent turns `0 ms`).
+  - Foreground conversational TTL increased to `300 s` (`45 s` when `TRIM_MEMORY_UI_HIDDEN`; immediate idle unload on `TRIM_MEMORY_RUNNING_LOW+` via `OpenDroidApp.onTrimMemory`).
+- **Jitter-Buffer Policy Sweep (staggered 450 ms streaming clauses):**
+  - `short_lead` (`"Sure Zarro."` + `"Your afternoon schedule..."`): `0 ms → firstPlayMs=830, underruns=0`; `250 ms → firstPlayMs=989, underruns=0`; `500 ms → firstPlayMs=972, underruns=0`; `750 ms → firstPlayMs=1045, underruns=0`; `950 ms → firstPlayMs=2135, underruns=0`.
+  - `medium_lead`: all thresholds `0..950 ms` yielded `firstPlayMs=1006–1057, underruns=0`.
+  - Selected **`DEFAULT_START_JITTER_MS = 250 ms`** paired with producer short-clause coalescing (`COALESCE_MIN_CHARS = 28`), cutting short-lead latency by **`-1,146 ms`** vs `950 ms` with **`0` underruns**.
+- **Live Cloud AI Latency (`Google Gemini` `gemini-2.5-flash`, `INSTANT` profile, 3 live turns):**
+  - Turn 1–3: AI TTFT `949–1,512 ms`, first speakable clause `956–1,513 ms`, **end-to-end audible LiteRT GPU start `1,976–2,465 ms`**, `underruns=0`.
+- **12-Turn Sustained GPU Endurance:**
+  - Continuous 12 multi-clause turns: `firstPlayMs=994–1,138 ms`, `underruns=0` across all 12 turns, PSS stable (`631.6 → 626.9 MB`), native heap flat (`149.9 → 149.6 MB`), battery temp `32.6°C → 32.7°C` (`+0.1°C`), battery level flat (`44%`).
+- **Pronunciation Polish (`Zarro = Zaa - Roo`):**
+  - Updated [SpokenTextPreparer.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/SpokenTextPreparer.kt) (`Zarro` → `Zah-roo`) and [lexicon-ame-custom.txt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/assets/tts/lexicon-ame-custom.txt) (`zarro z ˈ ɑ ɹ u`) with byte-equality asset sync in [VoiceModelManager.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/VoiceModelManager.kt).
+- **Pending Owner Verification (Operation SYNC):**
+  - Consecutive live physical microphone conversations and owner listening approval for pronunciation (`Ame`, `Zarro` / `Zaa-Roo`, `Zenro`), natural pauses, and clarity before starting COGNITION.
   - Linux verification of the single skipped host unit test (carried from Genesis).
