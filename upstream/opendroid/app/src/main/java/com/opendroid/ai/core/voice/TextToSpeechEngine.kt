@@ -33,7 +33,8 @@ class TextToSpeechEngine(
     private val client: OkHttpClient = OkHttpClient(),
     private val elevenLabsBaseUrl: String = "https://api.elevenlabs.io",
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val kokoroTts: OfflineKokoroTtsPort? = null
+    private val kokoroTts: OfflineKokoroTtsPort? = null,
+    private val expressionAssetLibrary: ExpressionAssetLibrary? = null
 ) : TextToSpeech.OnInitListener, TextToSpeechPort {
 
     private var tts: TextToSpeech? = null
@@ -60,9 +61,8 @@ class TextToSpeechEngine(
         var routeDecided: Boolean = false,
         var useElevenLabs: Boolean = false,
         var useKokoro: Boolean = false,
-        var useSupertonicTags: Boolean = false,
-        var useChatterboxTags: Boolean = false,
         var finishedRequested: Boolean = false,
+        var streamedExpressionCount: Int = 0,
         val bufferedFallbackClauses: MutableList<String> = mutableListOf(),
         val pendingAndroidClauseIds: MutableSet<String> = mutableSetOf(),
         var androidClauseSeq: Int = 0
@@ -76,6 +76,12 @@ class TextToSpeechEngine(
     private var activePersonalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY
     @Volatile
     private var activeExpressiveness: Float = 0.65f
+    @Volatile
+    private var expressionModeOverride: WhiteExpressionMode? = null
+
+    override fun setExpressionModeOverride(mode: WhiteExpressionMode?) {
+        expressionModeOverride = mode
+    }
 
     override fun setDeliveryContext(
         emotion: TentativeEmotion,
@@ -258,10 +264,6 @@ class TextToSpeechEngine(
                     val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(prepared)
                     val wantElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
                         config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
-                        config.voiceOutputProvider != VoiceOutputProvider.CHATTERBOX_TURBO &&
-                        config.voiceOutputProvider != VoiceOutputProvider.KITTEN_FAST &&
-                        config.voiceOutputProvider != VoiceOutputProvider.SUPERTONIC_NEURAL &&
-                        config.voiceOutputProvider != VoiceOutputProvider.POCKET_NEURAL &&
                         config.elevenLabsApiKey.isNotEmpty()
                     val resolvedNeuralProfile = if (!wantElevenLabs && detectedLang == null) {
                         resolveNeuralProfileForTurn(config, overrideProfile = null)
@@ -286,8 +288,6 @@ class TextToSpeechEngine(
                         }
                         if (session != null) {
                             turn.useKokoro = true
-                            turn.useSupertonicTags = resolvedNeuralProfile.architecture == TtsModelArchitecture.SUPERTONIC_3
-                            turn.useChatterboxTags = resolvedNeuralProfile.architecture == TtsModelArchitecture.CHATTERBOX_TURBO
                             turn.kokoroSession = session
                         }
                     }
@@ -311,34 +311,40 @@ class TextToSpeechEngine(
             }
 
             if (directKokoroSession != null) {
-                val taggedOrPrepared = synchronized(streamLock) {
-                    when {
-                        turn.useChatterboxTags -> {
-                            ExpressiveSpeechRenderer.render(
-                                rawResponseText = clauseText,
-                                emotion = activeEmotion,
-                                personalityMode = activePersonalityMode,
-                                expressivenessIntensity = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
-                                forKokoroBackend = false,
-                                enableNativeExpressionTags = false,
-                                allowSustainedPhonemes = false,
-                                enableChatterboxTags = true
-                            ).normalizedSpokenText.ifBlank { prepared }
-                        }
-                        turn.useSupertonicTags -> {
-                            ExpressiveSpeechRenderer.render(
-                                rawResponseText = clauseText,
-                                emotion = activeEmotion,
-                                personalityMode = activePersonalityMode,
-                                expressivenessIntensity = activeExpressiveness,
-                                forKokoroBackend = false,
-                                enableNativeExpressionTags = true
-                            ).normalizedSpokenText.ifBlank { prepared }
-                        }
-                        else -> prepared
+                val effectiveMode = expressionModeOverride ?: if (config.personalityProfile.hybridExpressionsEnabled) {
+                    WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                } else {
+                    WhiteExpressionMode.ENHANCED_PROSODY
+                }
+                val canEmitExpression = synchronized(streamLock) {
+                    turn.streamedExpressionCount < EmotionalAudioComposer.MAX_EXPRESSIONS_PER_TURN
+                }
+                val clauseProfile = config.personalityProfile.copy(
+                    vocalExpressiveness = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
+                    hybridExpressionsEnabled = config.personalityProfile.hybridExpressionsEnabled && canEmitExpression
+                )
+                val clausePlan = EmotionalAudioComposer.composePlan(
+                    rawResponseText = clauseText,
+                    emotion = activeEmotion,
+                    personalityMode = activePersonalityMode,
+                    profileConfig = clauseProfile,
+                    mode = effectiveMode,
+                    capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(
+                        KokoroVoiceProfile.fromId(config.voiceProfileId),
+                        hybridExpressionsEnabled = effectiveMode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                    )
+                )
+                val emitted = EmotionalAudioComposer.streamPlanIntoSession(
+                    plan = clausePlan,
+                    session = directKokoroSession,
+                    assetLibrary = expressionAssetLibrary,
+                    isCancelled = { generation.get() != turn.speechGeneration }
+                )
+                if (emitted.isNotEmpty()) {
+                    synchronized(streamLock) {
+                        turn.streamedExpressionCount += emitted.size
                     }
                 }
-                directKokoroSession.enqueueClause(taggedOrPrepared)
             }
             val aClause = queueAndroidClause
             val aId = androidClauseId
@@ -521,9 +527,6 @@ class TextToSpeechEngine(
                 !isExplicitAndroidPreview &&
                 config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
                 config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
-                config.voiceOutputProvider != VoiceOutputProvider.KITTEN_FAST &&
-                config.voiceOutputProvider != VoiceOutputProvider.SUPERTONIC_NEURAL &&
-                config.voiceOutputProvider != VoiceOutputProvider.POCKET_NEURAL &&
                 apiKey.isNotEmpty()
 
             if (tryElevenLabs) {
@@ -543,20 +546,41 @@ class TextToSpeechEngine(
             }
 
             if (targetProfile != null && kokoroTts != null && generation.get() == speechGeneration) {
-                val capProfile = VoiceCapabilityRegistry.resolveForProfile(targetProfile)
+                val effectiveMode = expressionModeOverride ?: if (config.personalityProfile.hybridExpressionsEnabled) {
+                    WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                } else {
+                    WhiteExpressionMode.ENHANCED_PROSODY
+                }
+                val capProfile = VoiceCapabilityRegistry.resolveForProfile(
+                    profile = targetProfile,
+                    hybridExpressionsEnabled = effectiveMode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                )
+                val turnProfile = config.personalityProfile.copy(
+                    vocalExpressiveness = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f)
+                )
+                val compositionPlan = EmotionalAudioComposer.composePlan(
+                    rawResponseText = rawText,
+                    emotion = activeEmotion,
+                    personalityMode = activePersonalityMode,
+                    profileConfig = turnProfile,
+                    mode = effectiveMode,
+                    capabilityProfile = capProfile
+                )
                 val perfPlan = EmotionalPerformancePlanner.plan(
                     rawText = rawText,
                     emotion = activeEmotion,
                     personalityMode = activePersonalityMode,
-                    expressivenessIntensity = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
-                    capabilityProfile = capProfile
+                    expressivenessIntensity = turnProfile.vocalExpressiveness,
+                    capabilityProfile = capProfile,
+                    expressionMode = effectiveMode
                 )
-                val neuralText = perfPlan.spokenText.ifBlank { preparedText }
-                val effectiveSpeed = (config.ttsSpeechRate *
-                    config.personalityProfile.conversationalPacing.rateBias *
-                    perfPlan.recommendedRateMultiplier).coerceIn(0.75f, 1.30f)
-                val played = kokoroTts.speakStreamingForProfile(
-                    text = neuralText,
+                val rateBias = if (effectiveMode == WhiteExpressionMode.ORIGINAL_WHITE) {
+                    1.0f
+                } else {
+                    config.personalityProfile.conversationalPacing.rateBias * perfPlan.recommendedRateMultiplier
+                }
+                val effectiveSpeed = (config.ttsSpeechRate * rateBias).coerceIn(0.75f, 1.30f)
+                val session = kokoroTts.openStreamingSessionForProfile(
                     profile = targetProfile,
                     speed = effectiveSpeed
                 ) { _ ->
@@ -566,7 +590,20 @@ class TextToSpeechEngine(
                         }
                     }
                 }
-                if (played) return@launch
+                if (session != null) {
+                    EmotionalAudioComposer.streamPlanIntoSession(
+                        plan = compositionPlan,
+                        session = session,
+                        assetLibrary = expressionAssetLibrary,
+                        isCancelled = { generation.get() != speechGeneration }
+                    )
+                    if (generation.get() == speechGeneration) {
+                        session.finish()
+                    } else {
+                        session.abort()
+                    }
+                    return@launch
+                }
             }
 
             // Lazy-init local Android TTS only when needed, avoiding eager IPC binding at startup.
@@ -750,49 +787,9 @@ class TextToSpeechEngine(
         }
         val configured = KokoroVoiceProfile.fromId(config.voiceProfileId)
         val hasKokoro = tts.isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M)
-        val hasChatterbox = tts.isArchitectureAvailable(TtsModelArchitecture.CHATTERBOX_TURBO)
-        val hasKitten = tts.isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8)
-        val hasSupertonic = tts.isArchitectureAvailable(TtsModelArchitecture.SUPERTONIC_3)
-        val hasPocket = tts.isArchitectureAvailable(TtsModelArchitecture.POCKET_TTS)
         return when (config.voiceOutputProvider) {
-            VoiceOutputProvider.CHATTERBOX_TURBO -> when {
-                hasChatterbox -> if (configured.architecture == TtsModelArchitecture.CHATTERBOX_TURBO) configured else KokoroVoiceProfile.CHATTERBOX_AME_SYNTH
-                hasKokoro -> KokoroVoiceProfile.AME_WHITE
-                else -> null
-            }
-            VoiceOutputProvider.KITTEN_FAST -> when {
-                hasKitten -> if (configured.architecture == TtsModelArchitecture.KITTEN_V0_8) configured else KokoroVoiceProfile.AME_KITTEN_SPARK
-                hasKokoro -> KokoroVoiceProfile.AME_WHITE
-                else -> null
-            }
-            VoiceOutputProvider.SUPERTONIC_NEURAL -> when {
-                hasSupertonic -> if (configured.architecture == TtsModelArchitecture.SUPERTONIC_3) configured else KokoroVoiceProfile.SUPERTONIC_F1
-                hasKokoro -> KokoroVoiceProfile.AME_WHITE
-                else -> null
-            }
-            VoiceOutputProvider.POCKET_NEURAL -> when {
-                hasPocket -> if (configured.architecture == TtsModelArchitecture.POCKET_TTS) configured else KokoroVoiceProfile.POCKET_LOONA
-                hasKokoro -> KokoroVoiceProfile.AME_WHITE
-                else -> null
-            }
-            VoiceOutputProvider.KOKORO_NEURAL -> when {
-                hasKokoro -> if (configured.architecture == TtsModelArchitecture.KOKORO_82M) configured else KokoroVoiceProfile.AME_WHITE
-                else -> null
-            }
-            VoiceOutputProvider.AUTO -> when {
-                tts.isArchitectureAvailable(configured.architecture) -> configured
-                hasKokoro -> KokoroVoiceProfile.AME_WHITE
-                hasPocket -> KokoroVoiceProfile.POCKET_LOONA
-                hasSupertonic -> KokoroVoiceProfile.SUPERTONIC_F1
-                hasKitten -> KokoroVoiceProfile.AME_KITTEN_SPARK
-                else -> null
-            }
-            VoiceOutputProvider.ELEVENLABS -> when {
-                tts.isArchitectureAvailable(configured.architecture) -> configured
-                hasKokoro -> KokoroVoiceProfile.AME_WHITE
-                hasKitten -> KokoroVoiceProfile.AME_KITTEN_SPARK
-                else -> null
-            }
+            VoiceOutputProvider.KOKORO_NEURAL -> if (hasKokoro) configured else null
+            VoiceOutputProvider.AUTO, VoiceOutputProvider.ELEVENLABS -> if (hasKokoro) configured else null
             VoiceOutputProvider.LOCAL_ANDROID -> null
         }
     }

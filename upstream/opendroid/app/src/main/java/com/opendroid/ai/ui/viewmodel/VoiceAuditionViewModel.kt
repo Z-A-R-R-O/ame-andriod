@@ -4,6 +4,8 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opendroid.ai.core.personality.AmePersonalityMode
+import com.opendroid.ai.core.personality.PersonalityProfileConfig
+import com.opendroid.ai.core.personality.TentativeEmotion
 import com.opendroid.ai.core.voice.ActiveSpeechBackend
 import com.opendroid.ai.core.voice.AsrConfidenceLevel
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
@@ -11,7 +13,8 @@ import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.AuditionPrompt
 import com.opendroid.ai.core.voice.AuditionRating
 import com.opendroid.ai.core.voice.BlindAuditionSlot
-import com.opendroid.ai.core.voice.EmotionalPerformancePlanner
+import com.opendroid.ai.core.voice.ExpressionAssetLibrary
+import com.opendroid.ai.core.voice.ExpressionCategoryPreview
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
 import com.opendroid.ai.core.voice.RealMicAcceptancePrompt
@@ -21,11 +24,11 @@ import com.opendroid.ai.core.voice.SpeechUnderstandingEngine
 import com.opendroid.ai.core.voice.SpeechUnderstandingInput
 import com.opendroid.ai.core.voice.TtsModelArchitecture
 import com.opendroid.ai.core.voice.VoiceAuditionCatalog
-import com.opendroid.ai.core.voice.VoiceCapabilityRegistry
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceModelManager
 import com.opendroid.ai.core.voice.VoiceOutputProvider
+import com.opendroid.ai.core.voice.WhiteExpressionMode
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -66,7 +69,8 @@ class VoiceAuditionViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val voiceModelManager: VoiceModelManager,
     private val audioCoordinator: AudioSessionCoordinator,
-    private val routedSpeechEngine: RoutedSpeechRecognitionEngine
+    private val routedSpeechEngine: RoutedSpeechRecognitionEngine,
+    private val expressionAssetLibrary: ExpressionAssetLibrary
 ) : ViewModel() {
 
     val config: StateFlow<LLMConfig> = settingsRepository.llmConfig
@@ -120,6 +124,12 @@ class VoiceAuditionViewModel @Inject constructor(
     private val _liveMicError = MutableStateFlow<String?>(null)
     val liveMicError: StateFlow<String?> = _liveMicError.asStateFlow()
 
+    private val _selectedCategoryId = MutableStateFlow<String?>(null)
+    val selectedCategoryId: StateFlow<String?> = _selectedCategoryId.asStateFlow()
+
+    val assetCount: Int
+        get() = expressionAssetLibrary.listAssets().size
+
     private var activeDictationToken: Long? = null
     private var activeAuditionStartMs: Long = 0L
     private val understandingEngine = SpeechUnderstandingEngine()
@@ -147,19 +157,9 @@ class VoiceAuditionViewModel @Inject constructor(
             val hasKokoro = voiceModelManager.validateLiteRtGpuInstalled() is VoiceModelAvailability.Installed ||
                 voiceModelManager.validateLiteRtCpuInstalled() is VoiceModelAvailability.Installed ||
                 voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
-            val hasChatterbox = voiceModelManager.validateChatterboxInstalled() is VoiceModelAvailability.Installed
-            val hasPocket = voiceModelManager.validatePocketInstalled() is VoiceModelAvailability.Installed
-            val hasSupertonic = voiceModelManager.validateSupertonicInstalled() is VoiceModelAvailability.Installed
-            val hasKitten = voiceModelManager.validateKittenInstalled() is VoiceModelAvailability.Installed
 
             val available = VoiceAuditionCatalog.AUDITION_CANDIDATES.filter { profile ->
-                when (profile.architecture) {
-                    TtsModelArchitecture.KOKORO_82M -> hasKokoro
-                    TtsModelArchitecture.CHATTERBOX_TURBO -> hasChatterbox
-                    TtsModelArchitecture.POCKET_TTS -> hasPocket
-                    TtsModelArchitecture.SUPERTONIC_3 -> hasSupertonic
-                    TtsModelArchitecture.KITTEN_V0_8 -> hasKitten
-                }
+                profile.architecture == TtsModelArchitecture.KOKORO_82M && hasKokoro
             }
             _blindDeck.value = VoiceAuditionCatalog.buildBlindDeck(available, shuffleSeed = shuffleSeed)
         }
@@ -200,33 +200,72 @@ class VoiceAuditionViewModel @Inject constructor(
         _selectedMicPromptIndex.value = bounded
     }
 
+    fun updatePersonalityProfile(transform: (PersonalityProfileConfig) -> PersonalityProfileConfig) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { cur ->
+                val updated = transform(cur.personalityProfile)
+                cur.copy(
+                    personalityProfile = updated.copy(
+                        warmth = updated.warmth.coerceIn(0f, 1f),
+                        charm = updated.charm.coerceIn(0f, 1f),
+                        playfulness = updated.playfulness.coerceIn(0f, 1f),
+                        expressionIntensity = updated.expressionIntensity.coerceIn(0f, 1f),
+                        vocalExpressiveness = updated.vocalExpressiveness.coerceIn(0f, 1f),
+                        laughterFrequency = updated.laughterFrequency.coerceIn(0f, 1f)
+                    )
+                )
+            }
+        }
+    }
+
+    fun auditionCategoryPreview(preview: ExpressionCategoryPreview) {
+        _selectedCategoryId.value = preview.id
+        _customPromptText.value = ""
+        _auditionMode.value = preview.personalityMode
+        _activeAuditionCode.value = preview.id
+        activeAuditionStartMs = SystemClock.elapsedRealtime()
+        audioCoordinator.setSpeechDeliveryContext(
+            emotion = preview.emotion,
+            personalityMode = preview.personalityMode,
+            expressivenessIntensity = _auditionIntensity.value
+        )
+        audioCoordinator.setExpressionModeOverride(WhiteExpressionMode.WHITE_ALIVE_HYBRID)
+        audioCoordinator.previewLocalVoice(
+            voiceName = KokoroVoiceProfile.AME_WHITE.id,
+            sampleText = preview.samplePhrase
+        )
+    }
+
     fun auditionSlot(slot: BlindAuditionSlot) {
         if (_activeAuditionCode.value == slot.blindCode) {
-            audioCoordinator.stopSpeaking()
-            _activeAuditionCode.value = null
+            stopAudition()
             return
         }
         val phrase = _customPromptText.value.trim().ifEmpty { _selectedPrompt.value.text }
-        val textToSpeak = if (_useExpressiveRendering.value) {
-            val plan = EmotionalPerformancePlanner.plan(
-                rawText = phrase,
-                personalityMode = _auditionMode.value,
-                expressivenessIntensity = _auditionIntensity.value,
-                capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(slot.profile)
-            )
-            plan.spokenText.ifBlank { phrase }
-        } else {
-            phrase
-        }
         _activeAuditionCode.value = slot.blindCode
         activeAuditionStartMs = SystemClock.elapsedRealtime()
+        val emotion = when (_auditionMode.value) {
+            AmePersonalityMode.CARING -> TentativeEmotion.AFFECTIONATE
+            AmePersonalityMode.CELEBRATION -> TentativeEmotion.EXCITED
+            AmePersonalityMode.PLAYFUL -> TentativeEmotion.PLAYFUL
+            AmePersonalityMode.CALM -> TentativeEmotion.CALM
+            AmePersonalityMode.THOUGHTFUL -> TentativeEmotion.THOUGHTFUL
+            else -> TentativeEmotion.HAPPY
+        }
+        audioCoordinator.setSpeechDeliveryContext(
+            emotion = emotion,
+            personalityMode = _auditionMode.value,
+            expressivenessIntensity = _auditionIntensity.value
+        )
+        audioCoordinator.setExpressionModeOverride(slot.expressionMode)
         audioCoordinator.previewLocalVoice(
-            voiceName = slot.profile.speakerKey,
-            sampleText = textToSpeak
+            voiceName = slot.profile.id,
+            sampleText = phrase
         )
     }
 
     fun stopAudition() {
+        audioCoordinator.setExpressionModeOverride(null)
         audioCoordinator.stopSpeaking()
         _activeAuditionCode.value = null
     }
@@ -243,20 +282,19 @@ class VoiceAuditionViewModel @Inject constructor(
 
     fun applyChosenVoiceAsDefault(slot: BlindAuditionSlot) {
         viewModelScope.launch {
-            val nextProvider = when (slot.profile.architecture) {
-                TtsModelArchitecture.KOKORO_82M -> VoiceOutputProvider.KOKORO_NEURAL
-                TtsModelArchitecture.CHATTERBOX_TURBO -> VoiceOutputProvider.CHATTERBOX_TURBO
-                TtsModelArchitecture.POCKET_TTS -> VoiceOutputProvider.POCKET_NEURAL
-                TtsModelArchitecture.SUPERTONIC_3 -> VoiceOutputProvider.SUPERTONIC_NEURAL
-                TtsModelArchitecture.KITTEN_V0_8 -> VoiceOutputProvider.KITTEN_FAST
-            }
+            val nextProvider = VoiceOutputProvider.KOKORO_NEURAL
+            audioCoordinator.setExpressionModeOverride(null)
             settingsRepository.updateConfig { cur ->
                 cur.copy(
                     voiceOutputProvider = nextProvider,
-                    voiceProfileId = slot.profile.id
+                    voiceProfileId = slot.profile.id,
+                    personalityProfile = cur.personalityProfile.copy(
+                        hybridExpressionsEnabled = slot.expressionMode == WhiteExpressionMode.WHITE_ALIVE_HYBRID,
+                        naturalPausesEnabled = slot.expressionMode != WhiteExpressionMode.ORIGINAL_WHITE
+                    )
                 )
             }
-            _appliedStatusMessage.value = "Saved ${slot.profile.displayName} as your active voice."
+            _appliedStatusMessage.value = "Saved ${slot.profile.displayName} (${slot.expressionMode.label}) as active."
         }
     }
 

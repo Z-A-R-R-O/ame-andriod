@@ -253,11 +253,10 @@ class OperationWhite2Test {
         ) { ByteArrayInputStream(sample) }
         assertEquals(VadIntegrityResult.Valid, ok)
 
-        // Kitten voice presets preserve Kokoro Ame White default while offering fast Kitten v0.8 profiles
+        // Ame White remains the permanent signature Kokoro-82M voice in Project ALIVE
         assertEquals(KokoroVoiceProfile.AME_WHITE, KokoroVoiceProfile.DEFAULT)
         assertEquals(TtsModelArchitecture.KOKORO_82M, KokoroVoiceProfile.AME_WHITE.architecture)
-        assertEquals(TtsModelArchitecture.KITTEN_V0_8, KokoroVoiceProfile.AME_KITTEN_SPARK.architecture)
-        assertEquals(TtsModelArchitecture.KITTEN_V0_8, KokoroVoiceProfile.AME_KITTEN_CALM.architecture)
+        assertEquals(1, KokoroVoiceProfile.entries.size)
 
         // All-caps Zipformer transcript formatting preserves personal vocabulary
         assertEquals(

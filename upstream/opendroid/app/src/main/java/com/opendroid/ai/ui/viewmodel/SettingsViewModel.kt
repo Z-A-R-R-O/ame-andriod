@@ -176,26 +176,11 @@ class SettingsViewModel private constructor(
     val voiceDownloadProgress: StateFlow<VoiceDownloadProgress?> =
         voiceModelManager?.downloadProgress ?: MutableStateFlow(null)
 
-    val kittenVoiceAvailability: StateFlow<VoiceModelAvailability> =
-        voiceModelManager?.kittenAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
-
-    val kittenDownloadProgress: StateFlow<VoiceDownloadProgress?> =
-        voiceModelManager?.kittenDownloadProgress ?: MutableStateFlow(null)
-
     val liteRtGpuAvailability: StateFlow<VoiceModelAvailability> =
         voiceModelManager?.liteRtGpuAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
 
     val liteRtDownloadProgress: StateFlow<VoiceDownloadProgress?> =
         voiceModelManager?.liteRtDownloadProgress ?: MutableStateFlow(null)
-
-    val supertonicVoiceAvailability: StateFlow<VoiceModelAvailability> =
-        voiceModelManager?.supertonicAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
-
-    val pocketVoiceAvailability: StateFlow<VoiceModelAvailability> =
-        voiceModelManager?.pocketAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
-
-    val chatterboxVoiceAvailability: StateFlow<VoiceModelAvailability> =
-        voiceModelManager?.chatterboxAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
 
     private val _voiceModelError = MutableStateFlow<String?>(null)
     val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
@@ -1326,6 +1311,7 @@ class SettingsViewModel private constructor(
             expressivenessIntensity = profile.vocalExpressiveness,
             capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(activeProfile)
         )
+        audioCoordinator?.setExpressionModeOverride(null)
         audioCoordinator?.setSpeechDeliveryContext(
             emotion = if (profile.professionalMode) TentativeEmotion.FOCUSED else TentativeEmotion.HAPPY,
             personalityMode = mode,
@@ -1333,7 +1319,11 @@ class SettingsViewModel private constructor(
         )
         audioCoordinator?.previewLocalVoice(
             voiceName = _llmConfig.value.voiceProfileId,
-            sampleText = plan.spokenText.ifBlank { sample }
+            sampleText = if (profile.hybridExpressionsEnabled) {
+                "Hehe, ${plan.spokenText.ifBlank { sample }}"
+            } else {
+                plan.spokenText.ifBlank { sample }
+            }
         )
     }
 
@@ -1427,20 +1417,17 @@ class SettingsViewModel private constructor(
         _voiceModelError.value = null
     }
 
-    fun downloadKittenVoiceModel(consentConfirmed: Boolean) {
+    fun cleanupObsoleteVoiceModels(onResult: ((Long) -> Unit)? = null) {
         val mgr = voiceModelManager ?: return
-        _voiceModelError.value = null
         viewModelScope.launch(Dispatchers.IO) {
-            val res = mgr.downloadKittenModel(consentConfirmed)
-            if (res.isFailure) {
-                _voiceModelError.value = res.exceptionOrNull()?.message ?: "Kitten voice download failed"
+            val bytesFreed = mgr.cleanupObsoleteExperimentalModels()
+            mgr.refreshAvailability()
+            if (onResult != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(bytesFreed)
+                }
             }
         }
-    }
-
-    fun deleteKittenVoiceModel() {
-        voiceModelManager?.deleteKittenModel()
-        _voiceModelError.value = null
     }
 
     fun downloadLiteRtGpuVoiceModel(consentConfirmed: Boolean) {

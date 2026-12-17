@@ -27,53 +27,35 @@ class White4VoiceAndExpressionTest {
     }
 
     @Test
-    fun expressiveSpeechRendererEmitsNativeTagsOnlyWhenBackendSupportsThem() {
+    fun expressiveSpeechRendererPreventsDistortedKokoroTokensAndStripsMarkup() {
         val phrases = listOf(
-            "Hehe, you're really something, aren't you?" to "<laugh>",
-            "Awww... what happened?" to "<sigh>",
-            "Hmmmm... that's actually interesting." to "<breath>"
+            "Hehe, you're really something, aren't you?",
+            "Awwwwww... what happened?",
+            "Hmmmmmm... that's actually interesting."
         )
 
-        for ((raw, expectedTag) in phrases) {
+        for (raw in phrases) {
             val kokoroRendered = ExpressiveSpeechRenderer.render(
                 rawResponseText = raw,
                 emotion = TentativeEmotion.PLAYFUL,
                 personalityMode = AmePersonalityMode.PLAYFUL,
                 expressivenessIntensity = 0.75f,
                 forKokoroBackend = true,
-                enableNativeExpressionTags = false
+                expressionMode = WhiteExpressionMode.ENHANCED_PROSODY
             )
-            assertFalse(
-                "Kokoro must never receive raw native tag $expectedTag: ${kokoroRendered.normalizedSpokenText}",
-                kokoroRendered.normalizedSpokenText.contains(expectedTag)
-            )
+            assertFalse("Kokoro must never receive <laugh>", kokoroRendered.normalizedSpokenText.contains("<laugh>"))
+            assertFalse("Kokoro must never receive <sigh>", kokoroRendered.normalizedSpokenText.contains("<sigh>"))
+            assertFalse("Must avoid eSpeak 'I owe' Aaww distortion", kokoroRendered.normalizedSpokenText.contains("Aaww"))
+            assertFalse("Must avoid eSpeak 'Hello' Hmm-mm distortion", kokoroRendered.normalizedSpokenText.contains("Hmm-mm"))
             assertFalse(kokoroRendered.metadata.usedNativeExpressionTags)
             assertEquals(raw, kokoroRendered.displayedText)
-
-            val supertonicRendered = ExpressiveSpeechRenderer.render(
-                rawResponseText = raw,
-                emotion = TentativeEmotion.PLAYFUL,
-                personalityMode = AmePersonalityMode.PLAYFUL,
-                expressivenessIntensity = 0.75f,
-                forKokoroBackend = false,
-                enableNativeExpressionTags = true
-            )
-            assertTrue(
-                "Supertonic 3 should receive native tag $expectedTag: ${supertonicRendered.normalizedSpokenText}",
-                supertonicRendered.normalizedSpokenText.contains(expectedTag)
-            )
-            assertTrue(supertonicRendered.metadata.usedNativeExpressionTags)
-            assertEquals(raw, supertonicRendered.displayedText)
         }
     }
 
     @Test
     fun expressiveSpeechRendererStripsLeakedStageDirectionsFromBothPaths() {
         val raw = "[warm] (softly) <emotion tone=\"caring\">Awww... what happened?</emotion>"
-        val rendered = ExpressiveSpeechRenderer.render(
-            rawResponseText = raw,
-            enableNativeExpressionTags = false
-        )
+        val rendered = ExpressiveSpeechRenderer.render(rawResponseText = raw)
         assertFalse(rendered.displayedText.contains("[warm]"))
         assertFalse(rendered.displayedText.contains("(softly)"))
         assertFalse(rendered.displayedText.contains("<emotion"))
@@ -82,58 +64,46 @@ class White4VoiceAndExpressionTest {
     }
 
     @Test
-    fun supertonicModelValidationRejectsMissingAndCorruptedAndAcceptsExactSpec() {
-        val root = Files.createTempDirectory("white4-supertonic").toFile()
+    fun whiteAndLiteRtModelValidationRejectsMissingAndCorruptedDirectories() {
+        val root = Files.createTempDirectory("white4-kokoro").toFile()
         try {
             val mgr = VoiceModelManager(modelsRootDir = root)
-            assertEquals(VoiceModelAvailability.NotInstalled, mgr.validateSupertonicInstalled())
+            assertEquals(VoiceModelAvailability.NotInstalled, mgr.validateInstalled())
+            assertEquals(VoiceModelAvailability.NotInstalled, mgr.validateLiteRtGpuInstalled())
 
-            val modelDir = mgr.supertonicDirectory().apply { mkdirs() }
-            File(modelDir, "duration_predictor.int8.onnx").writeBytes(byteArrayOf(1, 2, 3))
-            val corrupted = mgr.validateSupertonicInstalled()
-            assertTrue("Expected Corrupted on incomplete dir, got $corrupted", corrupted is VoiceModelAvailability.Corrupted)
-
-            // Verify checksums map contains all 7 pinned Supertonic 3 artifacts
-            assertEquals(7, SupertonicModelSpec.CORE_FILES.size)
-            for ((name, pair) in SupertonicModelSpec.CORE_FILES) {
-                assertTrue("Expected positive byte size for $name", pair.first > 0L)
-                assertEquals("Expected SHA-256 hex for $name", 64, pair.second.length)
-            }
+            val modelDir = mgr.modelDirectory().apply { mkdirs() }
+            File(modelDir, "model.int8.onnx").writeBytes(byteArrayOf(1, 2, 3))
+            assertTrue(mgr.validateInstalled() is VoiceModelAvailability.Corrupted)
         } finally {
             root.deleteRecursively()
         }
     }
 
     @Test
-    fun blindAuditionDeckConcealsIdentitiesAndShufflesDeterministically() {
-        val candidates = listOf(
-            KokoroVoiceProfile.AME_WHITE,
-            KokoroVoiceProfile.SUPERTONIC_F1,
-            KokoroVoiceProfile.AME_KITTEN_SPARK
-        )
-        val deckA = VoiceAuditionCatalog.buildBlindDeck(candidates, shuffleSeed = 101)
-        val deckB = VoiceAuditionCatalog.buildBlindDeck(candidates, shuffleSeed = 101)
-        assertEquals(deckA.map { it.profile.id }, deckB.map { it.profile.id })
-        assertEquals(listOf("Voice A", "Voice B", "Voice C"), deckA.map { it.blindCode })
+    fun blindAuditionDeckComparesAllThreeWhiteModesDeterministically() {
+        val deckA = VoiceAuditionCatalog.buildBlindDeck(listOf(KokoroVoiceProfile.AME_WHITE), shuffleSeed = 101)
+        val deckB = VoiceAuditionCatalog.buildBlindDeck(listOf(KokoroVoiceProfile.AME_WHITE), shuffleSeed = 101)
+        assertEquals(deckA.map { it.expressionMode }, deckB.map { it.expressionMode })
+        assertEquals(listOf("Mix A", "Mix B", "Mix C"), deckA.map { it.blindCode })
+        assertEquals(WhiteExpressionMode.entries.toSet(), deckA.map { it.expressionMode }.toSet())
         assertEquals(1, deckA.count { it.supportsNativeTags })
+        assertEquals(12, VoiceAuditionCatalog.CATEGORY_PREVIEWS.size)
         assertEquals(42, VoiceAuditionCatalog.PROMPTS.size)
         assertEquals(50, VoiceAuditionCatalog.REAL_MIC_TEST_PROMPTS.size)
     }
 
     @Test
-    fun routedNeuralTtsRoutesSupertonicToSherpaWithoutInvokingLiteRt() {
+    fun routedNeuralTtsFallsBackCleanlyWhenNeitherLiteRtNorSherpaInstalled() {
         val context: Context = RuntimeEnvironment.getApplication()
-        val root = Files.createTempDirectory("white4-routed-supertonic").toFile()
+        val root = Files.createTempDirectory("white4-routed-kokoro").toFile()
         try {
             val mgr = VoiceModelManager(modelsRootDir = root)
             val liteRt = MediaPipeKokoroTtsEngine(context, mgr)
             val sherpa = SherpaKokoroTtsEngine(mgr)
             val routed = RoutedNeuralTtsEngine(liteRt, sherpa)
 
-            assertFalse(routed.isArchitectureAvailable(TtsModelArchitecture.SUPERTONIC_3))
-            assertTrue(sherpa.ensureLoaded(TtsModelArchitecture.SUPERTONIC_3).isFailure)
-            assertEquals(null, routed.openStreamingSessionForProfile(KokoroVoiceProfile.SUPERTONIC_F1, 0.96f, null) {})
-            // Even when unloading/routing, Kokoro AME_WHITE remains intact as default
+            assertFalse(routed.isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M))
+            assertEquals(null, routed.openStreamingSessionForProfile(KokoroVoiceProfile.AME_WHITE, 0.96f, null) {})
             assertEquals(KokoroVoiceProfile.AME_WHITE, KokoroVoiceProfile.DEFAULT)
         } finally {
             root.deleteRecursively()

@@ -54,7 +54,10 @@ class SettingsRepository internal constructor(
         providerCredentialStore: ProviderCredentialStore
     ) : this(context.dataStore, providerCredentialStore, runStartupMigration = true)
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
     private val llmConfigKey = stringPreferencesKey("llm_config")
 
     /** A UI-safe recovery signal; it never contains credential or ciphertext data. */
@@ -87,9 +90,15 @@ class SettingsRepository internal constructor(
      * input, never a runtime credential fallback.
      */
     private fun mergeSecretsForRead(persisted: LLMConfig): LLMConfig {
+        val normalizedProfileId = com.opendroid.ai.core.voice.KokoroVoiceProfile.fromId(persisted.voiceProfileId).id
+        val migrated = if (normalizedProfileId != persisted.voiceProfileId) {
+            persisted.copy(voiceProfileId = normalizedProfileId)
+        } else {
+            persisted
+        }
         val snapshot = (readCredentialSnapshot() as? CredentialSnapshotResult.Success)?.snapshot
-            ?: return persisted.copy(apiKeys = emptyMap(), elevenLabsApiKey = "")
-        return persisted.copy(
+            ?: return migrated.copy(apiKeys = emptyMap(), elevenLabsApiKey = "")
+        return migrated.copy(
             apiKeys = snapshot.providerApiKeys,
             elevenLabsApiKey = snapshot.elevenLabsApiKey.orEmpty()
         )

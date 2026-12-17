@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opendroid.ai.core.personality.AmePersonalityMode
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
+import com.opendroid.ai.core.voice.VoiceCapabilityRegistry
+import com.opendroid.ai.core.voice.WhiteExpressionMode
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.VoiceAuditionCatalog
@@ -87,6 +89,7 @@ fun VoiceAuditionScreen(
     val preferredWinnerCode by viewModel.preferredWinnerCode.collectAsState()
     val appliedStatusMessage by viewModel.appliedStatusMessage.collectAsState()
     val selectedMicPromptIndex by viewModel.selectedMicPromptIndex.collectAsState()
+    val selectedCategoryId by viewModel.selectedCategoryId.collectAsState()
     val isRecording by viewModel.isRecordingLiveMic.collectAsState()
     val livePartial by viewModel.liveMicPartial.collectAsState()
     val liveTrials by viewModel.liveMicTrials.collectAsState()
@@ -100,9 +103,9 @@ fun VoiceAuditionScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Voice Audition Studio", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        Text("Personality & Expression Studio", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                         Text(
-                            "Operation SOUL · 42 Expressive Samples & 50-Utterance Mic Lab",
+                            "Project ALIVE · White V · ${viewModel.assetCount} Curated Clips & 50-Mic Lab",
                             fontSize = 11.sp,
                             color = TextSecondary
                         )
@@ -140,7 +143,7 @@ fun VoiceAuditionScreen(
                     FilterChip(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        label = { Text("Blind Voice Audition (${VoiceAuditionCatalog.PROMPTS.size})") }
+                        label = { Text("Expression Studio (${VoiceAuditionCatalog.PROMPTS.size})") }
                     )
                     FilterChip(
                         selected = selectedTab == 1,
@@ -153,7 +156,41 @@ fun VoiceAuditionScreen(
             if (selectedTab == 0) {
                 item {
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
-                        Text("1. Choose Audition Phrase (${VoiceAuditionCatalog.PROMPTS.size} samples)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("1. Tap Any Emotional Expression to Hear It Live", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text(
+                            "Plays Ame White ALIVE Hybrid on 1 continuous 24 kHz GPU AudioTrack (${viewModel.assetCount} approved offline clips).",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            VoiceAuditionCatalog.CATEGORY_PREVIEWS.forEach { cat ->
+                                FilterChip(
+                                    selected = selectedCategoryId == cat.id || activeAuditionCode == cat.id,
+                                    onClick = { viewModel.auditionCategoryPreview(cat) },
+                                    label = { Text(cat.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        if (activeAuditionCode != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.stopAudition() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop Playback", tint = AccentRed, modifier = Modifier.size(16.dp))
+                                Text(" Emergency Stop Audio", color = AccentRed, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
+                        Text("2. 3-Way Comparison Phrase (${VoiceAuditionCatalog.PROMPTS.size} samples)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -269,6 +306,76 @@ fun VoiceAuditionScreen(
                                 color = AppTheme.colors.accentSuccess
                             )
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("3. Persistent Personality & Expression Controls", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        val pCfg = config.personalityProfile
+                        val studioSliders = listOf(
+                            Triple("Warmth", pCfg.warmth) { v: Float -> viewModel.updatePersonalityProfile { it.copy(warmth = v) } },
+                            Triple("Charm", pCfg.charm) { v: Float -> viewModel.updatePersonalityProfile { it.copy(charm = v) } },
+                            Triple("Playfulness", pCfg.playfulness) { v: Float -> viewModel.updatePersonalityProfile { it.copy(playfulness = v) } },
+                            Triple("Emotional Intensity", pCfg.expressionIntensity) { v: Float -> viewModel.updatePersonalityProfile { it.copy(expressionIntensity = v) } },
+                            Triple("Vocal Expressiveness", pCfg.vocalExpressiveness) { v: Float -> viewModel.updatePersonalityProfile { it.copy(vocalExpressiveness = v) } },
+                            Triple("Laughter Frequency", pCfg.laughterFrequency) { v: Float -> viewModel.updatePersonalityProfile { it.copy(laughterFrequency = v) } }
+                        )
+                        studioSliders.forEach { (title, currentVal, onChange) ->
+                            Text(
+                                text = "$title · ${(currentVal * 100).toInt()}%",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                            Slider(value = currentVal, onValueChange = onChange, valueRange = 0f..1f)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Hybrid Expression Assets", fontSize = 12.sp, color = TextPrimary)
+                            Switch(
+                                checked = pCfg.hybridExpressionsEnabled,
+                                onCheckedChange = { enabled -> viewModel.updatePersonalityProfile { it.copy(hybridExpressionsEnabled = enabled) } }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Natural Pauses & Breathing Gaps", fontSize = 12.sp, color = TextPrimary)
+                            Switch(
+                                checked = pCfg.naturalPausesEnabled,
+                                onCheckedChange = { enabled -> viewModel.updatePersonalityProfile { it.copy(naturalPausesEnabled = enabled) } }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Expressive Spelling in Chat", fontSize = 12.sp, color = TextPrimary)
+                            Switch(
+                                checked = pCfg.allowExpressiveSpelling,
+                                onCheckedChange = { enabled -> viewModel.updatePersonalityProfile { it.copy(allowExpressiveSpelling = enabled) } }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Contextual Adaptation", fontSize = 12.sp, color = TextPrimary)
+                            Switch(
+                                checked = pCfg.autoContextualAdaptation,
+                                onCheckedChange = { enabled -> viewModel.updatePersonalityProfile { it.copy(autoContextualAdaptation = enabled) } }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val cap = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID
+                        Text(
+                            text = "Honest Capability Tier: ${cap.honestyNote}",
+                            fontSize = 10.sp,
+                            color = TextSecondary
+                        )
                     }
                 }
 
@@ -291,13 +398,13 @@ fun VoiceAuditionScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (revealIdentities) "${slot.blindCode} · ${slot.profile.displayName}" else slot.blindCode,
+                                    text = if (revealIdentities) "${slot.blindCode} · ${slot.expressionMode.label}" else slot.blindCode,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = if (revealIdentities) slot.engineSummary else "Hidden identity · Tap Play to audition",
+                                    text = if (revealIdentities) slot.engineSummary else "Hidden mode (Original / Prosody / ALIVE) · Tap Play",
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )

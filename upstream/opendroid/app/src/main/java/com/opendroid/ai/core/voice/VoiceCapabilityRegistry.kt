@@ -26,6 +26,8 @@ enum class VoiceCapability(val label: String) {
 
 enum class CapabilitySupport(val badge: String) {
     NATIVELY_SUPPORTED("Native"),
+    VERIFIED_EXTENSION("Verified Extension"),
+    ASSET_BASED("Asset-Based"),
     EXPERIMENTALLY_SUPPORTED("Experimental"),
     APPROXIMATED("Approximated"),
     UNSUPPORTED("Unsupported")
@@ -105,101 +107,31 @@ object VoiceCapabilityRegistry {
         honestyNote = "Reliable CPU rollback fallback; supports custom IPA lexicon & speaking rate, but no native emotion conditioning."
     )
 
-    val POCKET_TTS_CPU = VoiceBackendCapabilityProfile(
-        backendId = "pocket_tts_int8",
-        displayName = "Kyutai Pocket TTS 100M (INT8)",
-        architecture = TtsModelArchitecture.POCKET_TTS,
-        license = "CC-BY-4.0 / Apache-2.0",
+    val WHITE_ALIVE_HYBRID = VoiceBackendCapabilityProfile(
+        backendId = "white_alive_hybrid",
+        displayName = "Ame White · ALIVE Hybrid",
+        architecture = TtsModelArchitecture.KOKORO_82M,
+        license = "Apache-2.0 / Curated Local Assets",
         capabilities = mapOf(
             VoiceCapability.NATURAL_SPEECH to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.NATIVE_LAUGHTER to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.NATIVE_GIGGLES to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.NATIVE_SIGHING to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.BREATHING to CapabilitySupport.APPROXIMATED,
+            VoiceCapability.NATIVE_LAUGHTER to CapabilitySupport.ASSET_BASED,
+            VoiceCapability.NATIVE_GIGGLES to CapabilitySupport.ASSET_BASED,
+            VoiceCapability.NATIVE_SIGHING to CapabilitySupport.ASSET_BASED,
+            VoiceCapability.BREATHING to CapabilitySupport.ASSET_BASED,
             VoiceCapability.SPEAKER_CONDITIONING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.EMOTION_CONDITIONING to CapabilitySupport.EXPERIMENTALLY_SUPPORTED,
+            VoiceCapability.EMOTION_CONDITIONING to CapabilitySupport.VERIFIED_EXTENSION,
             VoiceCapability.NATURAL_LANGUAGE_VOCAL_DIRECTION to CapabilitySupport.UNSUPPORTED,
             VoiceCapability.PHONEME_INPUT to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PHONEME_DURATION_CONTROL to CapabilitySupport.APPROXIMATED,
+            VoiceCapability.PHONEME_DURATION_CONTROL to CapabilitySupport.VERIFIED_EXTENSION,
             VoiceCapability.PITCH_CONTROL to CapabilitySupport.UNSUPPORTED,
             VoiceCapability.SPEAKING_RATE_CONTROL to CapabilitySupport.NATIVELY_SUPPORTED,
             VoiceCapability.STREAMING to CapabilitySupport.NATIVELY_SUPPORTED,
             VoiceCapability.CANCELLATION to CapabilitySupport.NATIVELY_SUPPORTED,
             VoiceCapability.OFFLINE_EXECUTION to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.HARDWARE_ACCELERATION to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.MULTILINGUAL_SYNTHESIS to CapabilitySupport.UNSUPPORTED
+            VoiceCapability.HARDWARE_ACCELERATION to CapabilitySupport.NATIVELY_SUPPORTED,
+            VoiceCapability.MULTILINGUAL_SYNTHESIS to CapabilitySupport.APPROXIMATED
         ),
-        honestyNote = "Zero-shot voice cloning from reference WAV; prosody follows text/punctuation cleanly but CPU first-audio is >1.5s on S24."
-    )
-
-    val SUPERTONIC_3_CPU = VoiceBackendCapabilityProfile(
-        backendId = "supertonic_3_int8",
-        displayName = "Supertonic 3 INT8",
-        architecture = TtsModelArchitecture.SUPERTONIC_3,
-        license = "OpenRAIL-M",
-        capabilities = mapOf(
-            VoiceCapability.NATURAL_SPEECH to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.NATIVE_LAUGHTER to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.NATIVE_GIGGLES to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.NATIVE_SIGHING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.BREATHING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.SPEAKER_CONDITIONING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.EMOTION_CONDITIONING to CapabilitySupport.EXPERIMENTALLY_SUPPORTED,
-            VoiceCapability.NATURAL_LANGUAGE_VOCAL_DIRECTION to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PHONEME_INPUT to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PHONEME_DURATION_CONTROL to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PITCH_CONTROL to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.SPEAKING_RATE_CONTROL to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.STREAMING to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.CANCELLATION to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.OFFLINE_EXECUTION to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.HARDWARE_ACCELERATION to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.MULTILINGUAL_SYNTHESIS to CapabilitySupport.EXPERIMENTALLY_SUPPORTED
-        ),
-        honestyNote = "Supports <laugh>/<sigh>/<breath> tokens natively, but sentence-level flow matching yields flat affect and >1.25s first-audio delay."
-    )
-
-    val CHATTERBOX_TURBO_CPU = VoiceBackendCapabilityProfile(
-        backendId = "chatterbox_turbo_onnx",
-        displayName = "Chatterbox Turbo (ONNX Android)",
-        architecture = TtsModelArchitecture.CHATTERBOX_TURBO,
-        license = "MIT",
-        capabilities = mapOf(
-            VoiceCapability.NATURAL_SPEECH to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.NATIVE_LAUGHTER to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.NATIVE_GIGGLES to CapabilitySupport.EXPERIMENTALLY_SUPPORTED,
-            VoiceCapability.NATIVE_SIGHING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.BREATHING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.SPEAKER_CONDITIONING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.EMOTION_CONDITIONING to CapabilitySupport.EXPERIMENTALLY_SUPPORTED,
-            VoiceCapability.NATURAL_LANGUAGE_VOCAL_DIRECTION to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PHONEME_INPUT to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PHONEME_DURATION_CONTROL to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.PITCH_CONTROL to CapabilitySupport.UNSUPPORTED,
-            VoiceCapability.SPEAKING_RATE_CONTROL to CapabilitySupport.APPROXIMATED,
-            VoiceCapability.STREAMING to CapabilitySupport.APPROXIMATED,
-            VoiceCapability.CANCELLATION to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.OFFLINE_EXECUTION to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.HARDWARE_ACCELERATION to CapabilitySupport.EXPERIMENTALLY_SUPPORTED,
-            VoiceCapability.MULTILINGUAL_SYNTHESIS to CapabilitySupport.UNSUPPORTED
-        ),
-        honestyNote = "ResembleAI Chatterbox Turbo (MIT) with native paralinguistic tokens ([laugh], [chuckle], [sigh], [gasp]) & clause pipelining; English-only, PyTorch PerTh watermarker unsupported on Android ONNX."
-    )
-
-    val KITTEN_V0_8_CPU = VoiceBackendCapabilityProfile(
-        backendId = "kitten_v0_8_int8",
-        displayName = "KittenTTS Nano v0.8 (INT8)",
-        architecture = TtsModelArchitecture.KITTEN_V0_8,
-        license = "Apache-2.0",
-        capabilities = mapOf(
-            VoiceCapability.NATURAL_SPEECH to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.SPEAKER_CONDITIONING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.SPEAKING_RATE_CONTROL to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.STREAMING to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.CANCELLATION to CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapability.OFFLINE_EXECUTION to CapabilitySupport.NATIVELY_SUPPORTED
-        ),
-        honestyNote = "Compact 30 MB English fallback; weaker expressive range and lower pronunciation fidelity than Kokoro."
+        honestyNote = "GPU-accelerated Kokoro White paired with curated offline White vocalization assets (laughter/chuckles/giggles/sighs/gasps/aww), calibrated speaking rate, and natural pauses on one continuous 24 kHz AudioTrack. Arbitrary pitch shifting remains unsupported."
     )
 
     val ANDROID_SYSTEM_TTS = VoiceBackendCapabilityProfile(
@@ -236,23 +168,21 @@ object VoiceCapabilityRegistry {
 
     fun resolveForProfile(
         profile: KokoroVoiceProfile?,
-        preferGpuKokoro: Boolean = true
-    ): VoiceBackendCapabilityProfile = when (profile?.architecture) {
-        TtsModelArchitecture.KOKORO_82M -> if (preferGpuKokoro) LITERT_KOKORO_GPU else SHERPA_KOKORO_CPU
-        TtsModelArchitecture.CHATTERBOX_TURBO -> CHATTERBOX_TURBO_CPU
-        TtsModelArchitecture.POCKET_TTS -> POCKET_TTS_CPU
-        TtsModelArchitecture.SUPERTONIC_3 -> SUPERTONIC_3_CPU
-        TtsModelArchitecture.KITTEN_V0_8 -> KITTEN_V0_8_CPU
-        null -> LITERT_KOKORO_GPU
+        preferGpuKokoro: Boolean = true,
+        hybridExpressionsEnabled: Boolean = true
+    ): VoiceBackendCapabilityProfile = when {
+        profile?.architecture == TtsModelArchitecture.KOKORO_82M || profile == null -> when {
+            hybridExpressionsEnabled && preferGpuKokoro -> WHITE_ALIVE_HYBRID
+            preferGpuKokoro -> LITERT_KOKORO_GPU
+            else -> SHERPA_KOKORO_CPU
+        }
+        else -> LITERT_KOKORO_GPU
     }
 
     fun allBackends(): List<VoiceBackendCapabilityProfile> = listOf(
+        WHITE_ALIVE_HYBRID,
         LITERT_KOKORO_GPU,
         SHERPA_KOKORO_CPU,
-        CHATTERBOX_TURBO_CPU,
-        POCKET_TTS_CPU,
-        SUPERTONIC_3_CPU,
-        KITTEN_V0_8_CPU,
         ANDROID_SYSTEM_TTS,
         ELEVENLABS_CLOUD
     )

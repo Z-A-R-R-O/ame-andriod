@@ -486,6 +486,8 @@ class MediaPipeKokoroTtsEngine(
 
     private sealed interface ClauseItem {
         data class Text(val text: String) : ClauseItem
+        data class PrecomputedPcm(val samples: FloatArray, val sampleRateHz: Int) : ClauseItem
+        data class Silence(val durationMs: Int) : ClauseItem
         data object Finish : ClauseItem
     }
 
@@ -529,6 +531,26 @@ class MediaPipeKokoroTtsEngine(
             pipelineTracer?.markClauseQueued()
             while (!stopped.get() && playbackGeneration.get() == sessionGen) {
                 if (clauseQueue.offer(ClauseItem.Text(cleaned), 50, TimeUnit.MILLISECONDS)) {
+                    break
+                }
+            }
+        }
+
+        override fun enqueuePrecomputedPcm(samples: FloatArray, sampleRateHz: Int) {
+            if (samples.isEmpty() || stopped.get() || finishedPushing.get()) return
+            pipelineTracer?.markClauseQueued()
+            while (!stopped.get() && playbackGeneration.get() == sessionGen) {
+                if (clauseQueue.offer(ClauseItem.PrecomputedPcm(samples, sampleRateHz), 50, TimeUnit.MILLISECONDS)) {
+                    break
+                }
+            }
+        }
+
+        override fun enqueueSilenceMs(durationMs: Int) {
+            val clamped = durationMs.coerceIn(20, 600)
+            if (stopped.get() || finishedPushing.get()) return
+            while (!stopped.get() && playbackGeneration.get() == sessionGen) {
+                if (clauseQueue.offer(ClauseItem.Silence(clamped), 50, TimeUnit.MILLISECONDS)) {
                     break
                 }
             }
@@ -591,6 +613,21 @@ class MediaPipeKokoroTtsEngine(
                         break
                     }
                     if (item is ClauseItem.Finish) break
+                    if (item is ClauseItem.PrecomputedPcm) {
+                        val targetRate = DEFAULT_SAMPLE_RATE_HZ
+                        val resampled = PcmAudioUtils.resampleLinear(item.samples, item.sampleRateHz, targetRate)
+                        val faded = PcmAudioUtils.applyRaisedCosineEdgeFades(resampled, targetRate, fadeMs = 12)
+                        if (faded.isNotEmpty()) {
+                            enqueuePcmSafely(PcmItem.Chunk(faded, targetRate))
+                        }
+                        continue
+                    }
+                    if (item is ClauseItem.Silence) {
+                        val targetRate = DEFAULT_SAMPLE_RATE_HZ
+                        val frames = ((targetRate.toLong() * item.durationMs) / 1000L).toInt().coerceAtLeast(1)
+                        enqueuePcmSafely(PcmItem.Chunk(FloatArray(frames), targetRate))
+                        continue
+                    }
                     var text = (item as ClauseItem.Text).text
                     while (text.length < COALESCE_MIN_CHARS && clauseQueue.peek() is ClauseItem.Text) {
                         val next = clauseQueue.poll() as? ClauseItem.Text ?: break

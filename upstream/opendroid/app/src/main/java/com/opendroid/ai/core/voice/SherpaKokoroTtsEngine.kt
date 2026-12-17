@@ -10,11 +10,8 @@ import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsKittenModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsPocketModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
@@ -23,8 +20,55 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
+
+/**
+ * Shared PCM helpers for inline ALIVE expression playback on 24 kHz AudioTrack sessions.
+ */
+internal object PcmAudioUtils {
+    fun applyRaisedCosineEdgeFades(
+        samples: FloatArray,
+        sampleRateHz: Int,
+        fadeMs: Int = 12
+    ): FloatArray {
+        if (samples.isEmpty() || sampleRateHz <= 0) return samples
+        val fadeSamples = ((sampleRateHz * fadeMs) / 1000).coerceAtMost(samples.size / 3)
+        if (fadeSamples <= 1) return samples
+        val out = samples.copyOf()
+        for (i in 0 until fadeSamples) {
+            val gain = 0.5f * (1f - cos((PI * (i + 1)) / fadeSamples).toFloat())
+            out[i] *= gain
+            val tailIdx = out.size - 1 - i
+            out[tailIdx] *= gain
+        }
+        return out
+    }
+
+    fun resampleLinear(
+        samples: FloatArray,
+        fromRateHz: Int,
+        toRateHz: Int
+    ): FloatArray {
+        if (samples.isEmpty() || fromRateHz <= 0 || toRateHz <= 0 || fromRateHz == toRateHz) {
+            return samples
+        }
+        val ratio = fromRateHz.toDouble() / toRateHz.toDouble()
+        val outLen = ((samples.size.toDouble() / ratio).toInt()).coerceAtLeast(1)
+        val out = FloatArray(outLen)
+        val maxIdx = samples.size - 1
+        for (i in 0 until outLen) {
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, maxIdx)
+            val idx1 = (idx0 + 1).coerceAtMost(maxIdx)
+            val frac = (srcPos - idx0).toFloat()
+            out[i] = samples[idx0] * (1f - frac) + samples[idx1] * frac
+        }
+        return out
+    }
+}
 
 /**
  * Incremental clause-streaming handle backed by a single persistent [AudioTrack] and
@@ -32,6 +76,10 @@ import kotlin.math.min
  */
 interface KokoroStreamSession {
     fun enqueueClause(text: String)
+    /** Schedules precomputed 24 kHz mono PCM (approved ALIVE vocalizations) inline on the same AudioTrack. */
+    fun enqueuePrecomputedPcm(samples: FloatArray, sampleRateHz: Int = 24_000) {}
+    /** Schedules a clean silent pause on the same continuous AudioTrack without tearing down playback. */
+    fun enqueueSilenceMs(durationMs: Int) {}
     fun finish()
     fun abort()
     fun awaitCompletion(timeoutMs: Long = 120_000L): Boolean
@@ -145,23 +193,11 @@ class SherpaKokoroTtsEngine(
         get() = cachedSampleRateHz
 
     override fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean =
-        when (architecture) {
-            TtsModelArchitecture.KOKORO_82M ->
-                voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
-            TtsModelArchitecture.KITTEN_V0_8 ->
-                voiceModelManager.validateKittenInstalled() is VoiceModelAvailability.Installed
-            TtsModelArchitecture.SUPERTONIC_3 ->
-                voiceModelManager.validateSupertonicInstalled() is VoiceModelAvailability.Installed
-            TtsModelArchitecture.POCKET_TTS ->
-                voiceModelManager.validatePocketInstalled() is VoiceModelAvailability.Installed
-            TtsModelArchitecture.CHATTERBOX_TURBO -> false
-        }
+        architecture == TtsModelArchitecture.KOKORO_82M &&
+            voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
 
     override fun isModelAvailable(): Boolean =
-        isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M) ||
-            isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8) ||
-            isArchitectureAvailable(TtsModelArchitecture.SUPERTONIC_3) ||
-            isArchitectureAvailable(TtsModelArchitecture.POCKET_TTS)
+        isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M)
 
     override fun warmUp(architecture: TtsModelArchitecture) {
         if (isArchitectureAvailable(architecture)) {
@@ -172,13 +208,10 @@ class SherpaKokoroTtsEngine(
     fun ensureLoaded(architecture: TtsModelArchitecture = TtsModelArchitecture.KOKORO_82M): Result<Unit> {
         cancelIdleUnloadTimer()
         synchronized(engineLock) {
-            val availability = when (architecture) {
-                TtsModelArchitecture.KOKORO_82M -> voiceModelManager.validateInstalled()
-                TtsModelArchitecture.KITTEN_V0_8 -> voiceModelManager.validateKittenInstalled()
-                TtsModelArchitecture.SUPERTONIC_3 -> voiceModelManager.validateSupertonicInstalled()
-                TtsModelArchitecture.POCKET_TTS -> voiceModelManager.validatePocketInstalled()
-                TtsModelArchitecture.CHATTERBOX_TURBO -> VoiceModelAvailability.NotInstalled
+            if (architecture != TtsModelArchitecture.KOKORO_82M) {
+                return Result.failure(IllegalArgumentException("Unsupported production architecture: ${architecture.name}"))
             }
+            val availability = voiceModelManager.validateInstalled()
             if (availability !is VoiceModelAvailability.Installed) {
                 return Result.failure(IllegalStateException("${architecture.name} voice model is not installed ($availability)"))
             }
@@ -196,67 +229,21 @@ class SherpaKokoroTtsEngine(
             return try {
                 val lexiconFiles = voiceModelManager.resolveLexiconPaths(dir)
 
-                val modelConfig = when (architecture) {
-                    TtsModelArchitecture.KOKORO_82M -> OfflineTtsModelConfig(
-                        kokoro = OfflineTtsKokoroModelConfig(
-                            model = File(dir, "model.int8.onnx").absolutePath,
-                            voices = File(dir, "voices.bin").absolutePath,
-                            tokens = File(dir, "tokens.txt").absolutePath,
-                            dataDir = File(dir, "espeak-ng-data").absolutePath,
-                            lexicon = lexiconFiles,
-                            lang = "en",
-                            dictDir = "",
-                            lengthScale = 1.0f
-                        ),
-                        numThreads = optimalThreadCount(),
-                        debug = false,
-                        provider = "cpu"
-                    )
-                    TtsModelArchitecture.KITTEN_V0_8 -> OfflineTtsModelConfig(
-                        kitten = OfflineTtsKittenModelConfig(
-                            model = File(dir, "model.int8.onnx").absolutePath,
-                            voices = File(dir, "voices.bin").absolutePath,
-                            tokens = File(dir, "tokens.txt").absolutePath,
-                            dataDir = "",
-                            lengthScale = 1.0f,
-                            lexicon = lexiconFiles
-                        ),
-                        numThreads = optimalThreadCount(),
-                        debug = false,
-                        provider = "cpu"
-                    )
-                    TtsModelArchitecture.SUPERTONIC_3 -> OfflineTtsModelConfig(
-                        supertonic = OfflineTtsSupertonicModelConfig(
-                            durationPredictor = File(dir, "duration_predictor.int8.onnx").absolutePath,
-                            textEncoder = File(dir, "text_encoder.int8.onnx").absolutePath,
-                            vectorEstimator = File(dir, "vector_estimator.int8.onnx").absolutePath,
-                            vocoder = File(dir, "vocoder.int8.onnx").absolutePath,
-                            ttsJson = File(dir, "tts.json").absolutePath,
-                            unicodeIndexer = File(dir, "unicode_indexer.bin").absolutePath,
-                            voiceStyle = File(dir, "voice.bin").absolutePath
-                        ),
-                        numThreads = optimalThreadCount(),
-                        debug = false,
-                        provider = "cpu"
-                    )
-                    TtsModelArchitecture.POCKET_TTS -> OfflineTtsModelConfig(
-                        pocket = OfflineTtsPocketModelConfig(
-                            lmFlow = File(dir, "lm_flow.int8.onnx").absolutePath,
-                            lmMain = File(dir, "lm_main.int8.onnx").absolutePath,
-                            encoder = File(dir, "encoder.onnx").absolutePath,
-                            decoder = File(dir, "decoder.int8.onnx").absolutePath,
-                            textConditioner = File(dir, "text_conditioner.onnx").absolutePath,
-                            vocabJson = File(dir, "vocab.json").absolutePath,
-                            tokenScoresJson = File(dir, "token_scores.json").absolutePath,
-                            voiceEmbeddingCacheCapacity = 8
-                        ),
-                        numThreads = optimalThreadCount(),
-                        debug = false,
-                        provider = "cpu"
-                    )
-                    TtsModelArchitecture.CHATTERBOX_TURBO ->
-                        throw IllegalArgumentException("Chatterbox Turbo runs via ChatterboxTurboTtsEngine")
-                }
+                val modelConfig = OfflineTtsModelConfig(
+                    kokoro = OfflineTtsKokoroModelConfig(
+                        model = File(dir, "model.int8.onnx").absolutePath,
+                        voices = File(dir, "voices.bin").absolutePath,
+                        tokens = File(dir, "tokens.txt").absolutePath,
+                        dataDir = File(dir, "espeak-ng-data").absolutePath,
+                        lexicon = lexiconFiles,
+                        lang = "en",
+                        dictDir = "",
+                        lengthScale = 1.0f
+                    ),
+                    numThreads = optimalThreadCount(),
+                    debug = false,
+                    provider = "cpu"
+                )
                 val config = OfflineTtsConfig(
                     model = modelConfig,
                     ruleFsts = "",
@@ -299,31 +286,11 @@ class SherpaKokoroTtsEngine(
                 val engine = offlineTts ?: return Result.failure(IllegalStateException("OfflineTts unavailable"))
 
                 val t0 = SystemClock.elapsedRealtime()
-                val genConfig = when (architecture) {
-                    TtsModelArchitecture.SUPERTONIC_3 -> GenerationConfig(
-                        silenceScale = DEFAULT_SILENCE_SCALE,
-                        speed = speed.coerceIn(0.6f, 1.5f),
-                        sid = speakerId,
-                        numSteps = SupertonicModelSpec.DEFAULT_NUM_STEPS,
-                        extra = mapOf("lang" to "en")
-                    )
-                    TtsModelArchitecture.POCKET_TTS -> {
-                        val ref = voiceModelManager.resolvePocketReferenceAudio(speakerId)
-                        GenerationConfig(
-                            silenceScale = DEFAULT_SILENCE_SCALE,
-                            speed = speed.coerceIn(0.6f, 1.5f),
-                            sid = speakerId,
-                            referenceAudio = ref?.first ?: FloatArray(0),
-                            referenceSampleRate = ref?.second ?: 24_000,
-                            numSteps = PocketModelSpec.DEFAULT_NUM_STEPS
-                        )
-                    }
-                    else -> GenerationConfig(
-                        silenceScale = DEFAULT_SILENCE_SCALE,
-                        speed = speed.coerceIn(0.6f, 1.5f),
-                        sid = speakerId
-                    )
-                }
+                val genConfig = GenerationConfig(
+                    silenceScale = DEFAULT_SILENCE_SCALE,
+                    speed = speed.coerceIn(0.6f, 1.5f),
+                    sid = speakerId
+                )
                 val generated = engine.generateWithConfig(text, genConfig)
                 val synthMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
                 val samples = generated.samples
@@ -395,8 +362,6 @@ class SherpaKokoroTtsEngine(
 
         val sr = if (loadedArchitecture == architecture && cachedSampleRateHz > 0) {
             cachedSampleRateHz
-        } else if (architecture == TtsModelArchitecture.SUPERTONIC_3) {
-            44_100
         } else {
             DEFAULT_SAMPLE_RATE_HZ
         }
@@ -557,6 +522,8 @@ class SherpaKokoroTtsEngine(
 
     private sealed interface ClauseMessage {
         data class Text(val text: String) : ClauseMessage
+        data class PrecomputedPcm(val samples: FloatArray, val sampleRateHz: Int) : ClauseMessage
+        data class Silence(val durationMs: Int) : ClauseMessage
         data object EndOfStream : ClauseMessage
     }
 
@@ -606,6 +573,27 @@ class SherpaKokoroTtsEngine(
             }
         }
 
+        override fun enqueuePrecomputedPcm(samples: FloatArray, sampleRateHz: Int) {
+            if (samples.isEmpty() || finishedFlag.get() || generation.get() != myGen) return
+            pipelineTracer?.markClauseQueued()
+            activeClauses.incrementAndGet()
+            while (generation.get() == myGen && !finishedFlag.get()) {
+                if (clauseQueue.offer(ClauseMessage.PrecomputedPcm(samples, sampleRateHz), 50, TimeUnit.MILLISECONDS)) {
+                    return
+                }
+            }
+        }
+
+        override fun enqueueSilenceMs(durationMs: Int) {
+            val clamped = durationMs.coerceIn(20, 600)
+            if (finishedFlag.get() || generation.get() != myGen) return
+            while (generation.get() == myGen && !finishedFlag.get()) {
+                if (clauseQueue.offer(ClauseMessage.Silence(clamped), 50, TimeUnit.MILLISECONDS)) {
+                    return
+                }
+            }
+        }
+
         override fun finish() {
             if (finishedFlag.compareAndSet(false, true)) {
                 clauseQueue.offer(ClauseMessage.EndOfStream)
@@ -646,37 +634,35 @@ class SherpaKokoroTtsEngine(
                         return
                     }
 
-                    val genConfig = when (architecture) {
-                        TtsModelArchitecture.SUPERTONIC_3 -> GenerationConfig(
-                            silenceScale = DEFAULT_SILENCE_SCALE,
-                            speed = clampedSpeed,
-                            sid = speakerId,
-                            numSteps = SupertonicModelSpec.DEFAULT_NUM_STEPS,
-                            extra = mapOf("lang" to "en")
-                        )
-                        TtsModelArchitecture.POCKET_TTS -> {
-                            val ref = voiceModelManager.resolvePocketReferenceAudio(speakerId)
-                            GenerationConfig(
-                                silenceScale = DEFAULT_SILENCE_SCALE,
-                                speed = clampedSpeed,
-                                sid = speakerId,
-                                referenceAudio = ref?.first ?: FloatArray(0),
-                                referenceSampleRate = ref?.second ?: 24_000,
-                                numSteps = PocketModelSpec.DEFAULT_NUM_STEPS
-                            )
-                        }
-                        else -> GenerationConfig(
-                            silenceScale = DEFAULT_SILENCE_SCALE,
-                            speed = clampedSpeed,
-                            sid = speakerId
-                        )
-                    }
+                    val genConfig = GenerationConfig(
+                        silenceScale = DEFAULT_SILENCE_SCALE,
+                        speed = clampedSpeed,
+                        sid = speakerId
+                    )
                     var firstChunkEmitted = false
                     var clauseIndex = 0
 
                     while (generation.get() == myGen) {
                         val msg = clauseQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
                         if (msg === ClauseMessage.EndOfStream) break
+                        if (msg is ClauseMessage.PrecomputedPcm) {
+                            val resampled = PcmAudioUtils.resampleLinear(msg.samples, msg.sampleRateHz, sampleRate)
+                            val faded = PcmAudioUtils.applyRaisedCosineEdgeFades(resampled, sampleRate, fadeMs = 12)
+                            if (faded.isNotEmpty()) {
+                                if (!firstChunkEmitted) {
+                                    firstChunkEmitted = true
+                                    pipelineTracer?.markFirstGeneratedAudio()
+                                }
+                                enqueuePcmSafely(PcmPacket.Samples(faded, isClauseTail = true))
+                            }
+                            clauseIndex += 1
+                            continue
+                        }
+                        if (msg is ClauseMessage.Silence) {
+                            val frames = ((sampleRate.toLong() * msg.durationMs) / 1000L).toInt().coerceAtLeast(1)
+                            enqueuePcmSafely(PcmPacket.Samples(FloatArray(frames), isClauseTail = false))
+                            continue
+                        }
                         val text = (msg as ClauseMessage.Text).text
                         var pendingChunk: FloatArray? = null
 

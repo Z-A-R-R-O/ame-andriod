@@ -1,6 +1,12 @@
 package com.opendroid.ai.core.voice
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /**
  * User-configurable speech recognition routing policy.
@@ -88,19 +94,42 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
     }
 }
 
+
 /**
  * Voice output provider routing options.
+ * Production Project ALIVE retains only Ame White (LiteRT GPU FP16 / Sherpa CPU fallback),
+ * Android device multilingual fallback, and optional user-configured ElevenLabs Cloud.
  */
-@Serializable
+@Serializable(with = VoiceOutputProviderSerializer::class)
 enum class VoiceOutputProvider(val label: String) {
-    AUTO("Auto (Ame White Offline)"),
-    CHATTERBOX_TURBO("Chatterbox Turbo (Expressive Neural)"),
-    KITTEN_FAST("Ame Quick (Kitten v0.8 Fast)"),
-    SUPERTONIC_NEURAL("Supertonic 3 (Expressive Tags)"),
-    POCKET_NEURAL("Pocket TTS (Zero-Shot Conditioning)"),
+    AUTO("Automatic (Ame White GPU)"),
     KOKORO_NEURAL("Ame White (Kokoro Neural)"),
     LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")
+}
+
+/**
+ * Safe settings migration serializer: maps removed experimental providers (`KITTEN_FAST`,
+ * `SUPERTONIC_NEURAL`, `POCKET_NEURAL`, `CHATTERBOX_TURBO`) cleanly back to `AUTO`.
+ */
+object VoiceOutputProviderSerializer : KSerializer<VoiceOutputProvider> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("VoiceOutputProvider", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: VoiceOutputProvider) {
+        encoder.encodeString(value.name)
+    }
+
+    override fun deserialize(decoder: Decoder): VoiceOutputProvider {
+        val raw = runCatching { decoder.decodeString() }.getOrDefault("AUTO")
+        return when (raw) {
+            "AUTO" -> VoiceOutputProvider.AUTO
+            "KOKORO_NEURAL" -> VoiceOutputProvider.KOKORO_NEURAL
+            "LOCAL_ANDROID" -> VoiceOutputProvider.LOCAL_ANDROID
+            "ELEVENLABS" -> VoiceOutputProvider.ELEVENLABS
+            else -> VoiceOutputProvider.AUTO
+        }
+    }
 }
 
 /**

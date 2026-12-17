@@ -1,5 +1,8 @@
 package com.opendroid.ai.core.voice
 
+import com.opendroid.ai.core.personality.AmePersonalityMode
+import com.opendroid.ai.core.personality.TentativeEmotion
+
 /**
  * Curated prompt bank, blind audition deck, and HEAR II 50-utterance real-mic acceptance sheet
  * for Operation SOUL (BLOOM II x WHITE IV x HEAR II).
@@ -20,9 +23,19 @@ data class RealMicAcceptancePrompt(
 data class BlindAuditionSlot(
     val blindCode: String,
     val profile: KokoroVoiceProfile,
+    val expressionMode: WhiteExpressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID,
     val engineSummary: String,
     val capabilityHonestyNote: String,
     val supportsNativeTags: Boolean
+)
+
+data class ExpressionCategoryPreview(
+    val id: String,
+    val label: String,
+    val samplePhrase: String,
+    val emotion: TentativeEmotion,
+    val personalityMode: AmePersonalityMode,
+    val eventType: ExpressionEventType?
 )
 
 data class AuditionRating(
@@ -145,47 +158,41 @@ object VoiceAuditionCatalog {
         RealMicAcceptancePrompt("rm_50", "Explicit Correction", "No Ame, I said Zarro not Zara.")
     )
 
+    val CATEGORY_PREVIEWS: List<ExpressionCategoryPreview> = listOf(
+        ExpressionCategoryPreview("cat_aww", "Aww", "Awwwwww! Thank youuuu, Zarrooo!", TentativeEmotion.AFFECTIONATE, AmePersonalityMode.EVERYDAY, ExpressionEventType.AWW),
+        ExpressionCategoryPreview("cat_giggle", "Giggle", "Hehehe... that's so cuteeee!", TentativeEmotion.AMUSEMENT, AmePersonalityMode.PLAYFUL, ExpressionEventType.GIGGLE),
+        ExpressionCategoryPreview("cat_laugh", "Laugh", "Hahahaha! Okay, that was actually funny.", TentativeEmotion.EXCITED, AmePersonalityMode.PLAYFUL, ExpressionEventType.LAUGH),
+        ExpressionCategoryPreview("cat_chuckle", "Chuckle", "[chuckle] Haha, you're really something!", TentativeEmotion.PLAYFUL, AmePersonalityMode.PLAYFUL, ExpressionEventType.CHUCKLE),
+        ExpressionCategoryPreview("cat_gasp", "Huh / Gasp", "[gasp] Waittt... really?!", TentativeEmotion.SURPRISE, AmePersonalityMode.CURIOUS, ExpressionEventType.GASP),
+        ExpressionCategoryPreview("cat_groan", "Groan", "[groan] Ughhh, that bug took forever!", TentativeEmotion.FRUSTRATED, AmePersonalityMode.EVERYDAY, ExpressionEventType.GROAN),
+        ExpressionCategoryPreview("cat_sigh", "Sigh", "[sigh] Awwww... you've had a long day.", TentativeEmotion.CONCERN, AmePersonalityMode.CARING, ExpressionEventType.SIGH),
+        ExpressionCategoryPreview("cat_hmm", "Hmm", "Hmmmmmm... waittt, let me think.", TentativeEmotion.THOUGHTFUL, AmePersonalityMode.THOUGHTFUL, ExpressionEventType.HUM),
+        ExpressionCategoryPreview("cat_gratitude", "Gratitude", "Thank youuuu! That's really sweet of you, Zarro.", TentativeEmotion.GRATITUDE, AmePersonalityMode.CARING, ExpressionEventType.AWW),
+        ExpressionCategoryPreview("cat_celebration", "Celebration", "Hahahaha! Yessssss! We finally did it!", TentativeEmotion.EXCITED, AmePersonalityMode.CELEBRATION, ExpressionEventType.LAUGH),
+        ExpressionCategoryPreview("cat_comfort", "Comfort", "[sigh] I'm right here with you, Zarro. Take your time.", TentativeEmotion.SAD, AmePersonalityMode.CARING, ExpressionEventType.SIGH),
+        ExpressionCategoryPreview("cat_normal", "Normal", "Everything is ready on your Galaxy S24 whenever you need me.", TentativeEmotion.FOCUSED, AmePersonalityMode.FOCUSED, null)
+    )
+
     val AUDITION_CANDIDATES: List<KokoroVoiceProfile> = listOf(
-        KokoroVoiceProfile.AME_WHITE,
-        KokoroVoiceProfile.CHATTERBOX_AME_SYNTH,
-        KokoroVoiceProfile.CHATTERBOX_BRIA,
-        KokoroVoiceProfile.CHATTERBOX_C3,
-        KokoroVoiceProfile.AF_BELLA,
-        KokoroVoiceProfile.AF_SARAH,
-        KokoroVoiceProfile.AF_NICOLE,
-        KokoroVoiceProfile.BF_EMMA,
-        KokoroVoiceProfile.POCKET_BRIA,
-        KokoroVoiceProfile.POCKET_LOONA,
-        KokoroVoiceProfile.POCKET_AME_SYNTH,
-        KokoroVoiceProfile.SUPERTONIC_F1,
-        KokoroVoiceProfile.SUPERTONIC_F2,
-        KokoroVoiceProfile.SUPERTONIC_F3,
-        KokoroVoiceProfile.SUPERTONIC_F4,
-        KokoroVoiceProfile.AME_KITTEN_SPARK,
-        KokoroVoiceProfile.AME_KITTEN_CALM
+        KokoroVoiceProfile.AME_WHITE
     )
 
     fun buildBlindDeck(
         installedProfiles: List<KokoroVoiceProfile>,
         shuffleSeed: Int = 42
     ): List<BlindAuditionSlot> {
-        val shuffled = installedProfiles.shuffled(kotlin.random.Random(shuffleSeed))
-        return shuffled.mapIndexed { idx, profile ->
+        val baseProfile = installedProfiles.firstOrNull() ?: return emptyList()
+        val modes = WhiteExpressionMode.entries.shuffled(kotlin.random.Random(shuffleSeed))
+        val capNote = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID.honestyNote
+        return modes.mapIndexed { idx, mode ->
             val letter = ('A' + idx).toString()
-            val cap = VoiceCapabilityRegistry.resolveForProfile(profile)
-            val summary = when (profile.architecture) {
-                TtsModelArchitecture.KOKORO_82M -> "Kokoro-82M (${profile.speakerKey})"
-                TtsModelArchitecture.CHATTERBOX_TURBO -> "Chatterbox Turbo (${profile.speakerKey}, native [laugh]/[chuckle]/[sigh])"
-                TtsModelArchitecture.POCKET_TTS -> "Pocket TTS 100M (${profile.speakerKey}, zero-shot)"
-                TtsModelArchitecture.SUPERTONIC_3 -> "Supertonic 3 (${profile.speakerKey}, native <laugh>/<sigh>)"
-                TtsModelArchitecture.KITTEN_V0_8 -> "KittenTTS Nano (${profile.speakerKey})"
-            }
             BlindAuditionSlot(
-                blindCode = "Voice $letter",
-                profile = profile,
-                engineSummary = summary,
-                capabilityHonestyNote = cap.honestyNote,
-                supportsNativeTags = cap.supportsNatively(VoiceCapability.NATIVE_LAUGHTER)
+                blindCode = "Mix $letter",
+                profile = baseProfile,
+                expressionMode = mode,
+                engineSummary = "${mode.label} · ${mode.subtitle}",
+                capabilityHonestyNote = capNote,
+                supportsNativeTags = mode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
             )
         }
     }

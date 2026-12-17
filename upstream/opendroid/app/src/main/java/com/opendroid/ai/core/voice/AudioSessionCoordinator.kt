@@ -506,6 +506,10 @@ class AudioSessionCoordinator(
         )
     }
 
+    fun setExpressionModeOverride(mode: WhiteExpressionMode?) {
+        ttsEngine.setExpressionModeOverride(mode)
+    }
+
     /**
      * Speaks a strictly offline local voice preview through the coordinator so wake detection
      * stays paused and Emergency Stop / Stop Speaking cancel the preview immediately.

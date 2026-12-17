@@ -83,14 +83,11 @@ object EmotionalPerformancePlanner {
         emotion: TentativeEmotion = TentativeEmotion.NEUTRAL,
         personalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY,
         expressivenessIntensity: Float = 0.70f,
-        capabilityProfile: VoiceBackendCapabilityProfile = VoiceCapabilityRegistry.LITERT_KOKORO_GPU,
-        reactionPlan: EmotionalReactionPlan? = null
+        capabilityProfile: VoiceBackendCapabilityProfile = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID,
+        reactionPlan: EmotionalReactionPlan? = null,
+        expressionMode: WhiteExpressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID
     ): VoicePerformancePlan {
         val clampedIntensity = expressivenessIntensity.coerceIn(0f, 1f)
-        val isChatterbox = capabilityProfile.architecture == TtsModelArchitecture.CHATTERBOX_TURBO
-        val enableSupertonicTags = capabilityProfile.architecture == TtsModelArchitecture.SUPERTONIC_3 &&
-            (capabilityProfile.supportsNatively(VoiceCapability.NATIVE_LAUGHTER) ||
-                capabilityProfile.supportsNatively(VoiceCapability.NATIVE_SIGHING))
         val forKokoro = capabilityProfile.architecture == TtsModelArchitecture.KOKORO_82M
 
         val rendered = ExpressiveSpeechRenderer.render(
@@ -99,9 +96,8 @@ object EmotionalPerformancePlanner {
             personalityMode = personalityMode,
             expressivenessIntensity = clampedIntensity,
             forKokoroBackend = forKokoro,
-            enableNativeExpressionTags = enableSupertonicTags,
-            allowSustainedPhonemes = !isChatterbox,
-            enableChatterboxTags = isChatterbox
+            allowSustainedPhonemes = expressionMode != WhiteExpressionMode.ORIGINAL_WHITE,
+            expressionMode = expressionMode
         )
 
         val clauses = SherpaKokoroTtsEngine.splitIntoSpokenSentences(rendered.normalizedSpokenText)
@@ -143,13 +139,15 @@ object EmotionalPerformancePlanner {
         emotion: TentativeEmotion = TentativeEmotion.NEUTRAL,
         personalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY,
         expressivenessIntensity: Float = 0.70f,
-        capabilityProfile: VoiceBackendCapabilityProfile = VoiceCapabilityRegistry.LITERT_KOKORO_GPU
+        capabilityProfile: VoiceBackendCapabilityProfile = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID,
+        expressionMode: WhiteExpressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID
     ): VoicePerformancePlan = plan(
         rawText = rawClauseText,
         emotion = emotion,
         personalityMode = personalityMode,
         expressivenessIntensity = expressivenessIntensity,
-        capabilityProfile = capabilityProfile
+        capabilityProfile = capabilityProfile,
+        expressionMode = expressionMode
     )
 
     private fun buildSegment(

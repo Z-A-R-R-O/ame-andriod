@@ -185,7 +185,7 @@ class BloomPersonalityAndEmotionTest {
         val targetPhrases = listOf(
             "Heyyy, Zarrooo!" to "Zah-roo",
             "Awww, what happened?" to "Aww,",
-            "Hmmmm, let me think." to "Hmm,",
+            "Hmmmm, let me think." to "Mm,",
             "Yessss! We finally did it!" to "Yes!",
             "Ohhh, now I understand." to "Oh,",
             "Hehe, really?" to "Hehe,",

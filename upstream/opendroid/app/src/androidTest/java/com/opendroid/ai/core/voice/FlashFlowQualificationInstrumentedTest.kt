@@ -133,7 +133,6 @@ class FlashFlowQualificationInstrumentedTest {
         val voiceMgr = VoiceModelManager(context).apply { refreshAvailability() }
         assertTrue(speechMgr.validateInstalledModel(SpeechModelId.ZIPFORMER_STREAMING_EN) is SpeechModelAvailability.Installed)
         assertTrue(speechMgr.validateInstalledModel(SpeechModelId.OMNILINGUAL_300M_INT8) is SpeechModelAvailability.Installed)
-        assertTrue(voiceMgr.validateKittenInstalled() is VoiceModelAvailability.Installed)
         assertTrue(voiceMgr.validateInstalled() is VoiceModelAvailability.Installed)
 
         val enPcm = readWav16k(testAssets.open("asr_eval/en_02.wav").readBytes())
@@ -147,7 +146,7 @@ class FlashFlowQualificationInstrumentedTest {
         val tracer = VoicePipelineTracer()
         val ttsEngine = SherpaKokoroTtsEngine(voiceMgr, pipelineTracer = tracer)
 
-        assertTrue(ttsEngine.ensureLoaded(TtsModelArchitecture.KITTEN_V0_8).isSuccess)
+        assertTrue(ttsEngine.ensureLoaded(TtsModelArchitecture.KOKORO_82M).isSuccess)
 
         // Lightweight loopback SSE server exercising real OkHttp + SseStreamHelper without unit-test deps.
         val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -198,11 +197,9 @@ class FlashFlowQualificationInstrumentedTest {
                     3 -> Triple(taPcm, "ta", "நினை")
                     else -> Triple(enPcm, "en", "calendar")
                 }
-                val profile = if (turn <= 20) KokoroVoiceProfile.AME_KITTEN_SPARK else KokoroVoiceProfile.AME_WHITE
-                if (turn == 1 || turn == 21) {
-                    // Warm up target TTS engine cleanly before turn timer (mirrors coordinator warmUp() on mic activation)
-                    val targetArch = if (turn <= 20) TtsModelArchitecture.KITTEN_V0_8 else TtsModelArchitecture.KOKORO_82M
-                    assertTrue(ttsEngine.ensureLoaded(targetArch).isSuccess)
+                val profile = KokoroVoiceProfile.AME_WHITE
+                if (turn == 1) {
+                    assertTrue(ttsEngine.ensureLoaded(TtsModelArchitecture.KOKORO_82M).isSuccess)
                 }
 
                 val turnId = tracer.beginTurn(fromWake = false)
@@ -277,7 +274,7 @@ class FlashFlowQualificationInstrumentedTest {
 
             // Also measure 10 realistic live-streaming EN turns (32ms chunks denoised + Zipformer-decoded AS user speaks before endpoint)
             omnilingual.unload()
-            assertTrue(ttsEngine.ensureLoaded(TtsModelArchitecture.KITTEN_V0_8).isSuccess)
+            assertTrue(ttsEngine.ensureLoaded(TtsModelArchitecture.KOKORO_82M).isSuccess)
             val enEndpointToPlayMs = mutableListOf<Long>()
             val enEndpointAsrMs = mutableListOf<Long>()
             val chunkSamples = 512 // 32ms frame @ 16kHz matching LiveMicSource
@@ -309,7 +306,7 @@ class FlashFlowQualificationInstrumentedTest {
 
                 val segmenter = SpokenClauseSegmenter()
                 val session = ttsEngine.openStreamingSessionForProfile(
-                    profile = KokoroVoiceProfile.AME_KITTEN_SPARK,
+                    profile = KokoroVoiceProfile.AME_WHITE,
                     speed = KokoroModelSpec.DEFAULT_SPEED,
                     onCompleted = {}
                 )!!

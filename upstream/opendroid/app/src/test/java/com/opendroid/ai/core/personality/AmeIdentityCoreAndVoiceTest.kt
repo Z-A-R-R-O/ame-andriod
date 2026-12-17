@@ -174,7 +174,7 @@ class AmeIdentityCoreAndVoiceTest {
         assertEquals("ame_white", defaultCfg.voiceProfileId)
         assertEquals(KokoroVoiceProfile.AME_WHITE, KokoroVoiceProfile.fromId(defaultCfg.voiceProfileId))
         assertEquals(3, KokoroVoiceProfile.AME_WHITE.speakerId)
-        assertEquals(2, KokoroVoiceProfile.AF_BELLA.speakerId)
+        assertEquals("af_heart", KokoroVoiceProfile.AME_WHITE.speakerKey)
         assertEquals(0.96f, defaultCfg.ttsSpeechRate, 0.001f)
 
         val tempRoot = Files.createTempDirectory("ame-kokoro-test").toFile()

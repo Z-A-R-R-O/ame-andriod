@@ -160,6 +160,7 @@ interface TextToSpeechPort {
         personalityMode: com.opendroid.ai.core.personality.AmePersonalityMode = com.opendroid.ai.core.personality.AmePersonalityMode.EVERYDAY,
         expressivenessIntensity: Float = 0.65f
     ) {}
+    fun setExpressionModeOverride(mode: WhiteExpressionMode?) {}
     fun speak(text: String, utteranceId: String = java.util.UUID.randomUUID().toString()): String
     fun beginSpeechStream(utteranceId: String = java.util.UUID.randomUUID().toString()): Boolean = true
     fun enqueueSpeechClause(utteranceId: String, clauseText: String) {}

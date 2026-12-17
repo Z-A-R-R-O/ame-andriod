@@ -21,8 +21,8 @@ import com.opendroid.ai.core.voice.AudioAmplitudeMonitor
 import com.opendroid.ai.core.voice.AudioFocusController
 import com.opendroid.ai.core.voice.AudioRouteMonitor
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
-import com.opendroid.ai.core.voice.ChatterboxTurboTtsEngine
 import com.opendroid.ai.core.voice.CloudWhisperSpeechProvider
+import com.opendroid.ai.core.voice.ExpressionAssetLibrary
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.LocalWhisperSpeechProvider
 import com.opendroid.ai.core.voice.MediaPipeKokoroTtsEngine
@@ -323,12 +323,14 @@ object AppModule {
             voiceModelManager = voiceModelManager,
             pipelineTracer = pipelineTracer
         ),
-        configFlow = settingsRepository.llmConfig,
-        chatterboxEngine = ChatterboxTurboTtsEngine(
-            voiceModelManager = voiceModelManager,
-            pipelineTracer = pipelineTracer
-        )
+        configFlow = settingsRepository.llmConfig
     )
+
+    @Provides
+    @Singleton
+    fun provideExpressionAssetLibrary(
+        @ApplicationContext context: Context
+    ): ExpressionAssetLibrary = ExpressionAssetLibrary(context)
 
     @Provides
     @Singleton
@@ -336,12 +338,14 @@ object AppModule {
         @ApplicationContext context: Context,
         settingsRepository: SettingsRepository,
         okHttpClient: OkHttpClient,
-        kokoroTts: OfflineKokoroTtsPort
+        kokoroTts: OfflineKokoroTtsPort,
+        expressionAssetLibrary: ExpressionAssetLibrary
     ): TextToSpeechPort = TextToSpeechEngine(
         context = context,
         settingsRepository = settingsRepository,
         client = okHttpClient,
-        kokoroTts = kokoroTts
+        kokoroTts = kokoroTts,
+        expressionAssetLibrary = expressionAssetLibrary
     )
 
     @Provides

@@ -169,6 +169,9 @@ data class PersonalityProfileConfig(
     val warmth: Float = 0.80f,
     val charm: Float = 0.74f,
     val vocalExpressiveness: Float = 0.72f,
+    val laughterFrequency: Float = 0.65f,
+    val naturalPausesEnabled: Boolean = true,
+    val hybridExpressionsEnabled: Boolean = true,
     val conversationalPacing: ConversationalPacing = ConversationalPacing.BALANCED,
     val expressionPreset: ExpressionPresetProfile = ExpressionPresetProfile.NATURAL,
     val responseLengthPreference: ResponseLengthPreference = ResponseLengthPreference.BALANCED,
@@ -187,6 +190,11 @@ data class PersonalityProfileConfig(
         warmth = preset.warmth,
         charm = preset.charm,
         vocalExpressiveness = preset.vocalExpressiveness,
+        laughterFrequency = when (preset) {
+            ExpressionPresetProfile.SUBTLE -> 0.25f
+            ExpressionPresetProfile.NATURAL -> 0.65f
+            ExpressionPresetProfile.HIGHLY_EXPRESSIVE -> 0.90f
+        },
         allowExpressiveSpelling = preset.allowExpressiveSpelling
     )
 }

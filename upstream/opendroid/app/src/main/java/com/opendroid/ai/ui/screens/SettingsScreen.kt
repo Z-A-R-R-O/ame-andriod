@@ -52,7 +52,6 @@ import com.opendroid.ai.data.models.OllamaTimeout
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
-import com.opendroid.ai.core.voice.KittenModelSpec
 import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroModelSpec
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
@@ -157,13 +156,8 @@ fun SettingsScreen(
     val speechModelError by viewModel.speechModelError.collectAsState()
     val voiceModelAvailability by viewModel.voiceModelAvailability.collectAsState()
     val voiceDownloadProgress by viewModel.voiceDownloadProgress.collectAsState()
-    val kittenVoiceAvailability by viewModel.kittenVoiceAvailability.collectAsState()
-    val kittenDownloadProgress by viewModel.kittenDownloadProgress.collectAsState()
     val liteRtGpuAvailability by viewModel.liteRtGpuAvailability.collectAsState()
     val liteRtDownloadProgress by viewModel.liteRtDownloadProgress.collectAsState()
-    val supertonicVoiceAvailability by viewModel.supertonicVoiceAvailability.collectAsState()
-    val pocketVoiceAvailability by viewModel.pocketVoiceAvailability.collectAsState()
-    val chatterboxVoiceAvailability by viewModel.chatterboxVoiceAvailability.collectAsState()
     val voiceModelError by viewModel.voiceModelError.collectAsState()
     val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
@@ -2276,13 +2270,13 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Voice Audition Studio (Dev)",
+                                text = "Personality & Expression Studio (Dev)",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AccentCyan
                             )
                             Text(
-                                text = "Blind Kokoro vs Supertonic 3 (<laugh>/<sigh>) comparison & HEAR II live mic tester",
+                                text = "White vs Prosody vs ALIVE Hybrid expression previews, sliders & HEAR II mic lab",
                                 fontSize = 11.sp,
                                 color = TextSecondary
                             )
@@ -2307,12 +2301,10 @@ fun SettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        var showAdvancedVoice by remember { mutableStateOf(false) }
+                        var cleanupStatusMessage by remember { mutableStateOf<String?>(null) }
                         val isKokoroReady = voiceModelAvailability is VoiceModelAvailability.Installed
                         val isLiteRtGpuReady = liteRtGpuAvailability is VoiceModelAvailability.Installed
-                        val isKittenReady = kittenVoiceAvailability is VoiceModelAvailability.Installed
-                        val isSupertonicReady = supertonicVoiceAvailability is VoiceModelAvailability.Installed
-                        val isPocketReady = pocketVoiceAvailability is VoiceModelAvailability.Installed
-                        val isChatterboxReady = chatterboxVoiceAvailability is VoiceModelAvailability.Installed
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2320,19 +2312,156 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Ame Signature Voice · Ame White",
+                                    text = "Voice · Ame White",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "${KokoroModelSpec.DISPLAY_NAME} · ${KokoroModelSpec.LICENSE}",
+                                    text = if (isLiteRtGpuReady) {
+                                        "Engine: Automatic (GPU Accelerated · ALIVE Hybrid)"
+                                    } else {
+                                        "Engine: CPU Fallback (${KokoroModelSpec.DISPLAY_NAME})"
+                                    },
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )
                             }
+                            val previewingWhite = previewingVoiceKey == KokoroVoiceProfile.AME_WHITE.id
+                            if (isKokoroReady || isLiteRtGpuReady) {
+                                TextButton(
+                                    onClick = {
+                                        if (previewingWhite) viewModel.stopVoicePreview()
+                                        else viewModel.previewVoiceOption(KokoroVoiceProfile.AME_WHITE.id)
+                                    }
+                                ) {
+                                    Text(
+                                        text = if (previewingWhite) "Stop" else "Preview",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AccentCyan
+                                    )
+                                }
+                            }
+                        }
+
+                        // Simple Everyday Expression Preset + Hybrid Toggle
+                        Text(
+                            text = "Expression Style",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ExpressionPresetProfile.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = config.personalityProfile.expressionPreset == preset,
+                                    onClick = { viewModel.applyExpressionPreset(preset) },
+                                    label = { Text(preset.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "White ALIVE Expressions",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Blends offline White laughs, giggles, sighs & pauses seamlessly on 1 stream",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.personalityProfile.hybridExpressionsEnabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.updatePersonalityProfile {
+                                        it.copy(hybridExpressionsEnabled = enabled)
+                                    }
+                                }
+                            )
+                        }
+
+                        // Speech Pace at top level
+                        Text(
+                            text = "Speech Pace · ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = config.ttsSpeechRate,
+                            onValueChange = { viewModel.updateTtsSpeechRate(it) },
+                            valueRange = 0.75f..1.30f
+                        )
+
+                        // Collapsible Advanced Controls (Downloads, CPU Fallback, Cleanup, Device Fallback)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showAdvancedVoice = !showAdvancedVoice }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = when (voiceModelAvailability) {
+                                text = if (showAdvancedVoice) "Hide Advanced Voice & Storage" else "Advanced Voice & Storage",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AccentCyan
+                            )
+                            Icon(
+                                imageVector = if (showAdvancedVoice) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Toggle Advanced Voice",
+                                tint = AccentCyan
+                            )
+                        }
+                        if (showAdvancedVoice) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Expression Asset Library · 19 Offline Clips",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = cleanupStatusMessage ?: "Free unused pre-ALIVE experimental model weights if present",
+                                        fontSize = 11.sp,
+                                        color = TextSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        viewModel.cleanupObsoleteVoiceModels { bytesFreed ->
+                                            val mb = bytesFreed / (1024.0 * 1024.0)
+                                            cleanupStatusMessage = if (bytesFreed > 0L) {
+                                                String.format(Locale.US, "Freed %.1f MB unused models", mb)
+                                            } else {
+                                                "Storage already clean"
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text("Clean Storage", color = AccentCyan, fontSize = 11.sp)
+                                }
+                            }
+                            Text(
+                                text = "CPU Fallback: " + when (voiceModelAvailability) {
                                     is VoiceModelAvailability.Installed -> "Offline Ready"
                                     is VoiceModelAvailability.Corrupted -> "Needs Repair"
                                     VoiceModelAvailability.NotInstalled -> "Not Installed"
@@ -2341,7 +2470,6 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Medium,
                                 color = if (isKokoroReady) AppTheme.colors.accentSuccess else TextSecondary
                             )
-                        }
 
                         if (voiceDownloadProgress != null) {
                             val prog = voiceDownloadProgress!!
@@ -2452,48 +2580,9 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Compact Fast Neural Voice Engine (KittenTTS Nano v0.8 INT8, ~30 MB)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(DarkSurface)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Fast Neural Voice · KittenTTS v0.8",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = "${KittenModelSpec.LICENSE} · ~30 MB · ~2x real-time on S24",
-                                    fontSize = 11.sp,
-                                    color = TextSecondary
-                                )
-                            }
-                            if (kittenDownloadProgress != null) {
-                                val kp = kittenDownloadProgress!!
-                                TextButton(onClick = { viewModel.cancelKokoroVoiceDownload() }) {
-                                    Text("${(kp.fraction * 100).toInt()}% Cancel", color = AccentRed, fontSize = 11.sp)
-                                }
-                            } else if (!isKittenReady) {
-                                TextButton(onClick = { viewModel.downloadKittenVoiceModel(consentConfirmed = true) }) {
-                                    Text("Download (30 MB)", color = AccentCyan, fontSize = 11.sp)
-                                }
-                            } else {
-                                TextButton(onClick = { viewModel.deleteKittenVoiceModel() }) {
-                                    Text("Remove", color = AccentRed, fontSize = 11.sp)
-                                }
-                            }
-                        }
-
-                        // Neural Voice Presets (Kokoro Ame White + Kitten v0.8 Spark/Calm/Soft)
+                        // Ame White Signature Voice Profile
                         Text(
-                            text = "Signature Voice Presets",
+                            text = "Signature Voice Profile",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = TextSecondary
@@ -2501,13 +2590,7 @@ fun SettingsScreen(
                         KokoroVoiceProfile.entries.forEach { profile ->
                             val selected = config.voiceProfileId == profile.id
                             val previewing = previewingVoiceKey == profile.id
-                            val profileReady = when (profile.architecture) {
-                                TtsModelArchitecture.KOKORO_82M -> isKokoroReady || isLiteRtGpuReady
-                                TtsModelArchitecture.CHATTERBOX_TURBO -> isChatterboxReady
-                                TtsModelArchitecture.KITTEN_V0_8 -> isKittenReady
-                                TtsModelArchitecture.SUPERTONIC_3 -> isSupertonicReady
-                                TtsModelArchitecture.POCKET_TTS -> isPocketReady
-                            }
+                            val profileReady = isKokoroReady || isLiteRtGpuReady
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2608,6 +2691,7 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -3503,12 +3587,8 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(
-                                    VoiceOutputProvider.AUTO to "Auto",
+                                    VoiceOutputProvider.AUTO to "Auto (White GPU)",
                                     VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
-                                    VoiceOutputProvider.CHATTERBOX_TURBO to "Chatterbox",
-                                    VoiceOutputProvider.POCKET_NEURAL to "Pocket 100M",
-                                    VoiceOutputProvider.SUPERTONIC_NEURAL to "Supertonic 3",
-                                    VoiceOutputProvider.KITTEN_FAST to "Quick",
                                     VoiceOutputProvider.LOCAL_ANDROID to "Device",
                                     VoiceOutputProvider.ELEVENLABS to "Cloud"
                                 ).forEach { (vp, short) ->

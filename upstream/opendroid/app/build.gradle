@@ -155,10 +155,6 @@ android {
             // TextToSpeech uses libmediapipe_tasks_audio_jni.so only; MediaPipeTaskRunner's
             // libmediapipe_tasks_jni.so (~17 MB) is only for AudioClassifier/vision tasks.
             excludes += '**/libmediapipe_tasks_jni.so'
-            // sherpa-onnx static-link AAR bundles a stale 32-bit x86/libonnxruntime.so that collides
-            // with onnxruntime-android; abiFilters only packages arm64-v8a/x86_64 anyway.
-            excludes += 'lib/x86/**'
-            excludes += 'lib/armeabi-v7a/**'
         }
         resources {
             excludes += '/META-INF/{AL2.0,LGPL2.1}'
@@ -300,8 +296,6 @@ dependencies {
 
     // Offline on-device keyword spotting & Kokoro neural TTS runtime (Sherpa-ONNX 2.0.4, Apache-2.0)
     implementation files('libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar')
-    // ONNX Runtime Android (MIT) for Chatterbox Turbo native KV-cache & flow-matching inference
-    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
     // Checksum-verified Kokoro tar.bz2 extraction (Apache-2.0)
     implementation 'org.apache.commons:commons-compress:1.27.1'
 

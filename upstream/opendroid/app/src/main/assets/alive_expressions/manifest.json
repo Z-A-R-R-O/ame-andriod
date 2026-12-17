@@ -1,0 +1,594 @@
+{
+  "schemaVersion": 1,
+  "whiteBaselineF0Hz": 205.1,
+  "targetSampleRateHz": 24000,
+  "approvedCount": 19,
+  "rejectedCount": 2,
+  "totalBytes": 837724,
+  "assets": [
+    {
+      "assetId": "cb_aww_delighted_2",
+      "fileName": "cb_aww_delighted_2.wav",
+      "category": "warmth",
+      "eventType": "AWW",
+      "intensity": 0.72,
+      "durationMs": 1510,
+      "sampleRateHz": 24000,
+      "fileBytes": 72548,
+      "rms": 0.085,
+      "peak": 0.5164,
+      "f0Hz": 170.2,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "4e335c201f1990d280ce3a45fdbfb9c13a0346426946274055d063996d317090",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "All?",
+      "suitableContexts": [
+        "AFFECTIONATE",
+        "CARING",
+        "EVERYDAY",
+        "GRATITUDE"
+      ],
+      "inappropriateContexts": [
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_aww_warm_1",
+      "fileName": "cb_aww_warm_1.wav",
+      "category": "warmth",
+      "eventType": "AWW",
+      "intensity": 0.52,
+      "durationMs": 1785,
+      "sampleRateHz": 24000,
+      "fileBytes": 85720,
+      "rms": 0.085,
+      "peak": 0.6948,
+      "f0Hz": 164.4,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "bba3d018712b4f49e1a5ea7ff2cc4de9540ed9ed7ccee2662e6736dea8a46005",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "ah, all",
+      "suitableContexts": [
+        "AFFECTIONATE",
+        "CARING",
+        "EVERYDAY",
+        "GRATITUDE"
+      ],
+      "inappropriateContexts": [
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_chuckle_amused_3",
+      "fileName": "cb_chuckle_amused_3.wav",
+      "category": "laughter",
+      "eventType": "CHUCKLE",
+      "intensity": 0.52,
+      "durationMs": 1068,
+      "sampleRateHz": 24000,
+      "fileBytes": 51314,
+      "rms": 0.085,
+      "peak": 0.544,
+      "f0Hz": 235.3,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "23b3a48464c04295f6e408742227e1bbd6b6acc347b443aadc6b36cad98e51d3",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Oh!",
+      "suitableContexts": [
+        "PLAYFUL",
+        "EVERYDAY",
+        "CELEBRATION",
+        "AMUSED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "WORRIED",
+        "SAD",
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_chuckle_soft_1",
+      "fileName": "cb_chuckle_soft_1.wav",
+      "category": "laughter",
+      "eventType": "CHUCKLE",
+      "intensity": 0.52,
+      "durationMs": 1209,
+      "sampleRateHz": 24000,
+      "fileBytes": 58064,
+      "rms": 0.085,
+      "peak": 0.6426,
+      "f0Hz": 210.5,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "bc067573862d193aababaf379f05a173e1305fda44247c88bda10d7f4a06b9de",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "*laughs*",
+      "suitableContexts": [
+        "PLAYFUL",
+        "EVERYDAY",
+        "CELEBRATION",
+        "AMUSED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "WORRIED",
+        "SAD",
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_chuckle_warm_2",
+      "fileName": "cb_chuckle_warm_2.wav",
+      "category": "laughter",
+      "eventType": "CHUCKLE",
+      "intensity": 0.52,
+      "durationMs": 963,
+      "sampleRateHz": 24000,
+      "fileBytes": 46266,
+      "rms": 0.085,
+      "peak": 0.824,
+      "f0Hz": 228.6,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "9825aab3321c8451e9d694468fb53dd349131b5e86bb613da851965b6e0baab2",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "He.",
+      "suitableContexts": [
+        "PLAYFUL",
+        "EVERYDAY",
+        "CELEBRATION",
+        "AMUSED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "WORRIED",
+        "SAD",
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_gasp_huh_2",
+      "fileName": "cb_gasp_huh_2.wav",
+      "category": "surprise",
+      "eventType": "GASP",
+      "intensity": 0.72,
+      "durationMs": 803,
+      "sampleRateHz": 24000,
+      "fileBytes": 38584,
+      "rms": 0.036,
+      "peak": 0.3724,
+      "f0Hz": 171.4,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "0fbd848631250f9c0dc24350c487b3befadd0db47aeba7de3af1b585005809c6",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Huh?",
+      "suitableContexts": [
+        "SURPRISE",
+        "CURIOUS",
+        "PLAYFUL",
+        "CELEBRATION"
+      ],
+      "inappropriateContexts": [
+        "SAD",
+        "TIRED"
+      ]
+    },
+    {
+      "assetId": "cb_gasp_soft_1",
+      "fileName": "cb_gasp_soft_1.wav",
+      "category": "surprise",
+      "eventType": "GASP",
+      "intensity": 0.52,
+      "durationMs": 182,
+      "sampleRateHz": 24000,
+      "fileBytes": 8804,
+      "rms": 0.0142,
+      "peak": 0.0643,
+      "f0Hz": 0.0,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "e855809f38a628a3cc1b94cb97da347305c15c60f4dc73bba8ce620d47675d81",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "[BREATHES HEAVILY]",
+      "suitableContexts": [
+        "SURPRISE",
+        "CURIOUS",
+        "PLAYFUL",
+        "CELEBRATION"
+      ],
+      "inappropriateContexts": [
+        "SAD",
+        "TIRED"
+      ]
+    },
+    {
+      "assetId": "cb_giggle_cute_1",
+      "fileName": "cb_giggle_cute_1.wav",
+      "category": "laughter",
+      "eventType": "GIGGLE",
+      "intensity": 0.52,
+      "durationMs": 1261,
+      "sampleRateHz": 24000,
+      "fileBytes": 60570,
+      "rms": 0.085,
+      "peak": 0.8418,
+      "f0Hz": 166.7,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "3c5cce3e2bb79855796c73d51edd01a2bde56abd90a516561254cde1c1ed8f51",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Ha! Ha ha!",
+      "suitableContexts": [
+        "PLAYFUL",
+        "EVERYDAY",
+        "CELEBRATION",
+        "AMUSED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "WORRIED",
+        "SAD",
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_groan_soft_1",
+      "fileName": "cb_groan_soft_1.wav",
+      "category": "frustration",
+      "eventType": "GROAN",
+      "intensity": 0.52,
+      "durationMs": 474,
+      "sampleRateHz": 24000,
+      "fileBytes": 22816,
+      "rms": 0.085,
+      "peak": 0.5963,
+      "f0Hz": 144.6,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "55b7161d43a061878a626533266e06700fff3ae56f31b34c2a6ae5ae13b18fa5",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Ah.",
+      "suitableContexts": [
+        "PLAYFUL",
+        "FRUSTRATED",
+        "DISAPPOINTED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "SAD",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_groan_ugh_2",
+      "fileName": "cb_groan_ugh_2.wav",
+      "category": "frustration",
+      "eventType": "GROAN",
+      "intensity": 0.52,
+      "durationMs": 376,
+      "sampleRateHz": 24000,
+      "fileBytes": 18110,
+      "rms": 0.085,
+      "peak": 0.4669,
+      "f0Hz": 205.1,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "40e0db53f40fe74fe06292d345d25944f4b3abc3fbdac80640c0d77cddb50b0e",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Ah.",
+      "suitableContexts": [
+        "PLAYFUL",
+        "FRUSTRATED",
+        "DISAPPOINTED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "SAD",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_hmm_think_1",
+      "fileName": "cb_hmm_think_1.wav",
+      "category": "thoughtfulness",
+      "eventType": "HUM",
+      "intensity": 0.52,
+      "durationMs": 420,
+      "sampleRateHz": 24000,
+      "fileBytes": 20208,
+      "rms": 0.085,
+      "peak": 0.3111,
+      "f0Hz": 189.0,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "0e4eaa8f5cfcef8eefa821d2fd067964e7cb59037b875a89edb60a8162f79897",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Hmm.",
+      "suitableContexts": [
+        "THOUGHTFUL",
+        "CURIOUS",
+        "EVERYDAY",
+        "FOCUSED"
+      ],
+      "inappropriateContexts": [
+        "CELEBRATION"
+      ]
+    },
+    {
+      "assetId": "cb_laugh_gentle_1",
+      "fileName": "cb_laugh_gentle_1.wav",
+      "category": "laughter",
+      "eventType": "LAUGH",
+      "intensity": 0.72,
+      "durationMs": 1143,
+      "sampleRateHz": 24000,
+      "fileBytes": 54902,
+      "rms": 0.085,
+      "peak": 0.7459,
+      "f0Hz": 237.6,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "c75ecba096fd7ef04e8830d3aa0387adaf1890adbb2ed66b3f96ec1cc998dc47",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Ha ha ha!",
+      "suitableContexts": [
+        "PLAYFUL",
+        "EVERYDAY",
+        "CELEBRATION",
+        "AMUSED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "WORRIED",
+        "SAD",
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_laugh_joyful_2",
+      "fileName": "cb_laugh_joyful_2.wav",
+      "category": "laughter",
+      "eventType": "LAUGH",
+      "intensity": 0.72,
+      "durationMs": 1827,
+      "sampleRateHz": 24000,
+      "fileBytes": 87762,
+      "rms": 0.0829,
+      "peak": 0.85,
+      "f0Hz": 180.5,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "63a86ce88c49a54e6e96f7d448a36b420621d2c6bd2fa08e5ca14ad039d70d19",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Haha, haha.",
+      "suitableContexts": [
+        "PLAYFUL",
+        "EVERYDAY",
+        "CELEBRATION",
+        "AMUSED"
+      ],
+      "inappropriateContexts": [
+        "CONCERN",
+        "WORRIED",
+        "SAD",
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "cb_sigh_gentle_1",
+      "fileName": "cb_sigh_gentle_1.wav",
+      "category": "calmness",
+      "eventType": "SIGH",
+      "intensity": 0.52,
+      "durationMs": 1060,
+      "sampleRateHz": 24000,
+      "fileBytes": 50928,
+      "rms": 0.0165,
+      "peak": 0.1989,
+      "f0Hz": 0.0,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "80fdb6e67d48e1917f77f6ca42094ea2dc284afc0bc7c5bc673bccaeb9bda3ad",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "(sighs)",
+      "suitableContexts": [
+        "CALM",
+        "CARING",
+        "TIRED",
+        "CONCERN"
+      ],
+      "inappropriateContexts": [
+        "CELEBRATION"
+      ]
+    },
+    {
+      "assetId": "cb_sigh_relieved_2",
+      "fileName": "cb_sigh_relieved_2.wav",
+      "category": "calmness",
+      "eventType": "SIGH",
+      "intensity": 0.52,
+      "durationMs": 1093,
+      "sampleRateHz": 24000,
+      "fileBytes": 52490,
+      "rms": 0.036,
+      "peak": 0.2852,
+      "f0Hz": 233.0,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "cb_ame_synth",
+      "sha256": "2b48d2c4af7a19e9a8f929343aa5978ea9be29189786dcbf11fdbad4bba3b1e0",
+      "license": "MIT (Chatterbox Turbo conditioned on Apache-2.0 Kokoro af_heart ref)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Oh.",
+      "suitableContexts": [
+        "CALM",
+        "CARING",
+        "TIRED",
+        "CONCERN"
+      ],
+      "inappropriateContexts": [
+        "CELEBRATION"
+      ]
+    },
+    {
+      "assetId": "kok_aww_clean",
+      "fileName": "kok_aww_clean.wav",
+      "category": "warmth",
+      "eventType": "AWW",
+      "intensity": 0.52,
+      "durationMs": 603,
+      "sampleRateHz": 24000,
+      "fileBytes": 29004,
+      "rms": 0.085,
+      "peak": 0.3658,
+      "f0Hz": 203.4,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "kokoro",
+      "sha256": "e19610a4b31817e262e1c6847ae99e3e1abe6c72f519284b1e2e0d182e3746cb",
+      "license": "Apache-2.0 (Kokoro-82M af_heart)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Ow.",
+      "suitableContexts": [
+        "AFFECTIONATE",
+        "CARING",
+        "EVERYDAY",
+        "GRATITUDE"
+      ],
+      "inappropriateContexts": [
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "kok_aww_slow",
+      "fileName": "kok_aww_slow.wav",
+      "category": "warmth",
+      "eventType": "AWW",
+      "intensity": 0.52,
+      "durationMs": 645,
+      "sampleRateHz": 24000,
+      "fileBytes": 31004,
+      "rms": 0.085,
+      "peak": 0.586,
+      "f0Hz": 183.2,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "kokoro",
+      "sha256": "3eddf9a74e29384ee455eb55d25cf6893775c4b5c30f6af89b539917a995a398",
+      "license": "Apache-2.0 (Kokoro-82M af_heart)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Ow.",
+      "suitableContexts": [
+        "AFFECTIONATE",
+        "CARING",
+        "EVERYDAY",
+        "GRATITUDE"
+      ],
+      "inappropriateContexts": [
+        "FRUSTRATED",
+        "FOCUSED"
+      ]
+    },
+    {
+      "assetId": "kok_huh_curious",
+      "fileName": "kok_huh_curious.wav",
+      "category": "surprise",
+      "eventType": "GASP",
+      "intensity": 0.52,
+      "durationMs": 507,
+      "sampleRateHz": 24000,
+      "fileBytes": 24380,
+      "rms": 0.085,
+      "peak": 0.3734,
+      "f0Hz": 203.4,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "kokoro",
+      "sha256": "b6981906cbcf228d957266a7d09aa591d8e99096d6c8d1d070055e6a0fbea700",
+      "license": "Apache-2.0 (Kokoro-82M af_heart)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Hi.",
+      "suitableContexts": [
+        "SURPRISE",
+        "CURIOUS",
+        "PLAYFUL",
+        "CELEBRATION"
+      ],
+      "inappropriateContexts": [
+        "SAD",
+        "TIRED"
+      ]
+    },
+    {
+      "assetId": "kok_oh_surprise",
+      "fileName": "kok_oh_surprise.wav",
+      "category": "surprise",
+      "eventType": "GASP",
+      "intensity": 0.52,
+      "durationMs": 504,
+      "sampleRateHz": 24000,
+      "fileBytes": 24250,
+      "rms": 0.085,
+      "peak": 0.3955,
+      "f0Hz": 203.4,
+      "speakerReference": "kokoro_af_heart_ame_white",
+      "sourceModel": "kokoro",
+      "sha256": "da508438d330e6290ba1d975f8ef75fbef13e5fb7837c58b4662d597f07498ef",
+      "license": "Apache-2.0 (Kokoro-82M af_heart)",
+      "approvalStatus": "PILOT_CURATED_PENDING_OWNER_LISTEN",
+      "asrCheck": "Oh.",
+      "suitableContexts": [
+        "SURPRISE",
+        "CURIOUS",
+        "PLAYFUL",
+        "CELEBRATION"
+      ],
+      "inappropriateContexts": [
+        "SAD",
+        "TIRED"
+      ]
+    }
+  ],
+  "rejected": [
+    {
+      "assetId": "kok_hmm_clean",
+      "source": "kokoro",
+      "durMs": 575,
+      "f0Hz": 190.5,
+      "asr": "Hamilton.",
+      "reason": "hallucinated_words(asr='Hamilton.')"
+    },
+    {
+      "assetId": "kok_hmm_long",
+      "source": "kokoro",
+      "durMs": 645,
+      "f0Hz": 171.4,
+      "asr": "Hamilled.",
+      "reason": "hallucinated_words(asr='Hamilled.')"
+    }
+  ]
+}

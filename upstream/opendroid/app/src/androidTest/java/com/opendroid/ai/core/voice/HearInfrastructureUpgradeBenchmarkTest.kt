@@ -606,21 +606,10 @@ class HearInfrastructureUpgradeBenchmarkTest {
             Log.i(TAG, "PROD_OMNI_HI_S24 infMs=${hiRes.inferenceMs} text=[${hiRes.text}]")
         }
 
-        // 4. Validate production SherpaKokoroTtsEngine with BOTH Kokoro Ame White AND KittenTTS v0.8 Spark
+        // 4. Validate production SherpaKokoroTtsEngine with Kokoro Ame White
         val voiceMgr = VoiceModelManager(context)
         voiceMgr.refreshAvailability()
         val ttsEngine = SherpaKokoroTtsEngine(voiceMgr)
-        if (ttsEngine.isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8)) {
-            val kRes = ttsEngine.synthesizePcm(
-                text = "Hi Zarro, I am Ame. Fast neural synthesis is active.",
-                speakerId = KokoroVoiceProfile.AME_KITTEN_SPARK.speakerId,
-                speed = 0.96f,
-                architecture = TtsModelArchitecture.KITTEN_V0_8
-            ).getOrThrow()
-            assertTrue("Kitten audio should exceed 1s", kRes.audioDurationMs > 1000L)
-            assertTrue("Kitten RTF should be faster than real-time", kRes.realTimeFactor < 1.0f)
-            Log.i(TAG, String.format(Locale.US, "PROD_KITTEN_S24 loadMs=%d synthMs=%d durMs=%d rtf=%.3f", kRes.loadMs, kRes.synthesisMs, kRes.audioDurationMs, kRes.realTimeFactor))
-        }
         if (ttsEngine.isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M)) {
             val kwRes = ttsEngine.synthesizePcm(
                 text = "Hi Zarro, I am Ame.",

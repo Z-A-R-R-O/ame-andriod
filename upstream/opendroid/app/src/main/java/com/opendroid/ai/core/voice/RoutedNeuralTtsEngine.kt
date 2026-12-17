@@ -20,8 +20,7 @@ class RoutedNeuralTtsEngine(
     private val liteRtEngine: MediaPipeKokoroTtsEngine,
     private val sherpaEngine: SherpaKokoroTtsEngine,
     configFlow: Flow<LLMConfig>? = null,
-    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val chatterboxEngine: ChatterboxTurboTtsEngine? = null
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) : OfflineKokoroTtsPort {
 
     @Volatile
@@ -55,49 +54,24 @@ class RoutedNeuralTtsEngine(
     }
 
     override fun isModelAvailable(): Boolean =
-        liteRtEngine.isModelAvailable() ||
-            sherpaEngine.isModelAvailable() ||
-            (chatterboxEngine?.isModelAvailable() == true)
+        liteRtEngine.isModelAvailable() || sherpaEngine.isModelAvailable()
 
     override fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean =
-        when (architecture) {
-            TtsModelArchitecture.CHATTERBOX_TURBO ->
-                chatterboxEngine?.isArchitectureAvailable(architecture) == true
-            TtsModelArchitecture.KITTEN_V0_8,
-            TtsModelArchitecture.SUPERTONIC_3,
-            TtsModelArchitecture.POCKET_TTS -> sherpaEngine.isArchitectureAvailable(architecture)
-            TtsModelArchitecture.KOKORO_82M ->
-                liteRtEngine.isModelAvailable() || sherpaEngine.isArchitectureAvailable(architecture)
-        }
+        architecture == TtsModelArchitecture.KOKORO_82M &&
+            (liteRtEngine.isModelAvailable() || sherpaEngine.isArchitectureAvailable(architecture))
 
     override fun warmUp(architecture: TtsModelArchitecture) {
-        when (architecture) {
-            TtsModelArchitecture.CHATTERBOX_TURBO -> {
-                if (liteRtEngine.isLoaded) liteRtEngine.unload()
+        if (architecture != TtsModelArchitecture.KOKORO_82M) return
+        when (selectKokoroRoute()) {
+            Route.LITERT_GPU, Route.LITERT_CPU -> {
                 if (sherpaEngine.isLoaded) sherpaEngine.unload()
-                chatterboxEngine?.warmUp(architecture)
+                liteRtEngine.warmUp(architecture)
             }
-            TtsModelArchitecture.KITTEN_V0_8,
-            TtsModelArchitecture.SUPERTONIC_3,
-            TtsModelArchitecture.POCKET_TTS -> {
+            Route.SHERPA_CPU -> {
                 if (liteRtEngine.isLoaded) liteRtEngine.unload()
-                if (chatterboxEngine?.isLoaded == true) chatterboxEngine.unload()
                 sherpaEngine.warmUp(architecture)
             }
-            TtsModelArchitecture.KOKORO_82M -> {
-                if (chatterboxEngine?.isLoaded == true) chatterboxEngine.unload()
-                when (selectKokoroRoute()) {
-                    Route.LITERT_GPU, Route.LITERT_CPU -> {
-                        if (sherpaEngine.isLoaded) sherpaEngine.unload()
-                        liteRtEngine.warmUp(architecture)
-                    }
-                    Route.SHERPA_CPU -> {
-                        if (liteRtEngine.isLoaded) liteRtEngine.unload()
-                        sherpaEngine.warmUp(architecture)
-                    }
-                    Route.NONE -> Unit
-                }
-            }
+            Route.NONE -> Unit
         }
     }
 
@@ -118,30 +92,7 @@ class RoutedNeuralTtsEngine(
         onPlaybackStarted: (() -> Unit)?,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? {
-        if (profile.architecture == TtsModelArchitecture.CHATTERBOX_TURBO) {
-            val cb = chatterboxEngine ?: return null
-            if (!cb.isArchitectureAvailable(TtsModelArchitecture.CHATTERBOX_TURBO)) return null
-            switchDelegateTo(cb)
-            return cb.openStreamingSessionForProfile(
-                profile = profile,
-                speed = speed,
-                onPlaybackStarted = onPlaybackStarted,
-                onCompleted = onCompleted
-            )
-        }
-
-        if (profile.architecture == TtsModelArchitecture.KITTEN_V0_8 ||
-            profile.architecture == TtsModelArchitecture.SUPERTONIC_3 ||
-            profile.architecture == TtsModelArchitecture.POCKET_TTS
-        ) {
-            switchDelegateTo(sherpaEngine)
-            return sherpaEngine.openStreamingSessionForProfile(
-                profile = profile,
-                speed = speed,
-                onPlaybackStarted = onPlaybackStarted,
-                onCompleted = onCompleted
-            )
-        }
+        if (profile.architecture != TtsModelArchitecture.KOKORO_82M) return null
 
         val route = selectKokoroRoute()
         if (route == Route.LITERT_GPU) {
@@ -211,19 +162,16 @@ class RoutedNeuralTtsEngine(
     override fun stop() {
         liteRtEngine.stop()
         sherpaEngine.stop()
-        chatterboxEngine?.stop()
     }
 
     override fun unload() {
         activeDelegate = null
         liteRtEngine.unload()
         sherpaEngine.unload()
-        chatterboxEngine?.unload()
     }
 
     override fun onTrimMemory(level: Int) {
         liteRtEngine.onTrimMemory(level)
-        chatterboxEngine?.onTrimMemory(level)
     }
 
     private fun switchDelegateTo(target: OfflineKokoroTtsPort) {

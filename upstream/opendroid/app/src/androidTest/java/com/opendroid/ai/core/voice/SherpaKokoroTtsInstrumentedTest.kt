@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Physical-hardware Operation White verification on Samsung Galaxy S24 (arm64-v8a) in airplane mode:
  * validates SHA-256 integrity of staged Kokoro-82M INT8, synthesizes genuine neural waveforms
- * for `af_heart` (Ame White) and `af_bella`, plays streaming neural audio through AudioTrack,
+ * for `af_heart` (Ame White), plays streaming neural audio through AudioTrack,
  * verifies cancellation safety, and records S24 synthesis latency + RTF + memory metrics.
  */
 @RunWith(AndroidJUnit4::class)
@@ -59,16 +59,16 @@ class SherpaKokoroTtsInstrumentedTest {
         assertTrue("Expected non-trivial waveform, got ${heart.sampleCount} samples", heart.sampleCount > 16000)
         assertTrue("Expected non-silent peak amplitude, got ${heart.peakAmplitude}", heart.peakAmplitude > 0.02f)
 
-        // 2. Generate and verify alternative speaker af_bella (sid=2, speed=0.96f)
-        val bellaRes = engine.synthesizePcm(
-            text = "Bella preset ready as an alternative calm voice.",
-            speakerId = KokoroVoiceProfile.AF_BELLA.speakerId,
+        // 2. Generate and verify a second expressive Ame White utterance (sid=3, speed=0.96f)
+        val warmRes = engine.synthesizePcm(
+            text = "Everything is ready on your Galaxy S24 whenever you need me.",
+            speakerId = KokoroVoiceProfile.AME_WHITE.speakerId,
             speed = 0.96f
         )
-        assertTrue("Kokoro af_bella synthesis failed: ${bellaRes.exceptionOrNull()}", bellaRes.isSuccess)
-        val bella = bellaRes.getOrThrow()
-        assertTrue(bella.sampleCount > 10000)
-        assertTrue(bella.peakAmplitude > 0.02f)
+        assertTrue("Kokoro af_heart second synthesis failed: ${warmRes.exceptionOrNull()}", warmRes.isSuccess)
+        val warm = warmRes.getOrThrow()
+        assertTrue(warm.sampleCount > 10000)
+        assertTrue(warm.peakAmplitude > 0.02f)
 
         // 3. Play real streaming neural audio out through S24 AudioTrack on af_heart
         val doneLatch = CountDownLatch(1)
@@ -90,7 +90,7 @@ class SherpaKokoroTtsInstrumentedTest {
             TAG,
             "WHITE_BENCH loadMs=${heart.loadMs} sr=${heart.sampleRateHz} " +
                 "heartSynthMs=${heart.synthesisMs} heartDurMs=${heart.audioDurationMs} heartRtf=${"%.3f".format(heart.realTimeFactor)} heartPeak=${"%.3f".format(heart.peakAmplitude)} " +
-                "bellaSynthMs=${bella.synthesisMs} bellaDurMs=${bella.audioDurationMs} bellaRtf=${"%.3f".format(bella.realTimeFactor)} " +
+                "warmSynthMs=${warm.synthesisMs} warmDurMs=${warm.audioDurationMs} warmRtf=${"%.3f".format(warm.realTimeFactor)} " +
                 "heapDeltaKb=${heapAfterKb - heapBeforeKb}"
         )
 

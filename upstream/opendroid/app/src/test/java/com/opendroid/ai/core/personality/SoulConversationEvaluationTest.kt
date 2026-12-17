@@ -411,16 +411,16 @@ class SoulConversationEvaluationTest {
             VoiceCapabilityRegistry.LITERT_KOKORO_GPU.supportFor(VoiceCapability.HARDWARE_ACCELERATION)
         )
         assertEquals(
+            CapabilitySupport.ASSET_BASED,
+            VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID.supportFor(VoiceCapability.NATIVE_LAUGHTER)
+        )
+        assertEquals(
             CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapabilityRegistry.SUPERTONIC_3_CPU.supportFor(VoiceCapability.NATIVE_LAUGHTER)
+            VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID.supportFor(VoiceCapability.STREAMING)
         )
         assertEquals(
             CapabilitySupport.UNSUPPORTED,
-            VoiceCapabilityRegistry.SUPERTONIC_3_CPU.supportFor(VoiceCapability.STREAMING)
-        )
-        assertEquals(
-            CapabilitySupport.NATIVELY_SUPPORTED,
-            VoiceCapabilityRegistry.POCKET_TTS_CPU.supportFor(VoiceCapability.SPEAKER_CONDITIONING)
+            VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID.supportFor(VoiceCapability.PITCH_CONTROL)
         )
         assertEquals(
             CapabilitySupport.NATIVELY_SUPPORTED,
@@ -453,15 +453,16 @@ class SoulConversationEvaluationTest {
             assertTrue(kokoroPlan.segments.isNotEmpty())
         }
 
-        val superPlan = EmotionalPerformancePlanner.plan(
+        val alivePlan = EmotionalPerformancePlanner.plan(
             rawText = "Hahahaha! That was hilarious!",
             emotion = TentativeEmotion.AMUSEMENT,
             personalityMode = AmePersonalityMode.PLAYFUL,
             expressivenessIntensity = 0.85f,
-            capabilityProfile = VoiceCapabilityRegistry.SUPERTONIC_3_CPU
+            capabilityProfile = VoiceCapabilityRegistry.WHITE_ALIVE_HYBRID,
+            expressionMode = com.opendroid.ai.core.voice.WhiteExpressionMode.WHITE_ALIVE_HYBRID
         )
-        assertTrue(superPlan.usedNativeExpressionTags)
-        assertEquals(NonverbalVocalCue.LAUGH, superPlan.segments.first().nonverbalCue)
+        assertFalse("Must never emit Supertonic/Chatterbox raw tags to White ALIVE", alivePlan.usedNativeExpressionTags)
+        assertEquals(NonverbalVocalCue.LAUGH, alivePlan.segments.first().nonverbalCue)
         assertEquals(KokoroVoiceProfile.AME_WHITE, KokoroVoiceProfile.DEFAULT)
         assertEquals(TtsModelArchitecture.KOKORO_82M, KokoroVoiceProfile.DEFAULT.architecture)
     }
