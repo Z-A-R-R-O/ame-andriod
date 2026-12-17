@@ -28,8 +28,12 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,6 +67,9 @@ import com.opendroid.ai.core.personality.AmeIdentityCore
 import com.opendroid.ai.core.personality.AmePersonality
 import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.LogicalAudioOwner
+import com.opendroid.ai.core.voice.ResponseModalityPolicy
+import com.opendroid.ai.core.voice.VoicePlaybackStage
+import com.opendroid.ai.core.voice.VoicePlaybackStatus
 import com.opendroid.ai.data.models.AutoMode
 import com.opendroid.ai.data.models.ChatMessage
 import com.opendroid.ai.data.models.effectiveGrantedActions
@@ -100,6 +107,7 @@ fun ChatScreen(
     // not wherever the user has navigated to) must never be displayed as if it were
     // happening here. See ChatViewModel.visibleAgentState.
     val visibleAgentState by viewModel.visibleAgentState.collectAsState()
+    val voicePlaybackStatus by viewModel.voicePlaybackStatus.collectAsState()
     val chatError by viewModel.chatError.collectAsState()
     // Id of whichever chat (if any) has a task actively running, regardless of which
     // chat is currently displayed - drives the chat-picker's "still running" indicator.
@@ -237,6 +245,45 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    val voiceMuted = llmConfig.voiceOutputMuted ||
+                        llmConfig.responseModalityPolicy == ResponseModalityPolicy.TEXT_ONLY
+                    IconButton(
+                        onClick = { viewModel.toggleVoiceMute() },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (voiceMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = if (voiceMuted) "Unmute voice replies" else "Mute voice replies",
+                            tint = if (voiceMuted) TextSecondary else TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.cycleResponseModality() },
+                        border = BorderStroke(
+                            1.dp,
+                            (if (voiceMuted) TextSecondary else AccentCyan).copy(alpha = 0.55f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (voiceMuted) TextSecondary else TextPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(26.dp)
+                            .padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                llmConfig.voiceOutputMuted -> "MUTED"
+                                llmConfig.responseModalityPolicy == ResponseModalityPolicy.ALWAYS_SPEAK -> "VOICE"
+                                llmConfig.responseModalityPolicy == ResponseModalityPolicy.ADAPTIVE -> "ADAPT"
+                                else -> "TEXT"
+                            },
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     val autoMode = llmConfig.resolvedAutoMode()
                     val chipColor = when (autoMode) {
                         AutoMode.OFF -> TextSecondary
@@ -387,6 +434,58 @@ fun ChatScreen(
                     .fillMaxSize()
                     .padding(bottom = 84.dp)
             ) {
+                val showVoiceStatus = voicePlaybackStatus.stage == VoicePlaybackStage.PREPARING ||
+                    voicePlaybackStatus.stage == VoicePlaybackStage.SPEAKING ||
+                    (voicePlaybackStatus.stage == VoicePlaybackStage.FAILED && !voicePlaybackStatus.failureReason.isNullOrBlank())
+                AnimatedVisibility(visible = showVoiceStatus) {
+                    val isError = voicePlaybackStatus.stage == VoicePlaybackStage.FAILED
+                    val statusLabel = when (voicePlaybackStatus.stage) {
+                        VoicePlaybackStage.PREPARING -> "Preparing Ameila's voice..."
+                        VoicePlaybackStage.SPEAKING -> {
+                            val backend = voicePlaybackStatus.backendLabel.ifBlank { "Voice" }
+                            "Speaking · $backend"
+                        }
+                        VoicePlaybackStage.FAILED -> "Voice error · ${voicePlaybackStatus.failureReason.orEmpty()}"
+                        VoicePlaybackStage.IDLE -> ""
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CardBackground)
+                            .border(
+                                1.dp,
+                                (if (isError) AccentRed else TextSecondary).copy(alpha = 0.25f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            fontSize = 11.sp,
+                            color = if (isError) AccentRed else TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                if (isError) viewModel.clearVoiceError() else viewModel.stopSpeaking()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(24.dp)
+                        ) {
+                            Text(
+                                text = if (isError) "Dismiss" else "Stop",
+                                fontSize = 11.sp,
+                                color = if (isError) AccentRed else TextPrimary
+                            )
+                        }
+                    }
+                }
                 // Messages List
                 LazyColumn(
                     state = listState,
@@ -936,6 +1035,57 @@ fun ChatBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (isAgent && message.text.isNotBlank() && viewModel != null) {
+                            val playbackStatus by viewModel.voicePlaybackStatus.collectAsState()
+                            val isActiveForMessage = playbackStatus.isBusy &&
+                                playbackStatus.activeMessageId == message.id
+                            val canReplay = playbackStatus.lastSpokenMessageId == message.id &&
+                                !isActiveForMessage
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        when {
+                                            isActiveForMessage -> viewModel.stopSpeaking()
+                                            canReplay -> viewModel.replayMessage(message)
+                                            else -> viewModel.speakMessage(message)
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isActiveForMessage) {
+                                        Icons.Default.Stop
+                                    } else if (canReplay) {
+                                        Icons.Default.Refresh
+                                    } else {
+                                        Icons.Default.PlayArrow
+                                    },
+                                    contentDescription = if (isActiveForMessage) {
+                                        "Stop speaking"
+                                    } else if (canReplay) {
+                                        "Replay message"
+                                    } else {
+                                        "Speak message"
+                                    },
+                                    tint = if (isActiveForMessage) AccentCyan else TextSecondary.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (isActiveForMessage) {
+                                        "Stop"
+                                    } else if (canReplay) {
+                                        "Replay"
+                                    } else {
+                                        "Speak"
+                                    },
+                                    fontSize = 10.sp,
+                                    color = if (isActiveForMessage) AccentCyan else TextSecondary.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
                             contentDescription = "Copy message",

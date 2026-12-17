@@ -150,11 +150,38 @@ interface SpeechRecognitionPort {
     fun destroy()
 }
 
+enum class ResponseModalityPolicy(val label: String, val description: String) {
+    ALWAYS_SPEAK("Always Speak", "Speak every ordinary assistant reply aloud, including typed chat."),
+    ADAPTIVE("Adaptive", "Speak automatically for voice turns or when explicitly requested."),
+    TEXT_ONLY("Text Only", "Silent by default; use per-message play buttons when you want audio.")
+}
+
+enum class VoicePlaybackStage {
+    IDLE,
+    PREPARING,
+    SPEAKING,
+    FAILED
+}
+
+data class VoicePlaybackStatus(
+    val stage: VoicePlaybackStage = VoicePlaybackStage.IDLE,
+    val activeUtteranceId: String? = null,
+    val activeMessageId: String? = null,
+    val backendLabel: String = "",
+    val failureReason: String? = null,
+    val lastSpokenMessageId: String? = null
+) {
+    val isBusy: Boolean
+        get() = stage == VoicePlaybackStage.PREPARING || stage == VoicePlaybackStage.SPEAKING
+}
+
 /**
  * Port around text-to-speech playback and release completion signaling.
  */
 interface TextToSpeechPort {
     var onCompletionListener: ((utteranceId: String) -> Unit)?
+    fun setPlaybackStartedListener(listener: ((utteranceId: String, backendLabel: String) -> Unit)?) {}
+    fun setFailureListener(listener: ((utteranceId: String, reason: String) -> Unit)?) {}
     fun setDeliveryContext(
         emotion: com.opendroid.ai.core.personality.TentativeEmotion = com.opendroid.ai.core.personality.TentativeEmotion.NEUTRAL,
         personalityMode: com.opendroid.ai.core.personality.AmePersonalityMode = com.opendroid.ai.core.personality.AmePersonalityMode.EVERYDAY,

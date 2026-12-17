@@ -10,6 +10,8 @@ import com.opendroid.ai.core.agent.ChatErrorUiState
 import com.opendroid.ai.core.agent.primaryAction
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionSnapshot
+import com.opendroid.ai.core.voice.ResponseModalityPolicy
+import com.opendroid.ai.core.voice.VoicePlaybackStatus
 import com.opendroid.ai.data.models.AutoMode
 import com.opendroid.ai.data.models.ChatMessage
 import com.opendroid.ai.data.models.LLMConfig
@@ -65,6 +67,9 @@ class ChatViewModel private constructor(
 
     val audioSessionSnapshot: StateFlow<AudioSessionSnapshot> =
         audioSessionCoordinator?.snapshot ?: MutableStateFlow(AudioSessionSnapshot())
+
+    val voicePlaybackStatus: StateFlow<VoicePlaybackStatus> =
+        audioSessionCoordinator?.playbackStatus ?: MutableStateFlow(VoicePlaybackStatus())
 
     val micRmsLevel: StateFlow<Float> =
         audioSessionCoordinator?.micRmsLevel ?: MutableStateFlow(0f)
@@ -403,6 +408,59 @@ class ChatViewModel private constructor(
 
     fun onMicPermissionChanged() {
         audioSessionCoordinator?.refreshMicPermission()
+    }
+
+    fun speakMessage(message: ChatMessage) {
+        if (message.text.isBlank()) return
+        audioSessionCoordinator?.speakMessage(
+            messageId = message.id,
+            text = message.text,
+            explicitUserAction = true
+        )
+    }
+
+    fun replayMessage(message: ChatMessage) {
+        if (message.text.isBlank()) return
+        audioSessionCoordinator?.replayMessage(messageId = message.id, text = message.text)
+    }
+
+    fun stopSpeaking() {
+        audioSessionCoordinator?.stopSpeaking()
+    }
+
+    fun toggleVoiceMute() {
+        viewModelScope.launch {
+            var shouldStop = false
+            settingsRepository.updateConfig { cfg ->
+                val nextMuted = !cfg.voiceOutputMuted
+                shouldStop = nextMuted
+                cfg.copy(voiceOutputMuted = nextMuted)
+            }
+            if (shouldStop) {
+                audioSessionCoordinator?.stopSpeaking()
+            }
+        }
+    }
+
+    fun cycleResponseModality() {
+        viewModelScope.launch {
+            var shouldStop = false
+            settingsRepository.updateConfig { cfg ->
+                val next = when (cfg.responseModalityPolicy) {
+                    ResponseModalityPolicy.ALWAYS_SPEAK -> ResponseModalityPolicy.ADAPTIVE
+                    ResponseModalityPolicy.ADAPTIVE -> ResponseModalityPolicy.TEXT_ONLY
+                    ResponseModalityPolicy.TEXT_ONLY -> ResponseModalityPolicy.ALWAYS_SPEAK
+                }
+                shouldStop = next == ResponseModalityPolicy.TEXT_ONLY
+                cfg.copy(
+                    responseModalityPolicy = next,
+                    voiceOutputMuted = if (next == ResponseModalityPolicy.ALWAYS_SPEAK) false else cfg.voiceOutputMuted
+                )
+            }
+            if (shouldStop) {
+                audioSessionCoordinator?.stopSpeaking()
+            }
+        }
     }
 
     /**

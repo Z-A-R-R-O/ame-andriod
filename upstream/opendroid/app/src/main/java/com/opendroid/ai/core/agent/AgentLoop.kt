@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
@@ -383,7 +384,8 @@ class AgentLoop @Inject constructor(
     private val conversationRepository: ConversationRepository,
     private val settingsRepository: com.opendroid.ai.data.repository.SettingsRepository,
     private val reEvalEngine: dagger.Lazy<ReEvaluationEngine>,
-    private val cognitiveOrchestrator: com.opendroid.ai.core.cognition.CognitiveOrchestrator
+    private val cognitiveOrchestrator: com.opendroid.ai.core.cognition.CognitiveOrchestrator,
+    private val audioSessionCoordinator: com.opendroid.ai.core.voice.AudioSessionCoordinator
 ) : ChatAgent {
     // SupervisorJob so one failed task can't cancel the scope for every later one, and
     // a handler so anything that still escapes a launch is logged rather than fatal.
@@ -541,6 +543,177 @@ class AgentLoop @Inject constructor(
     private val speechUnderstandingEngine = com.opendroid.ai.core.voice.SpeechUnderstandingEngine()
     private val conversationEmotionEngine = com.opendroid.ai.core.personality.ConversationEmotionEngine()
     private val emotionalReactionEngine = com.opendroid.ai.core.personality.EmotionalReactionEngine()
+
+    @Volatile private var onSpeakDefaultRef: ((String) -> Unit)? = null
+    @Volatile private var onSpeakStreamStartDefaultRef: (() -> String)? = null
+
+    init {
+        val defaultDelivery: (
+            com.opendroid.ai.core.personality.TentativeEmotion,
+            com.opendroid.ai.core.personality.AmePersonalityMode,
+            Float
+        ) -> Unit = { emotion, mode, intensity ->
+            audioSessionCoordinator.setSpeechDeliveryContext(emotion, mode, intensity)
+        }
+        val defaultSpeak: (String) -> Unit = { text ->
+            val spokenId = audioSessionCoordinator.speak(text)
+            if (spokenId.isEmpty() && _agentState.value is AgentState.Speaking) {
+                setAgentState(AgentState.Idle)
+            }
+        }
+        val defaultStreamStart: () -> String = {
+            audioSessionCoordinator.beginSpeechStream()
+        }
+        val defaultClause: (String, String) -> Unit = { utteranceId, clause ->
+            audioSessionCoordinator.enqueueSpeechClause(utteranceId, clause)
+        }
+        val defaultStreamFinish: (String) -> Unit = { utteranceId ->
+            audioSessionCoordinator.finishSpeechStream(utteranceId)
+        }
+        val defaultStop: () -> Unit = {
+            audioSessionCoordinator.stopSpeaking()
+        }
+        onSpeakDefaultRef = defaultSpeak
+        onSpeakStreamStartDefaultRef = defaultStreamStart
+        onSpeechDeliveryContextCallback = defaultDelivery
+        onSpeakCallback = defaultSpeak
+        onSpeakStreamStartCallback = defaultStreamStart
+        onSpeakClauseCallback = defaultClause
+        onSpeakStreamFinishCallback = defaultStreamFinish
+        onStopSpeakingCallback = defaultStop
+
+        scope.launch {
+            var previousAudioState = audioSessionCoordinator.state.value
+            audioSessionCoordinator.snapshot.collectLatest { audioSnapshot ->
+                if (previousAudioState == com.opendroid.ai.core.voice.AudioSessionState.SPEAKING &&
+                    audioSnapshot.state != com.opendroid.ai.core.voice.AudioSessionState.SPEAKING &&
+                    _agentState.value is AgentState.Speaking
+                ) {
+                    setAgentState(AgentState.Idle)
+                }
+                previousAudioState = audioSnapshot.state
+            }
+        }
+    }
+
+    private fun dispatchSpeakMessage(text: String, messageId: String?) {
+        val currentSpeak = onSpeakCallback
+        if (currentSpeak != null && currentSpeak !== onSpeakDefaultRef) {
+            currentSpeak.invoke(text)
+            return
+        }
+        val spokenId = audioSessionCoordinator.speakMessage(messageId = messageId, text = text)
+        if (spokenId.isEmpty() && _agentState.value is AgentState.Speaking) {
+            setAgentState(AgentState.Idle)
+        }
+    }
+
+    private fun dispatchBeginSpeechStream(messageId: String?): String {
+        val currentStart = onSpeakStreamStartCallback
+        if (currentStart != null && currentStart !== onSpeakStreamStartDefaultRef) {
+            return currentStart.invoke()
+        }
+        return audioSessionCoordinator.beginSpeechStream(messageId = messageId)
+    }
+
+    private suspend fun handleVoiceCommandIfMatched(
+        query: String,
+        userMsgId: String,
+        sessionId: String
+    ): Boolean {
+        val decision = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.parseCommand(query)
+        when (decision.intent) {
+            com.opendroid.ai.core.cognition.VoiceControlIntent.NONE -> return false
+            com.opendroid.ai.core.cognition.VoiceControlIntent.STOP_SPEAKING -> {
+                onStopSpeakingCallback?.invoke()
+                val msg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = "Okay, I've stopped speaking.",
+                    sender = ChatMessage.Sender.AGENT,
+                    modelBadge = "Voice"
+                )
+                conversationRepository.insertMessage(sessionId, msg)
+                setAgentState(AgentState.Idle)
+            }
+            com.opendroid.ai.core.cognition.VoiceControlIntent.MUTE -> {
+                onStopSpeakingCallback?.invoke()
+                settingsRepository.updateConfig { it.copy(voiceOutputMuted = true) }
+                val msg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = decision.spokenFeedback.ifBlank {
+                        "Voice output muted. Tap the speaker button or say \"talk to me\" whenever you want me to speak again."
+                    },
+                    sender = ChatMessage.Sender.AGENT,
+                    modelBadge = "Voice"
+                )
+                conversationRepository.insertMessage(sessionId, msg)
+                setAgentState(AgentState.Idle)
+            }
+            com.opendroid.ai.core.cognition.VoiceControlIntent.SET_TEXT_ONLY -> {
+                onStopSpeakingCallback?.invoke()
+                settingsRepository.updateConfig {
+                    it.copy(responseModalityPolicy = com.opendroid.ai.core.voice.ResponseModalityPolicy.TEXT_ONLY)
+                }
+                val msg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = decision.spokenFeedback.ifBlank {
+                        "Switched to Text Only mode. I'll stay quiet unless you tap Speak on a message."
+                    },
+                    sender = ChatMessage.Sender.AGENT,
+                    modelBadge = "Voice"
+                )
+                conversationRepository.insertMessage(sessionId, msg)
+                setAgentState(AgentState.Idle)
+            }
+            com.opendroid.ai.core.cognition.VoiceControlIntent.UNMUTE,
+            com.opendroid.ai.core.cognition.VoiceControlIntent.ENABLE_SPEAK -> {
+                settingsRepository.updateConfig {
+                    it.copy(
+                        voiceOutputMuted = false,
+                        responseModalityPolicy = com.opendroid.ai.core.voice.ResponseModalityPolicy.ALWAYS_SPEAK
+                    )
+                }
+                val replyText = decision.spokenFeedback.ifBlank {
+                    "Yes! Voice playback is active, and I'm right here—you can hear me now."
+                }
+                val msg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = replyText,
+                    sender = ChatMessage.Sender.AGENT,
+                    modelBadge = "Voice"
+                )
+                conversationRepository.insertMessage(sessionId, msg)
+                memoryManager.storeMessage(msg, sessionId)
+                _agentState.value = AgentState.Speaking(replyText)
+                dispatchSpeakMessage(replyText, msg.id)
+            }
+            com.opendroid.ai.core.cognition.VoiceControlIntent.READ_LAST_MESSAGE -> {
+                readLastMessageAloud(sessionId, userMsgId)
+            }
+        }
+        return true
+    }
+
+    private suspend fun readLastMessageAloud(sessionId: String, currentUserMsgId: String) {
+        val lastAgentMsg = conversationRepository.getMessages(sessionId)
+            .first()
+            .lastOrNull { it.sender == ChatMessage.Sender.AGENT && it.id != currentUserMsgId && it.text.isNotBlank() }
+        if (lastAgentMsg != null) {
+            _agentState.value = AgentState.Speaking(lastAgentMsg.text)
+            dispatchSpeakMessage(lastAgentMsg.text, lastAgentMsg.id)
+        } else {
+            val replyText = "I don't have an earlier reply in this chat yet, Zarro."
+            val msg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                text = replyText,
+                sender = ChatMessage.Sender.AGENT,
+                modelBadge = "Voice"
+            )
+            conversationRepository.insertMessage(sessionId, msg)
+            _agentState.value = AgentState.Speaking(replyText)
+            dispatchSpeakMessage(replyText, msg.id)
+        }
+    }
 
     // The contact picker the running task is waiting on, if any. Only its card may answer,
     // so a tap on an older card can never be read as an answer to this one.
@@ -763,6 +936,11 @@ class AgentLoop @Inject constructor(
                 _chatError.value = null
                 _agentState.value = AgentState.Thinking
 
+                // Deterministic owner voice-control routing before planner/alias execution.
+                if (handleVoiceCommandIfMatched(query, userMsg.id, sessionId)) {
+                    return
+                }
+
                 // 0. Check if this is a complex, multi-step query
                 //    If so, skip ALL shortcuts and let the LLM planner handle it properly
                 val complexity = intentClassifier.classifyComplexity(query)
@@ -854,7 +1032,6 @@ class AgentLoop @Inject constructor(
     ) {
         try {
             val speechText = humanizePreSpeech(alias.action)
-            onSpeakCallback?.invoke(speechText)
 
             // Save agent response
             val replyMsg = ChatMessage(
@@ -865,6 +1042,20 @@ class AgentLoop @Inject constructor(
             )
             conversationRepository.insertMessage(sessionId, replyMsg)
             memoryManager.storeMessage(replyMsg, sessionId)
+
+            val cfg = settingsRepository.llmConfig.first()
+            val shouldSpeak = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.shouldSpeakAutoResponse(
+                policy = cfg.responseModalityPolicy,
+                muted = cfg.voiceOutputMuted,
+                inputWasVoice = lastSpeechResultProvider?.invoke()?.let {
+                    it.text.equals(originalQuery, ignoreCase = true) ||
+                        it.originalRawText.equals(originalQuery, ignoreCase = true)
+                } == true,
+                explicitSpeechRequested = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.requestsSpokenReplyInText(originalQuery)
+            )
+            if (shouldSpeak) {
+                dispatchSpeakMessage(speechText, replyMsg.id)
+            }
 
             // Build a single-step plan from the alias
             val plan = buildSingleStepPlan(originalQuery, alias.action, alias.baseParams)
@@ -1036,7 +1227,16 @@ class AgentLoop @Inject constructor(
                 sender = ChatMessage.Sender.AGENT,
                 modelBadge = provider.name
             )
-            val streamSpeakingEnabled = onSpeakStreamStartCallback != null && onSpeakClauseCallback != null && onSpeakStreamFinishCallback != null
+            val shouldSpeakAuto = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.shouldSpeakAutoResponse(
+                policy = llmConfig.responseModalityPolicy,
+                muted = llmConfig.voiceOutputMuted,
+                inputWasVoice = recentSpeech != null,
+                explicitSpeechRequested = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.requestsSpokenReplyInText(userMsg.text)
+            )
+            val streamSpeakingEnabled = shouldSpeakAuto &&
+                onSpeakStreamStartCallback != null &&
+                onSpeakClauseCallback != null &&
+                onSpeakStreamFinishCallback != null
             val flashSpeechPlan = turnPrep.flashSpeechPlan
             val clauseSegmenter = if (streamSpeakingEnabled) {
                 com.opendroid.ai.core.voice.SpokenClauseSegmenter(
@@ -1078,7 +1278,7 @@ class AgentLoop @Inject constructor(
                         for (clause in readyClauses) {
                             if (activeSpeakStreamId.isEmpty()) {
                                 voicePipelineTracer?.markFirstSpeakableClause()
-                                activeSpeakStreamId = onSpeakStreamStartCallback?.invoke().orEmpty()
+                                activeSpeakStreamId = dispatchBeginSpeechStream(replyId)
                             }
                             if (activeSpeakStreamId.isNotEmpty()) {
                                 queuedAnyClause = true
@@ -1158,12 +1358,12 @@ class AgentLoop @Inject constructor(
             memoryManager.storeMessage(finalReplyMsg, sessionId)
             _chatError.value = null
 
-            if (clauseSegmenter != null) {
+            if (shouldSpeakAuto && clauseSegmenter != null) {
                 val tailClauses = clauseSegmenter.flush()
                 for (clause in tailClauses) {
                     if (activeSpeakStreamId.isEmpty()) {
                         voicePipelineTracer?.markFirstSpeakableClause()
-                        activeSpeakStreamId = onSpeakStreamStartCallback?.invoke().orEmpty()
+                        activeSpeakStreamId = dispatchBeginSpeechStream(finalReplyMsg.id)
                     }
                     if (activeSpeakStreamId.isNotEmpty()) {
                         queuedAnyClause = true
@@ -1175,11 +1375,13 @@ class AgentLoop @Inject constructor(
                     onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
                 } else if (!queuedAnyClause) {
                     _agentState.value = AgentState.Speaking(finalReplyMsg.text)
-                    onSpeakCallback?.invoke(finalReplyMsg.text)
+                    dispatchSpeakMessage(finalReplyMsg.text, finalReplyMsg.id)
                 }
-            } else {
+            } else if (shouldSpeakAuto) {
                 _agentState.value = AgentState.Speaking(finalReplyMsg.text)
-                onSpeakCallback?.invoke(finalReplyMsg.text)
+                dispatchSpeakMessage(finalReplyMsg.text, finalReplyMsg.id)
+            } else {
+                _agentState.value = AgentState.Idle
             }
             val totalMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
             cognitiveOrchestrator.recordDiagnostic(
@@ -2277,8 +2479,19 @@ class AgentLoop @Inject constructor(
         memoryManager.storeMessage(assistantMsg, sessionId)
         conversationRepository.insertMessage(sessionId, assistantMsg)
 
-        _agentState.value = AgentState.Speaking(summaryText)
-        onSpeakCallback?.invoke(summaryText)
+        val cfg = settingsRepository.llmConfig.first()
+        val shouldSpeak = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.shouldSpeakAutoResponse(
+            policy = cfg.responseModalityPolicy,
+            muted = cfg.voiceOutputMuted,
+            inputWasVoice = false,
+            explicitSpeechRequested = false
+        )
+        if (shouldSpeak) {
+            _agentState.value = AgentState.Speaking(summaryText)
+            dispatchSpeakMessage(summaryText, assistantMsg.id)
+        } else {
+            _agentState.value = AgentState.Idle
+        }
     }
 
     private fun formatStreamedReply(text: String): String {

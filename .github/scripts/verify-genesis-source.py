@@ -253,10 +253,13 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/cognition/NexusConstitution.kt",
         "app/src/main/java/com/opendroid/ai/core/cognition/NexusContracts.kt",
         "app/src/main/java/com/opendroid/ai/core/cognition/NexusDiagnostics.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/NexusVoiceCommandRouter.kt",
         "app/src/main/java/com/opendroid/ai/core/cognition/PrismModelCapabilities.kt",
         "app/src/main/java/com/opendroid/ai/core/cognition/SentinelTrustAndRisk.kt",
         "app/src/test/java/com/opendroid/ai/core/cognition/NexusCognitionTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/cognition/NexusCognitionS24InstrumentedTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/ResonanceVoiceIntegrationTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/ResonanceS24InstrumentedTest.kt",
     }
 )
 

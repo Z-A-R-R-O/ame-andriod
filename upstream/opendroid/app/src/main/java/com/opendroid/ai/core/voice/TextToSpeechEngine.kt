@@ -26,6 +26,8 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class TextToSpeechEngine(
     private val context: Context,
@@ -57,12 +59,15 @@ class TextToSpeechEngine(
     private data class ActiveStreamTurn(
         val utteranceId: String,
         val speechGeneration: Long,
+        val opMutex: Mutex = Mutex(),
+        val pendingEnqueueJobs: MutableList<CompletableDeferred<Unit>> = mutableListOf(),
         var kokoroSession: KokoroStreamSession? = null,
         var routeDecided: Boolean = false,
         var useElevenLabs: Boolean = false,
         var useOmniVoice: Boolean = false,
         var useKokoro: Boolean = false,
         var finishedRequested: Boolean = false,
+        var playbackStartedNotified: Boolean = false,
         var streamedExpressionCount: Int = 0,
         val bufferedFallbackClauses: MutableList<String> = mutableListOf(),
         val pendingAndroidClauseIds: MutableSet<String> = mutableSetOf(),
@@ -71,6 +76,30 @@ class TextToSpeechEngine(
 
     private val streamLock = Any()
     private var activeStream: ActiveStreamTurn? = null
+    @Volatile
+    private var playbackStartedListener: ((utteranceId: String, backendLabel: String) -> Unit)? = null
+    @Volatile
+    private var failureListener: ((utteranceId: String, reason: String) -> Unit)? = null
+
+    override fun setPlaybackStartedListener(listener: ((utteranceId: String, backendLabel: String) -> Unit)?) {
+        playbackStartedListener = listener
+    }
+
+    override fun setFailureListener(listener: ((utteranceId: String, reason: String) -> Unit)?) {
+        failureListener = listener
+    }
+
+    private fun notifyPlaybackStarted(utteranceId: String, backendLabel: String) {
+        mainHandler.post {
+            playbackStartedListener?.invoke(utteranceId, backendLabel)
+        }
+    }
+
+    private fun notifyFailure(utteranceId: String, reason: String) {
+        mainHandler.post {
+            failureListener?.invoke(utteranceId, reason)
+        }
+    }
     @Volatile
     private var activeEmotion: TentativeEmotion = TentativeEmotion.NEUTRAL
     @Volatile
@@ -111,7 +140,17 @@ class TextToSpeechEngine(
                 if (tts == null) {
                     val instance = TextToSpeech(context, this)
                     instance.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
+                        override fun onStart(utteranceId: String?) {
+                            val startedId = utteranceId.orEmpty()
+                            if (startedId.isNotBlank()) {
+                                val resolvedId = synchronized(streamLock) {
+                                    activeStream?.takeIf { startedId in it.pendingAndroidClauseIds }?.utteranceId ?: startedId
+                                }
+                                mainHandler.post {
+                                    notifyPlaybackStarted(resolvedId, "Android TTS")
+                                }
+                            }
+                        }
                         override fun onDone(utteranceId: String?) {
                             mainHandler.post {
                                 handleAndroidUtteranceDone(utteranceId.orEmpty())
@@ -239,237 +278,279 @@ class TextToSpeechEngine(
         val cleanedProbe = SpokenTextPreparer.prepareForSpeech(clauseText)
         if (cleanedProbe.isBlank()) return
 
+        val taskDone = CompletableDeferred<Unit>()
         val turn = synchronized(streamLock) {
-            activeStream?.takeIf { it.utteranceId == utteranceId && !it.finishedRequested }
+            activeStream?.takeIf { it.utteranceId == utteranceId && !it.finishedRequested }?.also { t ->
+                t.pendingEnqueueJobs += taskDone
+            }
         } ?: return
 
         scope.launch {
-            staleClipCleanup.join()
-            if (generation.get() != turn.speechGeneration) return@launch
+            try {
+                turn.opMutex.withLock {
+                    staleClipCleanup.join()
+                    if (generation.get() != turn.speechGeneration) return@withLock
 
-            val config = settingsRepository.llmConfig.first()
-            var directNeuralSession: KokoroStreamSession? = null
-            var isOmniVoiceTurn = false
-            var queueAndroidClause: String? = null
-            var androidClauseId: String? = null
+                    val config = settingsRepository.llmConfig.first()
+                    var directNeuralSession: KokoroStreamSession? = null
+                    var isOmniVoiceTurn = false
+                    var queueAndroidClause: String? = null
+                    var androidClauseId: String? = null
 
-            val onTurnCompleted: (Boolean) -> Unit = { _ ->
-                synchronized(streamLock) {
-                    if (activeStream === turn) activeStream = null
-                }
-                mainHandler.post {
-                    if (generation.get() == turn.speechGeneration) {
-                        onCompletionListener?.invoke(turn.utteranceId)
-                    }
-                }
-            }
-
-            synchronized(streamLock) {
-                if (activeStream !== turn || generation.get() != turn.speechGeneration) return@launch
-                if (!turn.routeDecided) {
-                    val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(cleanedProbe)
-                    val wantElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
-                        config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
-                        config.voiceOutputProvider != VoiceOutputProvider.OMNIVOICE_ADAPTIVE &&
-                        config.elevenLabsApiKey.isNotEmpty()
-                    val wantOmniVoice = !wantElevenLabs &&
-                        detectedLang == null &&
-                        (kokoroTts?.isOmniVoiceReadyForTurn(config) == true)
-                    val resolvedNeuralProfile = if (!wantElevenLabs && !wantOmniVoice && detectedLang == null) {
-                        resolveNeuralProfileForTurn(config, overrideProfile = null)
-                    } else {
-                        null
-                    }
-                    turn.routeDecided = true
-                    turn.useElevenLabs = wantElevenLabs
-                    if (wantOmniVoice) {
-                        val ovSession = kokoroTts.openOmniVoiceTurnSession(
-                            identityId = config.omniVoiceIdentityId,
-                            speed = config.ttsSpeechRate,
-                            explicitMode = null,
-                            onPlaybackStarted = null,
-                            onCompleted = onTurnCompleted
-                        )
-                        if (ovSession != null) {
-                            turn.useOmniVoice = true
-                            turn.kokoroSession = ovSession
+                    val onTurnCompleted: (Boolean) -> Unit = { natural ->
+                        synchronized(streamLock) {
+                            if (activeStream === turn) activeStream = null
                         }
-                    }
-                    if (!turn.useOmniVoice && resolvedNeuralProfile != null) {
-                        val session = kokoroTts?.openStreamingSessionForProfile(
-                            profile = resolvedNeuralProfile,
-                            speed = config.ttsSpeechRate,
-                            onCompleted = onTurnCompleted
-                        )
-                        if (session != null) {
-                            turn.useKokoro = true
-                            turn.kokoroSession = session
-                        }
-                    }
-                    if (!turn.useOmniVoice && !turn.useKokoro && !wantElevenLabs && detectedLang == null) {
-                        // Response-boundary fallback to Kokoro White if OmniVoice yielded at turn start.
-                        val fallbackProfile = resolveNeuralProfileForTurn(config, overrideProfile = null)
-                        if (fallbackProfile != null) {
-                            val session = kokoroTts?.openStreamingSessionForProfile(
-                                profile = fallbackProfile,
-                                speed = config.ttsSpeechRate,
-                                onCompleted = onTurnCompleted
-                            )
-                            if (session != null) {
-                                turn.useKokoro = true
-                                turn.kokoroSession = session
+                        mainHandler.post {
+                            if (generation.get() == turn.speechGeneration) {
+                                if (!natural && !turn.playbackStartedNotified) {
+                                    failureListener?.invoke(turn.utteranceId, "Speech synthesis interrupted or thermal-paused")
+                                }
+                                onCompletionListener?.invoke(turn.utteranceId)
                             }
                         }
                     }
-                }
 
-                when {
-                    turn.useElevenLabs -> {
-                        val rendered = ExpressiveSpeechRenderer.render(
-                            rawResponseText = clauseText,
-                            emotion = activeEmotion,
-                            personalityMode = activePersonalityMode,
-                            expressivenessIntensity = activeExpressiveness,
-                            forKokoroBackend = false
-                        )
-                        if (rendered.normalizedSpokenText.isNotBlank()) {
-                            turn.bufferedFallbackClauses += rendered.normalizedSpokenText
+                    synchronized(streamLock) {
+                        if (activeStream !== turn || generation.get() != turn.speechGeneration) return@withLock
+                        if (!turn.routeDecided) {
+                            val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(cleanedProbe)
+                            val wantElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
+                                config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
+                                config.voiceOutputProvider != VoiceOutputProvider.OMNIVOICE_ADAPTIVE &&
+                                config.elevenLabsApiKey.isNotEmpty()
+                            val wantOmniVoice = !wantElevenLabs &&
+                                detectedLang == null &&
+                                (kokoroTts?.isOmniVoiceReadyForTurn(config) == true)
+                            val resolvedNeuralProfile = if (!wantElevenLabs && !wantOmniVoice && detectedLang == null) {
+                                resolveNeuralProfileForTurn(config, overrideProfile = null)
+                            } else {
+                                null
+                            }
+                            turn.routeDecided = true
+                            turn.useElevenLabs = wantElevenLabs
+                            if (wantOmniVoice) {
+                                val ovSession = kokoroTts.openOmniVoiceTurnSession(
+                                    identityId = config.omniVoiceIdentityId,
+                                    speed = config.ttsSpeechRate,
+                                    explicitMode = null,
+                                    onPlaybackStarted = {
+                                        turn.playbackStartedNotified = true
+                                        notifyPlaybackStarted(turn.utteranceId, "ANGELIC (OmniVoice)")
+                                    },
+                                    onCompleted = onTurnCompleted
+                                )
+                                if (ovSession != null) {
+                                    turn.useOmniVoice = true
+                                    turn.kokoroSession = ovSession
+                                }
+                            }
+                            if (!turn.useOmniVoice && resolvedNeuralProfile != null) {
+                                val session = kokoroTts?.openStreamingSessionForProfile(
+                                    profile = resolvedNeuralProfile,
+                                    speed = config.ttsSpeechRate,
+                                    onPlaybackStarted = {
+                                        turn.playbackStartedNotified = true
+                                        notifyPlaybackStarted(turn.utteranceId, "Kokoro White")
+                                    },
+                                    onCompleted = onTurnCompleted
+                                )
+                                if (session != null) {
+                                    turn.useKokoro = true
+                                    turn.kokoroSession = session
+                                }
+                            }
+                            if (!turn.useOmniVoice && !turn.useKokoro && !wantElevenLabs && detectedLang == null) {
+                                // Response-boundary fallback to Kokoro White if OmniVoice yielded at turn start.
+                                val fallbackProfile = resolveNeuralProfileForTurn(config, overrideProfile = null)
+                                if (fallbackProfile != null) {
+                                    val session = kokoroTts?.openStreamingSessionForProfile(
+                                        profile = fallbackProfile,
+                                        speed = config.ttsSpeechRate,
+                                        onPlaybackStarted = {
+                                            turn.playbackStartedNotified = true
+                                            notifyPlaybackStarted(turn.utteranceId, "Kokoro White")
+                                        },
+                                        onCompleted = onTurnCompleted
+                                    )
+                                    if (session != null) {
+                                        turn.useKokoro = true
+                                        turn.kokoroSession = session
+                                    }
+                                }
+                            }
                         }
-                    }
-                    turn.useOmniVoice && turn.kokoroSession != null -> {
-                        isOmniVoiceTurn = true
-                        directNeuralSession = turn.kokoroSession
-                    }
-                    turn.useKokoro && turn.kokoroSession != null -> {
-                        isOmniVoiceTurn = false
-                        directNeuralSession = turn.kokoroSession
-                    }
-                    else -> {
-                        val rendered = ExpressiveSpeechRenderer.render(
-                            rawResponseText = clauseText,
-                            emotion = activeEmotion,
-                            personalityMode = activePersonalityMode,
-                            expressivenessIntensity = activeExpressiveness,
-                            forKokoroBackend = false
-                        )
-                        if (rendered.normalizedSpokenText.isNotBlank()) {
-                            turn.androidClauseSeq += 1
-                            val cid = "${turn.utteranceId}__c${turn.androidClauseSeq}"
-                            turn.pendingAndroidClauseIds += cid
-                            androidClauseId = cid
-                            queueAndroidClause = rendered.normalizedSpokenText
-                        }
-                    }
-                }
-            }
 
-            if (directNeuralSession != null) {
-                val effectiveMode = expressionModeOverride ?: if (config.personalityProfile.hybridExpressionsEnabled) {
-                    WhiteExpressionMode.WHITE_ALIVE_HYBRID
-                } else {
-                    WhiteExpressionMode.ENHANCED_PROSODY
+                        when {
+                            turn.useElevenLabs -> {
+                                val rendered = ExpressiveSpeechRenderer.render(
+                                    rawResponseText = clauseText,
+                                    emotion = activeEmotion,
+                                    personalityMode = activePersonalityMode,
+                                    expressivenessIntensity = activeExpressiveness,
+                                    forKokoroBackend = false
+                                )
+                                if (rendered.normalizedSpokenText.isNotBlank()) {
+                                    turn.bufferedFallbackClauses += rendered.normalizedSpokenText
+                                }
+                            }
+                            turn.useOmniVoice && turn.kokoroSession != null -> {
+                                isOmniVoiceTurn = true
+                                directNeuralSession = turn.kokoroSession
+                            }
+                            turn.useKokoro && turn.kokoroSession != null -> {
+                                isOmniVoiceTurn = false
+                                directNeuralSession = turn.kokoroSession
+                            }
+                            else -> {
+                                val rendered = ExpressiveSpeechRenderer.render(
+                                    rawResponseText = clauseText,
+                                    emotion = activeEmotion,
+                                    personalityMode = activePersonalityMode,
+                                    expressivenessIntensity = activeExpressiveness,
+                                    forKokoroBackend = false
+                                )
+                                if (rendered.normalizedSpokenText.isNotBlank()) {
+                                    turn.androidClauseSeq += 1
+                                    val cid = "${turn.utteranceId}__c${turn.androidClauseSeq}"
+                                    turn.pendingAndroidClauseIds += cid
+                                    androidClauseId = cid
+                                    queueAndroidClause = rendered.normalizedSpokenText
+                                }
+                            }
+                        }
+                    }
+
+                    if (directNeuralSession != null) {
+                        val effectiveMode = expressionModeOverride ?: if (config.personalityProfile.hybridExpressionsEnabled) {
+                            WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                        } else {
+                            WhiteExpressionMode.ENHANCED_PROSODY
+                        }
+                        if (isOmniVoiceTurn) {
+                            val omniRendered = ExpressiveSpeechRenderer.render(
+                                rawResponseText = clauseText,
+                                emotion = activeEmotion,
+                                personalityMode = activePersonalityMode,
+                                expressivenessIntensity = activeExpressiveness,
+                                forKokoroBackend = false,
+                                expressionMode = effectiveMode,
+                                forOmniVoiceBackend = true
+                            )
+                            if (omniRendered.normalizedSpokenText.isNotBlank()) {
+                                val cadence = CadencePacingEngine.planClauseCadence(
+                                    clauseText = omniRendered.normalizedSpokenText,
+                                    emotion = activeEmotion,
+                                    personalityMode = activePersonalityMode,
+                                    clauseIndex = 0,
+                                    totalClauses = 2,
+                                    profileConfig = config.personalityProfile
+                                )
+                                if (config.personalityProfile.naturalPausesEnabled && cadence.prePauseMs >= EmotionalAudioComposer.MIN_PAUSE_MS) {
+                                    directNeuralSession.enqueueSilenceMs(cadence.prePauseMs)
+                                }
+                                directNeuralSession.enqueueClause(cadence.shapedClauseText, cadence.targetVocalRate)
+                                if (config.personalityProfile.naturalPausesEnabled && cadence.postPauseMs >= EmotionalAudioComposer.MIN_PAUSE_MS) {
+                                    directNeuralSession.enqueueSilenceMs(cadence.postPauseMs.coerceAtMost(140))
+                                }
+                            }
+                        } else {
+                            val canEmitExpression = synchronized(streamLock) {
+                                turn.streamedExpressionCount < EmotionalAudioComposer.MAX_EXPRESSIONS_PER_TURN
+                            }
+                            val clauseProfile = config.personalityProfile.copy(
+                                vocalExpressiveness = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
+                                hybridExpressionsEnabled = config.personalityProfile.hybridExpressionsEnabled && canEmitExpression
+                            )
+                            val clausePlan = EmotionalAudioComposer.composePlan(
+                                rawResponseText = clauseText,
+                                emotion = activeEmotion,
+                                personalityMode = activePersonalityMode,
+                                profileConfig = clauseProfile,
+                                mode = effectiveMode,
+                                capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(
+                                    KokoroVoiceProfile.fromId(config.voiceProfileId),
+                                    hybridExpressionsEnabled = effectiveMode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
+                                )
+                            )
+                            val emitted = EmotionalAudioComposer.streamPlanIntoSession(
+                                plan = clausePlan,
+                                session = directNeuralSession,
+                                assetLibrary = expressionAssetLibrary,
+                                isCancelled = { generation.get() != turn.speechGeneration }
+                            )
+                            if (emitted.isNotEmpty()) {
+                                synchronized(streamLock) {
+                                    turn.streamedExpressionCount += emitted.size
+                                }
+                            }
+                        }
+                    }
+                    val aClause = queueAndroidClause
+                    val aId = androidClauseId
+                    if (aClause != null && aId != null) {
+                        val startedOk = speakSingleAndroidClause(aClause, aId, config, turn.speechGeneration)
+                        if (startedOk && !turn.playbackStartedNotified) {
+                            turn.playbackStartedNotified = true
+                            notifyPlaybackStarted(turn.utteranceId, "Android TTS Fallback")
+                        } else if (!startedOk && !turn.playbackStartedNotified) {
+                            notifyFailure(turn.utteranceId, "Local Android TTS unavailable")
+                        }
+                    }
                 }
-                if (isOmniVoiceTurn) {
-                    val omniRendered = ExpressiveSpeechRenderer.render(
-                        rawResponseText = clauseText,
-                        emotion = activeEmotion,
-                        personalityMode = activePersonalityMode,
-                        expressivenessIntensity = activeExpressiveness,
-                        forKokoroBackend = false,
-                        expressionMode = effectiveMode,
-                        forOmniVoiceBackend = true
-                    )
-                    if (omniRendered.normalizedSpokenText.isNotBlank()) {
-                        val cadence = CadencePacingEngine.planClauseCadence(
-                            clauseText = omniRendered.normalizedSpokenText,
-                            emotion = activeEmotion,
-                            personalityMode = activePersonalityMode,
-                            clauseIndex = 0,
-                            totalClauses = 2,
-                            profileConfig = config.personalityProfile
-                        )
-                        if (config.personalityProfile.naturalPausesEnabled && cadence.prePauseMs >= EmotionalAudioComposer.MIN_PAUSE_MS) {
-                            directNeuralSession.enqueueSilenceMs(cadence.prePauseMs)
-                        }
-                        directNeuralSession.enqueueClause(cadence.shapedClauseText, cadence.targetVocalRate)
-                        if (config.personalityProfile.naturalPausesEnabled && cadence.postPauseMs >= EmotionalAudioComposer.MIN_PAUSE_MS) {
-                            directNeuralSession.enqueueSilenceMs(cadence.postPauseMs.coerceAtMost(140))
-                        }
-                    }
-                } else {
-                    val canEmitExpression = synchronized(streamLock) {
-                        turn.streamedExpressionCount < EmotionalAudioComposer.MAX_EXPRESSIONS_PER_TURN
-                    }
-                    val clauseProfile = config.personalityProfile.copy(
-                        vocalExpressiveness = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
-                        hybridExpressionsEnabled = config.personalityProfile.hybridExpressionsEnabled && canEmitExpression
-                    )
-                    val clausePlan = EmotionalAudioComposer.composePlan(
-                        rawResponseText = clauseText,
-                        emotion = activeEmotion,
-                        personalityMode = activePersonalityMode,
-                        profileConfig = clauseProfile,
-                        mode = effectiveMode,
-                        capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(
-                            KokoroVoiceProfile.fromId(config.voiceProfileId),
-                            hybridExpressionsEnabled = effectiveMode == WhiteExpressionMode.WHITE_ALIVE_HYBRID
-                        )
-                    )
-                    val emitted = EmotionalAudioComposer.streamPlanIntoSession(
-                        plan = clausePlan,
-                        session = directNeuralSession,
-                        assetLibrary = expressionAssetLibrary,
-                        isCancelled = { generation.get() != turn.speechGeneration }
-                    )
-                    if (emitted.isNotEmpty()) {
-                        synchronized(streamLock) {
-                            turn.streamedExpressionCount += emitted.size
-                        }
-                    }
-                }
-            }
-            val aClause = queueAndroidClause
-            val aId = androidClauseId
-            if (aClause != null && aId != null) {
-                speakSingleAndroidClause(aClause, aId, config, turn.speechGeneration)
+            } finally {
+                taskDone.complete(Unit)
             }
         }
     }
 
     override fun finishSpeechStream(utteranceId: String) {
-        val turn = synchronized(streamLock) {
-            activeStream?.takeIf { it.utteranceId == utteranceId }
-        } ?: run {
+        val (turn, priorEnqueues) = synchronized(streamLock) {
+            val t = activeStream?.takeIf { it.utteranceId == utteranceId }
+            if (t == null) {
+                null to emptyList()
+            } else {
+                t.finishedRequested = true
+                t to t.pendingEnqueueJobs.toList()
+            }
+        }
+        if (turn == null) {
             mainHandler.post { onCompletionListener?.invoke(utteranceId) }
             return
         }
 
         scope.launch {
+            // Serialize strictly AFTER every queued enqueueSpeechClause coroutine finishes routing & queuing,
+            // preventing premature activeStream clearing and silent clause drops on fast/short replies.
+            for (job in priorEnqueues) {
+                job.await()
+            }
             if (generation.get() != turn.speechGeneration) return@launch
             var kokoroSession: KokoroStreamSession? = null
             var elevenLabsText: String? = null
             var completeNow = false
 
-            synchronized(streamLock) {
-                if (activeStream !== turn || generation.get() != turn.speechGeneration) return@launch
-                turn.finishedRequested = true
-                when {
-                    turn.useElevenLabs -> {
-                        val joined = turn.bufferedFallbackClauses.joinToString(" ").trim()
-                        if (joined.isNotEmpty()) {
-                            elevenLabsText = joined
-                        } else {
-                            completeNow = true
-                            activeStream = null
+            turn.opMutex.withLock {
+                synchronized(streamLock) {
+                    if (activeStream !== turn || generation.get() != turn.speechGeneration) return@launch
+                    when {
+                        turn.useElevenLabs -> {
+                            val joined = turn.bufferedFallbackClauses.joinToString(" ").trim()
+                            if (joined.isNotEmpty()) {
+                                elevenLabsText = joined
+                            } else {
+                                completeNow = true
+                                activeStream = null
+                            }
                         }
-                    }
-                    (turn.useKokoro || turn.useOmniVoice) && turn.kokoroSession != null -> {
-                        kokoroSession = turn.kokoroSession
-                    }
-                    else -> {
-                        if (turn.pendingAndroidClauseIds.isEmpty()) {
-                            completeNow = true
-                            activeStream = null
+                        (turn.useKokoro || turn.useOmniVoice) && turn.kokoroSession != null -> {
+                            kokoroSession = turn.kokoroSession
+                        }
+                        else -> {
+                            if (turn.pendingAndroidClauseIds.isEmpty()) {
+                                completeNow = true
+                                activeStream = null
+                            }
                         }
                     }
                 }
@@ -500,12 +581,24 @@ class TextToSpeechEngine(
                         utteranceId = turn.utteranceId,
                         speechGeneration = turn.speechGeneration
                     )
-                    if (!ok && generation.get() == turn.speechGeneration) {
-                        speakSingleAndroidClause(elText, turn.utteranceId, config, turn.speechGeneration)
+                    if (ok) {
+                        notifyPlaybackStarted(turn.utteranceId, "ElevenLabs")
+                    } else if (generation.get() == turn.speechGeneration) {
+                        val fallbackOk = speakSingleAndroidClause(elText, turn.utteranceId, config, turn.speechGeneration)
+                        if (fallbackOk) {
+                            notifyPlaybackStarted(turn.utteranceId, "Android TTS Fallback")
+                        } else {
+                            notifyFailure(turn.utteranceId, "Speech output engine unavailable")
+                        }
                     }
                 } catch (_: Exception) {
                     if (generation.get() == turn.speechGeneration) {
-                        speakSingleAndroidClause(elText, turn.utteranceId, config, turn.speechGeneration)
+                        val fallbackOk = speakSingleAndroidClause(elText, turn.utteranceId, config, turn.speechGeneration)
+                        if (fallbackOk) {
+                            notifyPlaybackStarted(turn.utteranceId, "Android TTS Fallback")
+                        } else {
+                            notifyFailure(turn.utteranceId, "Speech output engine unavailable")
+                        }
                     }
                 } finally {
                     synchronized(streamLock) {
@@ -521,18 +614,18 @@ class TextToSpeechEngine(
         clauseUtteranceId: String,
         config: com.opendroid.ai.data.models.LLMConfig,
         speechGeneration: Long
-    ) {
+    ): Boolean {
         if (!isInitialized && generation.get() == speechGeneration) {
             val ready = withTimeoutOrNull(1500L) {
                 ensureLocalTtsCreated().await()
             } ?: false
             if (!ready && generation.get() == speechGeneration) {
                 mainHandler.post { handleAndroidUtteranceDone(clauseUtteranceId) }
-                return
+                return false
             }
         }
         if (isInitialized && generation.get() == speechGeneration) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 tts?.let { engine ->
                     engine.setSpeechRate(config.ttsSpeechRate.coerceIn(0.6f, 1.8f))
                     engine.setPitch(config.ttsSpeechPitch.coerceIn(0.6f, 1.6f))
@@ -540,9 +633,13 @@ class TextToSpeechEngine(
                 val result = tts?.speak(clause, TextToSpeech.QUEUE_ADD, null, clauseUtteranceId)
                 if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
                     handleAndroidUtteranceDone(clauseUtteranceId)
+                    false
+                } else {
+                    result == TextToSpeech.SUCCESS
                 }
             }
         }
+        return false
     }
 
     private fun handleAndroidUtteranceDone(completedId: String) {
@@ -649,10 +746,15 @@ class TextToSpeechEngine(
                     identityId = config.omniVoiceIdentityId,
                     speed = config.ttsSpeechRate,
                     explicitMode = null,
-                    onPlaybackStarted = null
-                ) { _ ->
+                    onPlaybackStarted = {
+                        notifyPlaybackStarted(utteranceId, "ANGELIC (OmniVoice)")
+                    }
+                ) { natural ->
                     mainHandler.post {
                         if (generation.get() == speechGeneration) {
+                            if (!natural) {
+                                notifyFailure(utteranceId, "ANGELIC synthesis aborted or thermal-blocked")
+                            }
                             onCompletionListener?.invoke(utteranceId)
                         }
                     }
@@ -711,10 +813,16 @@ class TextToSpeechEngine(
                 val effectiveSpeed = (config.ttsSpeechRate * baseRateBias).coerceIn(0.75f, 1.30f)
                 val session = kokoroTts.openStreamingSessionForProfile(
                     profile = targetProfile,
-                    speed = effectiveSpeed
-                ) { _ ->
+                    speed = effectiveSpeed,
+                    onPlaybackStarted = {
+                        notifyPlaybackStarted(utteranceId, "Kokoro White")
+                    }
+                ) { natural ->
                     mainHandler.post {
                         if (generation.get() == speechGeneration) {
+                            if (!natural) {
+                                notifyFailure(utteranceId, "Kokoro White synthesis aborted")
+                            }
                             onCompletionListener?.invoke(utteranceId)
                         }
                     }
@@ -741,6 +849,7 @@ class TextToSpeechEngine(
                     ensureLocalTtsCreated().await()
                 } ?: false
                 if (!ready && generation.get() == speechGeneration) {
+                    notifyFailure(utteranceId, "Android TTS unavailable")
                     mainHandler.post {
                         if (generation.get() == speechGeneration) {
                             onCompletionListener?.invoke(utteranceId)
@@ -788,7 +897,10 @@ class TextToSpeechEngine(
                         }
                     }
                     val result = tts?.speak(preparedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-                    if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
+                    if (result == TextToSpeech.SUCCESS) {
+                        notifyPlaybackStarted(utteranceId, "Android TTS Fallback")
+                    } else if (generation.get() == speechGeneration) {
+                        notifyFailure(utteranceId, "Android TTS failed (code=$result)")
                         onCompletionListener?.invoke(utteranceId)
                     }
                 }
@@ -871,6 +983,11 @@ class TextToSpeechEngine(
                             true
                         }
                         player.start()
+                        mainHandler.post {
+                            if (generation.get() == speechGeneration) {
+                                notifyPlaybackStarted(utteranceId, "ElevenLabs")
+                            }
+                        }
                     } catch (e: Exception) {
                         releasePlayerLocked()
                         throw e

@@ -54,6 +54,7 @@ import com.opendroid.ai.core.voice.WakeAudioHandoffBridge
 import com.opendroid.ai.core.voice.WakeWordEnginePort
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.toSpeechRecognitionOptions
+import com.opendroid.ai.data.repository.ConversationRepository
 import com.opendroid.ai.data.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,12 +73,22 @@ import com.opendroid.ai.core.llm.OnDeviceEngineReleaser
 import com.opendroid.ai.core.llm.providers.LiteRTLMProvider
 import dagger.Module
 import dagger.Provides
+import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface ResonanceSingletonEntryPoint {
+    fun agentLoop(): AgentLoop
+    fun audioCoordinator(): AudioSessionCoordinator
+    fun conversationRepository(): ConversationRepository
+    fun settingsRepository(): SettingsRepository
+}
 
 @Module
 @InstallIn(SingletonComponent::class)

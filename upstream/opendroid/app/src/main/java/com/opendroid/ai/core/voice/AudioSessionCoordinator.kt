@@ -70,6 +70,9 @@ class AudioSessionCoordinator(
     private val _state = MutableStateFlow(AudioSessionState.DISABLED)
     val state: StateFlow<AudioSessionState> = _state.asStateFlow()
 
+    private val _playbackStatus = MutableStateFlow(VoicePlaybackStatus())
+    val playbackStatus: StateFlow<VoicePlaybackStatus> = _playbackStatus.asStateFlow()
+
     private val _transitionHistory = MutableStateFlow<List<AudioStateTransition>>(emptyList())
     val transitionHistory: StateFlow<List<AudioStateTransition>> = _transitionHistory.asStateFlow()
 
@@ -102,6 +105,8 @@ class AudioSessionCoordinator(
     private var activeApprovalResult: ((String, String) -> Unit)? = null
 
     private var activeTtsUtteranceId: String? = null
+    private var activePlaybackMessageId: String? = null
+    private var audioRouteMonitorStarted = false
     private var ttsPlaybackActive = false
     private var ttsResourcesReleased = true
     private var postSpeechAction: PostSpeechAction? = null
@@ -124,6 +129,33 @@ class AudioSessionCoordinator(
         ttsEngine.onCompletionListener = { utteranceId ->
             onTtsPlaybackFinished(utteranceId, resourcesReleased = true)
         }
+        ttsEngine.setPlaybackStartedListener { utteranceId, backendLabel ->
+            runSerialized {
+                if (utteranceId == activeTtsUtteranceId && ttsPlaybackActive) {
+                    _playbackStatus.value = VoicePlaybackStatus(
+                        stage = VoicePlaybackStage.SPEAKING,
+                        activeUtteranceId = utteranceId,
+                        activeMessageId = activePlaybackMessageId,
+                        backendLabel = backendLabel,
+                        failureReason = null,
+                        lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+                    )
+                }
+            }
+        }
+        ttsEngine.setFailureListener { utteranceId, reason ->
+            runSerialized {
+                if (utteranceId == activeTtsUtteranceId) {
+                    _playbackStatus.value = VoicePlaybackStatus(
+                        stage = VoicePlaybackStage.FAILED,
+                        activeUtteranceId = utteranceId,
+                        activeMessageId = activePlaybackMessageId,
+                        backendLabel = "",
+                        failureReason = reason
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -143,6 +175,7 @@ class AudioSessionCoordinator(
         serviceApprovalResultHandler = onApprovalUtterance
         serviceApprovalErrorHandler = onApprovalError
         refreshMicPermissionLocked()
+        audioRouteMonitorStarted = true
         audioRouteMonitor.start { route, disruptiveDisconnect ->
             onAudioRouteChanged(route, disruptiveDisconnect)
         }
@@ -162,6 +195,7 @@ class AudioSessionCoordinator(
         armedApprovalPlanId = null
         pendingApprovalListen.onAgentState(AgentState.Idle)
         approvalListenGate.disarm()
+        audioRouteMonitorStarted = false
         audioRouteMonitor.stop()
         interruptAllInternalLocked(
             reason = "service_destroyed",
@@ -175,6 +209,7 @@ class AudioSessionCoordinator(
      */
     fun shutdown() = runSerialized {
         serviceActive = false
+        audioRouteMonitorStarted = false
         audioRouteMonitor.stop()
         interruptAllInternalLocked(
             reason = "coordinator_shutdown",
@@ -351,6 +386,11 @@ class AudioSessionCoordinator(
     fun resumeAfterEmergencyStop() = runSerialized {
         emergencyStopped = false
         clearLastErrorLocked()
+        if (_playbackStatus.value.stage == VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+            )
+        }
         if (lastAudioFocusStatus == AudioFocusStatus.LOST) {
             lastAudioFocusStatus = AudioFocusStatus.NONE
         }
@@ -456,26 +496,51 @@ class AudioSessionCoordinator(
     fun speak(
         text: String,
         utteranceId: String = UUID.randomUUID().toString()
+    ): String = speakMessage(messageId = null, text = text, utteranceId = utteranceId)
+
+    /**
+     * Speaks a specific chat [messageId] through [TextToSpeechPort], tracking per-message
+     * playback status and stopping any conflicting prior utterance cleanly.
+     */
+    fun speakMessage(
+        messageId: String?,
+        text: String,
+        utteranceId: String = UUID.randomUUID().toString(),
+        explicitUserAction: Boolean = false
     ): String {
         var acceptedId = ""
         runSerialized {
+            if (explicitUserAction && emergencyStopped) {
+                emergencyStopped = false
+            }
+            if (ttsPlaybackActive && activeTtsUtteranceId != null) {
+                stopTtsInternalLocked()
+            }
             acceptedId = speakInternalLocked(
                 text = text,
                 utteranceId = utteranceId,
-                nextAction = null
+                nextAction = null,
+                messageId = messageId
             )
         }
         return acceptedId
     }
 
+    /** Replays [text] for [messageId], resetting prior stop flags for explicit owner taps. */
+    fun replayMessage(messageId: String?, text: String): String =
+        speakMessage(messageId = messageId, text = text, explicitUserAction = true)
+
     /**
      * Opens an incremental streaming speech session synchronized under coordinator ownership
      * so AI clauses can begin neural synthesis and playback before generation completes.
      */
-    fun beginSpeechStream(utteranceId: String = UUID.randomUUID().toString()): String {
+    fun beginSpeechStream(
+        utteranceId: String = UUID.randomUUID().toString(),
+        messageId: String? = null
+    ): String {
         var acceptedId = ""
         runSerialized {
-            acceptedId = beginSpeechStreamLocked(utteranceId)
+            acceptedId = beginSpeechStreamLocked(utteranceId, messageId)
         }
         return acceptedId
     }
@@ -552,6 +617,13 @@ class AudioSessionCoordinator(
             return@runSerialized
         }
         stopTtsInternalLocked()
+        val stoppedMsgId = activePlaybackMessageId
+        if (_playbackStatus.value.stage != VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = stoppedMsgId ?: _playbackStatus.value.lastSpokenMessageId
+            )
+        }
+        activePlaybackMessageId = null
         if (_state.value == AudioSessionState.SPEAKING) {
             transitionToLocked(
                 target = AudioSessionState.INTERRUPTED,
@@ -793,6 +865,11 @@ class AudioSessionCoordinator(
      */
     fun clearError() = runSerialized {
         clearLastErrorLocked()
+        if (_playbackStatus.value.stage == VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+            )
+        }
         if (_state.value == AudioSessionState.ERROR || _state.value == AudioSessionState.INTERRUPTED) {
             settleIdleOrStandbyLocked("error_cleared")
         } else {
@@ -868,6 +945,11 @@ class AudioSessionCoordinator(
         }
 
         clearLastErrorLocked()
+        if (_playbackStatus.value.stage == VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+            )
+        }
         speechSessionToken += 1L
         val sessionId = speechSessionToken
         activeSpeechCallbacksSessionId = sessionId
@@ -944,16 +1026,33 @@ class AudioSessionCoordinator(
         return sessionId
     }
 
+    private fun ensureAudioRouteMonitorStartedLocked() {
+        if (audioRouteMonitorStarted) return
+        audioRouteMonitorStarted = true
+        runCatching {
+            audioRouteMonitor.start { route, disruptiveDisconnect ->
+                onAudioRouteChanged(route, disruptiveDisconnect)
+            }
+        }
+    }
+
     private fun speakInternalLocked(
         text: String,
         utteranceId: String,
         nextAction: PostSpeechAction?,
         voiceOverrideName: String? = null,
-        forceLocalPreview: Boolean = false
+        forceLocalPreview: Boolean = false,
+        messageId: String? = null
     ): String {
         if (emergencyStopped) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                stage = VoicePlaybackStage.FAILED,
+                activeMessageId = messageId,
+                failureReason = "Emergency audio stop active"
+            )
             return ""
         }
+        ensureAudioRouteMonitorStartedLocked()
         // Never allow passive TTS output to interrupt active explicit user speech capture.
         if (currentPriority.level > AudioPriority.SPEECH_OUTPUT.level &&
             _state.value in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)
@@ -973,15 +1072,33 @@ class AudioSessionCoordinator(
         }
         lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
         if (!focusGranted) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                stage = VoicePlaybackStage.FAILED,
+                activeMessageId = messageId,
+                failureReason = "Audio focus denied by another app"
+            )
             recordErrorTransitionLocked("tts_focus_denied", "Unable to acquire audio focus for speech output")
             return ""
         }
 
         clearLastErrorLocked()
+        if (_playbackStatus.value.stage == VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+            )
+        }
         activeTtsUtteranceId = utteranceId
+        activePlaybackMessageId = messageId
         ttsPlaybackActive = true
         ttsResourcesReleased = false
         postSpeechAction = nextAction
+        _playbackStatus.value = VoicePlaybackStatus(
+            stage = VoicePlaybackStage.PREPARING,
+            activeUtteranceId = utteranceId,
+            activeMessageId = messageId,
+            backendLabel = "",
+            failureReason = null
+        )
 
         transitionToLocked(
             target = AudioSessionState.SPEAKING,
@@ -998,8 +1115,16 @@ class AudioSessionCoordinator(
         }
     }
 
-    private fun beginSpeechStreamLocked(utteranceId: String): String {
-        if (emergencyStopped) return ""
+    private fun beginSpeechStreamLocked(utteranceId: String, messageId: String? = null): String {
+        if (emergencyStopped) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                stage = VoicePlaybackStage.FAILED,
+                activeMessageId = messageId,
+                failureReason = "Emergency audio stop active"
+            )
+            return ""
+        }
+        ensureAudioRouteMonitorStartedLocked()
         if (currentPriority.level > AudioPriority.SPEECH_OUTPUT.level &&
             _state.value in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)
         ) {
@@ -1015,14 +1140,32 @@ class AudioSessionCoordinator(
         }
         lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
         if (!focusGranted) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                stage = VoicePlaybackStage.FAILED,
+                activeMessageId = messageId,
+                failureReason = "Audio focus denied by another app"
+            )
             recordErrorTransitionLocked("tts_focus_denied", "Unable to acquire audio focus for streaming speech output")
             return ""
         }
         clearLastErrorLocked()
+        if (_playbackStatus.value.stage == VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+            )
+        }
         activeTtsUtteranceId = utteranceId
+        activePlaybackMessageId = messageId
         ttsPlaybackActive = true
         ttsResourcesReleased = false
         postSpeechAction = null
+        _playbackStatus.value = VoicePlaybackStatus(
+            stage = VoicePlaybackStage.PREPARING,
+            activeUtteranceId = utteranceId,
+            activeMessageId = messageId,
+            backendLabel = "",
+            failureReason = null
+        )
         transitionToLocked(
             target = AudioSessionState.SPEAKING,
             reason = "tts_stream_speak",
@@ -1037,7 +1180,14 @@ class AudioSessionCoordinator(
     private fun completeSpeechTurnLocked(utteranceId: String) {
         val next = postSpeechAction
         postSpeechAction = null
+        val finishedMessageId = activePlaybackMessageId
         activeTtsUtteranceId = null
+        activePlaybackMessageId = null
+        if (_playbackStatus.value.stage != VoicePlaybackStage.FAILED) {
+            _playbackStatus.value = VoicePlaybackStatus(
+                lastSpokenMessageId = finishedMessageId ?: _playbackStatus.value.lastSpokenMessageId
+            )
+        }
         audioFocusController.abandonFocus()
         lastAudioFocusStatus = AudioFocusStatus.NONE
 

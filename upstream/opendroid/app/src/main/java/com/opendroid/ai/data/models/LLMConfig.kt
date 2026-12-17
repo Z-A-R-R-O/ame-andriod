@@ -17,6 +17,7 @@ import com.opendroid.ai.core.voice.OmniVoiceGenerationMode
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
 import com.opendroid.ai.core.voice.PersonalDictionaryEntry
 import com.opendroid.ai.core.voice.ResonanceIdentityCatalog
+import com.opendroid.ai.core.voice.ResponseModalityPolicy
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
 import com.opendroid.ai.core.personality.PersonalityProfileConfig
 import com.opendroid.ai.core.voice.WakeEngineConfig
@@ -126,6 +127,8 @@ data class LLMConfig(
     val cloudSpeechModel: String = SpeechRecognitionOptions.DEFAULT_CLOUD_MODEL,
     val cloudSpeechProviderKeyName: String = "OpenAI",
     val voiceOutputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO,
+    val responseModalityPolicy: ResponseModalityPolicy = ResponseModalityPolicy.ALWAYS_SPEAK,
+    val voiceOutputMuted: Boolean = false,
     val kokoroBackendMode: KokoroBackendMode = KokoroBackendMode.AUTO,
     val voiceProfileId: String = com.opendroid.ai.core.voice.KokoroVoiceProfile.DEFAULT.id,
     val omniVoiceIdentityId: String = ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID,

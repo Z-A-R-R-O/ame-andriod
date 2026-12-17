@@ -115,49 +115,19 @@ class OpenDroidService : Service() {
             }
         )
 
-        // Bind Agent Loop TTS (both single-shot and Operation FLOW clause streaming) to the coordinator.
+        // Bind service-only tracer and speech-result provider; AgentLoop owns coordinator TTS defaults
+        // so typed chat replies speak reliably even when microphone permission / service is off.
         agentLoop.voicePipelineTracer = voicePipelineTracer
         agentLoop.lastSpeechResultProvider = { routedSpeechEngine.lastTranscriptResult.value }
-        agentLoop.onSpeechDeliveryContextCallback = { emotion, mode, intensity ->
-            audioSessionCoordinator.setSpeechDeliveryContext(emotion, mode, intensity)
-        }
-        agentLoop.onSpeakCallback = { text ->
-            val spokenId = audioSessionCoordinator.speak(text)
-            if (spokenId.isEmpty() && agentLoop.agentState.value is AgentState.Speaking) {
-                agentLoop.setAgentState(AgentState.Idle)
-            }
-        }
-        agentLoop.onSpeakStreamStartCallback = {
-            audioSessionCoordinator.beginSpeechStream()
-        }
-        agentLoop.onSpeakClauseCallback = { utteranceId, clause ->
-            audioSessionCoordinator.enqueueSpeechClause(utteranceId, clause)
-        }
-        agentLoop.onSpeakStreamFinishCallback = { utteranceId ->
-            audioSessionCoordinator.finishSpeechStream(utteranceId)
-        }
-        // Stop and Clear cancel the task; speech already playing or still being fetched
-        // must stop with it.
-        agentLoop.onStopSpeakingCallback = {
-            audioSessionCoordinator.stopSpeaking()
-        }
 
-        // Mirror coordinator voice-query listening and TTS completion into AgentState.
+        // Mirror coordinator voice-query listening into AgentState.
         serviceScope.launch {
-            var previousAudioState: AudioSessionState = audioSessionCoordinator.state.value
             audioSessionCoordinator.snapshot.collectLatest { audioSnapshot ->
                 if (audioSnapshot.state == AudioSessionState.LISTENING &&
                     audioSnapshot.listeningMode == ListeningMode.VOICE_QUERY
                 ) {
                     agentLoop.setAgentState(AgentState.Listening)
                 }
-                if (previousAudioState == AudioSessionState.SPEAKING &&
-                    audioSnapshot.state != AudioSessionState.SPEAKING &&
-                    agentLoop.agentState.value is AgentState.Speaking
-                ) {
-                    agentLoop.setAgentState(AgentState.Idle)
-                }
-                previousAudioState = audioSnapshot.state
             }
         }
 
