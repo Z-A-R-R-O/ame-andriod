@@ -24,8 +24,10 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import kotlinx.coroutines.channels.awaitClose
 
 /**
  * LLM provider backed by LiteRT-LM (com.google.ai.edge.litertlm).
@@ -341,11 +343,38 @@ class LiteRTLMProvider @Inject constructor(
     }
 
     private class NativeSession(private val conversation: Conversation) : LiteRTSession {
-        /** LiteRT-LM emits only the new text in each message. */
-        override fun textChunks(prompt: String): Flow<String> =
-            conversation.sendMessageAsync(prompt)
-                .map { msg -> msg.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text } }
-                .filter { it.isNotEmpty() }
+        /**
+         * Bridges the callback-based native overload via our own coroutines runtime's `callbackFlow`,
+         * avoiding `litertlm-android`'s Flow wrapper calling binary-incompatible `SendChannel.close$default`.
+         */
+        override fun textChunks(prompt: String): Flow<String> = callbackFlow {
+            val callback = object : MessageCallback {
+                override fun onMessage(message: Message) {
+                    val delta = message.contents.contents
+                        .filterIsInstance<Content.Text>()
+                        .joinToString("") { it.text }
+                    if (delta.isNotEmpty()) {
+                        trySend(delta)
+                    }
+                }
+
+                override fun onDone() {
+                    close()
+                }
+
+                override fun onError(throwable: Throwable) {
+                    close(throwable)
+                }
+            }
+            try {
+                conversation.sendMessageAsync(prompt, callback, emptyMap())
+            } catch (t: Throwable) {
+                close(t)
+            }
+            awaitClose {
+                runCatching { conversation.cancelProcess() }
+            }
+        }
 
         /**
          * The flow from `sendMessageAsync` does not cancel anything when its collector stops,

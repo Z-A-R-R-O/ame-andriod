@@ -385,7 +385,8 @@ class AgentLoop @Inject constructor(
     private val settingsRepository: com.opendroid.ai.data.repository.SettingsRepository,
     private val reEvalEngine: dagger.Lazy<ReEvaluationEngine>,
     private val cognitiveOrchestrator: com.opendroid.ai.core.cognition.CognitiveOrchestrator,
-    private val audioSessionCoordinator: com.opendroid.ai.core.voice.AudioSessionCoordinator
+    private val audioSessionCoordinator: com.opendroid.ai.core.voice.AudioSessionCoordinator,
+    private val prismOrchestrationEngine: com.opendroid.ai.core.cognition.PrismOrchestrationEngine
 ) : ChatAgent {
     // SupervisorJob so one failed task can't cancel the scope for every later one, and
     // a handler so anything that still escapes a launch is logged rather than fatal.
@@ -1254,9 +1255,54 @@ class AgentLoop @Inject constructor(
                 capabilities = turnPrep.request.availableCapabilities
             )
 
+            val useMultiModelOrchestration = llmConfig.modelExecutionMode in setOf(
+                com.opendroid.ai.core.cognition.ModelExecutionMode.RACE,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.COUNCIL,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.PARALLEL,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.FAILOVER
+            )
+
             val providerStartNs = System.nanoTime()
             voicePipelineTracer?.markAiRequestSubmitted()
-            try {
+            var orchestratedAttribution: String? = null
+            if (useMultiModelOrchestration) {
+                try {
+                    val prismResult = prismOrchestrationEngine.orchestrateTurn(
+                        config = llmConfig,
+                        systemPrompt = systemPrompt,
+                        messages = lastMsgs,
+                        category = turnPrep.routeDecision.category,
+                        privacyRequirement = turnPrep.request.privacyRequirement,
+                        isNetworkConnected = memoryManager.workingMemory.isInternetAvailable,
+                        emotionalContext = emotionalContext,
+                        temperature = reactionPlan.recommendedTemperature,
+                        maxTokens = turnPrep.routeDecision.selectedProfile.maxOutputTokens,
+                        thinkingBudget = effectiveThinkingBudget
+                    )
+                    currentReplyText = prismResult.envelope.displayText
+                    orchestratedAttribution = prismResult.attributionSummary
+                    inserted = true
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    val failure = com.opendroid.ai.core.llm.error.LLMErrorMapper.fromThrowable(
+                        provider.name,
+                        resolvedModel,
+                        e
+                    )
+                    publishChatError(
+                        ChatErrorUiState.fromException(
+                            sessionId = sessionId,
+                            requestId = requestId,
+                            runId = runId,
+                            failure = failure,
+                            partialMessageId = null
+                        )
+                    )
+                    return
+                }
+            } else try {
                 provider.streamComplete(
                     LLMRequest(
                         systemPrompt = systemPrompt,
@@ -1353,7 +1399,23 @@ class AgentLoop @Inject constructor(
                 return
             }
 
-            val finalReplyMsg = replyMsg.copy(text = currentReplyText)
+            val userAskedHeritage = userMsg.text.contains("opendroid", ignoreCase = true) ||
+                userMsg.text.contains("gemini", ignoreCase = true) ||
+                userMsg.text.contains("model", ignoreCase = true) ||
+                userMsg.text.contains("who built", ignoreCase = true)
+            val responseEnvelope = com.opendroid.ai.core.personality.ValidatedResponseEnvelope.buildFrom(
+                rawText = currentReplyText,
+                providerName = provider.name,
+                modelId = resolvedModel,
+                emotionalContext = emotionalContext,
+                personalityConfig = llmConfig.personalityProfile,
+                latencyMs = ((System.nanoTime() - providerStartNs) / 1_000_000L).coerceAtLeast(0L),
+                userAskedHeritage = userAskedHeritage
+            )
+            val finalReplyMsg = replyMsg.copy(
+                text = responseEnvelope.displayText,
+                modelBadge = orchestratedAttribution ?: replyMsg.modelBadge
+            )
             conversationRepository.insertMessage(sessionId, finalReplyMsg)
             memoryManager.storeMessage(finalReplyMsg, sessionId)
             _chatError.value = null
@@ -1373,11 +1435,11 @@ class AgentLoop @Inject constructor(
                 if (activeSpeakStreamId.isNotEmpty()) {
                     _agentState.value = AgentState.Speaking(finalReplyMsg.text)
                     onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
-                } else if (!queuedAnyClause) {
+                } else if (!queuedAnyClause && responseEnvelope.spokenText.isNotBlank()) {
                     _agentState.value = AgentState.Speaking(finalReplyMsg.text)
                     dispatchSpeakMessage(finalReplyMsg.text, finalReplyMsg.id)
                 }
-            } else if (shouldSpeakAuto) {
+            } else if (shouldSpeakAuto && responseEnvelope.spokenText.isNotBlank()) {
                 _agentState.value = AgentState.Speaking(finalReplyMsg.text)
                 dispatchSpeakMessage(finalReplyMsg.text, finalReplyMsg.id)
             } else {

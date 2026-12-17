@@ -141,7 +141,17 @@ data class LLMConfig(
     val ttsPreferredVoiceName: String = "",
     val isDarkMode: Boolean = true,
     val lastModelFetch: Map<String, Long> = emptyMap(), // Provider -> last fetch timestamp
-    val modelCache: Map<String, List<AIModel>> = emptyMap() // Provider -> cached AIModels list
+    val modelCache: Map<String, List<AIModel>> = emptyMap(), // Provider -> cached AIModels list
+    val modelExecutionMode: com.opendroid.ai.core.cognition.ModelExecutionMode =
+        com.opendroid.ai.core.cognition.ModelExecutionMode.SMART_AUTO,
+    val providerConnections: List<com.opendroid.ai.core.cognition.ProviderConnectionSpec> = emptyList(),
+    val roleModelOverrides: Map<com.opendroid.ai.core.cognition.ProviderRole, String> = emptyMap(),
+    val budgetGuardConfig: com.opendroid.ai.core.cognition.BudgetGuardConfig =
+        com.opendroid.ai.core.cognition.BudgetGuardConfig(),
+    val preferredOriginModelId: String = "qwen-2.5-0.5b-it-litert",
+    val originDatasetOptIn: Boolean = false,
+    val originMaxDatasetItems: Int = 500,
+    val activeOriginAdapterId: String? = null
 )
 
 fun LLMConfig.toWakeEngineConfig(): WakeEngineConfig = WakeEngineConfig(

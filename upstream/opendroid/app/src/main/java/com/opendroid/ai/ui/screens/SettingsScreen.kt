@@ -133,6 +133,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateToBenchmark: () -> Unit,
     onNavigateToVoiceAudition: () -> Unit = {},
+    onNavigateToModelHub: () -> Unit = {},
     onNavigateToPrivacyPolicy: () -> Unit = {},
     onNavigateToTermsOfUse: () -> Unit = {},
     onNavigateToHelpCenter: () -> Unit = {},
@@ -788,6 +789,41 @@ fun SettingsScreen(
 
             // Active LLM Provider Selection Card
             if (selectedCategory == SettingsCategory.AI_PROVIDERS) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderColor, RoundedCornerShape(12.dp))
+                        .clickable { onNavigateToModelHub() },
+                    colors = CardDefaults.cardColors(containerColor = CardBackground)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PRISM & ORIGIN Model Hub",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Execution modes (${config.modelExecutionMode.label}), ORIGIN offline runtime, LoRA Training Studio & budgets",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowRight,
+                            contentDescription = "Open PRISM & ORIGIN Model Hub",
+                            tint = TextSecondary
+                        )
+                    }
+                }
+            }
             item {
                 Card(
                     modifier = Modifier

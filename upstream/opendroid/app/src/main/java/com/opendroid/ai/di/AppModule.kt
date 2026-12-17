@@ -88,6 +88,8 @@ interface ResonanceSingletonEntryPoint {
     fun audioCoordinator(): AudioSessionCoordinator
     fun conversationRepository(): ConversationRepository
     fun settingsRepository(): SettingsRepository
+    fun originLocalEngine(): com.opendroid.ai.core.cognition.OriginLocalEngine
+    fun prismOrchestrationEngine(): com.opendroid.ai.core.cognition.PrismOrchestrationEngine
 }
 
 @Module

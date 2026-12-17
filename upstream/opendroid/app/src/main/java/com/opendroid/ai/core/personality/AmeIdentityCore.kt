@@ -219,6 +219,13 @@ object AmeIdentityCore {
             ""
         }
         val reactionGuidance = reactionPlan?.promptGuidance.orEmpty()
+        val bloomUltraDirective = BloomUltraPersonalityEngine.composeUltraStyleDirective(
+            personalityConfig = personalityConfig,
+            emotionalContext = emotionalContext,
+            understanding = understanding,
+            reactionPlan = reactionPlan,
+            compact = compact
+        )
 
         if (compact) {
             return buildString {
@@ -228,6 +235,8 @@ object AmeIdentityCore {
                 append(personalityConfig.emojiPreference.promptHint)
                 append(" ")
                 append(spellingRule)
+                append(" ")
+                append(bloomUltraDirective)
                 if (emotionCue.isNotEmpty()) append(" $emotionCue")
                 if (reactionGuidance.isNotEmpty()) append(" $reactionGuidance")
                 if (clarifHint.isNotEmpty()) append(" $clarifHint")
@@ -242,6 +251,7 @@ object AmeIdentityCore {
             appendLine("- ${personalityConfig.emojiPreference.promptHint}")
             appendLine("- $spellingRule")
             appendLine("- Expression weights: warmth=${(personalityConfig.warmth * 100).toInt()}%, charm=${(personalityConfig.charm * 100).toInt()}%, playfulness=${(personalityConfig.playfulness * 100).toInt()}%, emotion=${(personalityConfig.expressionIntensity * 100).toInt()}%, vocal=${(personalityConfig.vocalExpressiveness * 100).toInt()}%.")
+            appendLine(bloomUltraDirective)
             if (emotionCue.isNotEmpty()) appendLine("- $emotionCue")
             if (reactionGuidance.isNotEmpty()) appendLine("- $reactionGuidance")
             if (clarifHint.isNotEmpty()) appendLine("- $clarifHint")
@@ -259,7 +269,7 @@ object AmeIdentityCore {
     ): String {
         var sanitized = rawPrompt.trim()
         if (sanitized.contains(IDENTITY_MARKER)) {
-            return sanitized
+            return BloomUltraPersonalityEngine.deduplicatePromptHeaders(sanitized)
         }
 
         var hadLegacyMarker = false
@@ -284,14 +294,15 @@ object AmeIdentityCore {
         )
 
         if (hadLegacyMarker || sanitized.isEmpty()) {
-            return if (sanitized.isEmpty()) header else "$header\n\n$sanitized"
+            val combined = if (sanitized.isEmpty()) header else "$header\n\n$sanitized"
+            return BloomUltraPersonalityEngine.deduplicatePromptHeaders(combined)
         }
 
         if (!rewroteLegacy) {
-            return rawPrompt
+            return BloomUltraPersonalityEngine.deduplicatePromptHeaders(rawPrompt)
         }
 
-        return "$header\n\n$sanitized"
+        return BloomUltraPersonalityEngine.deduplicatePromptHeaders("$header\n\n$sanitized")
     }
 
     fun formatSecondaryModelLabel(rawBadge: String?): String {

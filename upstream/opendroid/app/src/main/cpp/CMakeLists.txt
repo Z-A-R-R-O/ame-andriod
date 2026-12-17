@@ -98,6 +98,19 @@ target_link_options(ame_omnivoice_jni PRIVATE
     -Wl,-z,max-page-size=16384
 )
 
+add_library(ame_origin_train_jni SHARED
+    ame_origin_train_jni.cpp
+)
+target_link_libraries(ame_origin_train_jni PRIVATE
+    log
+    atomic
+    m
+)
+target_link_options(ame_origin_train_jni PRIVATE
+    -Wl,--gc-sections
+    -Wl,-z,max-page-size=16384
+)
+
 if(BUILD_OV_OPT_BENCH)
     set(OV_BENCH_SRC "" CACHE FILEPATH "Optional path to CLI benchmark source")
     if(OV_BENCH_SRC AND EXISTS "${OV_BENCH_SRC}")
