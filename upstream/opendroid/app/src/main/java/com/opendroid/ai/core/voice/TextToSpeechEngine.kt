@@ -61,6 +61,7 @@ class TextToSpeechEngine(
         var useElevenLabs: Boolean = false,
         var useKokoro: Boolean = false,
         var useSupertonicTags: Boolean = false,
+        var useChatterboxTags: Boolean = false,
         var finishedRequested: Boolean = false,
         val bufferedFallbackClauses: MutableList<String> = mutableListOf(),
         val pendingAndroidClauseIds: MutableSet<String> = mutableSetOf(),
@@ -257,8 +258,10 @@ class TextToSpeechEngine(
                     val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(prepared)
                     val wantElevenLabs = config.voiceOutputProvider != VoiceOutputProvider.LOCAL_ANDROID &&
                         config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
+                        config.voiceOutputProvider != VoiceOutputProvider.CHATTERBOX_TURBO &&
                         config.voiceOutputProvider != VoiceOutputProvider.KITTEN_FAST &&
                         config.voiceOutputProvider != VoiceOutputProvider.SUPERTONIC_NEURAL &&
+                        config.voiceOutputProvider != VoiceOutputProvider.POCKET_NEURAL &&
                         config.elevenLabsApiKey.isNotEmpty()
                     val resolvedNeuralProfile = if (!wantElevenLabs && detectedLang == null) {
                         resolveNeuralProfileForTurn(config, overrideProfile = null)
@@ -284,6 +287,7 @@ class TextToSpeechEngine(
                         if (session != null) {
                             turn.useKokoro = true
                             turn.useSupertonicTags = resolvedNeuralProfile.architecture == TtsModelArchitecture.SUPERTONIC_3
+                            turn.useChatterboxTags = resolvedNeuralProfile.architecture == TtsModelArchitecture.CHATTERBOX_TURBO
                             turn.kokoroSession = session
                         }
                     }
@@ -308,17 +312,30 @@ class TextToSpeechEngine(
 
             if (directKokoroSession != null) {
                 val taggedOrPrepared = synchronized(streamLock) {
-                    if (turn.useSupertonicTags) {
-                        ExpressiveSpeechRenderer.render(
-                            rawResponseText = clauseText,
-                            emotion = activeEmotion,
-                            personalityMode = activePersonalityMode,
-                            expressivenessIntensity = activeExpressiveness,
-                            forKokoroBackend = false,
-                            enableNativeExpressionTags = true
-                        ).normalizedSpokenText.ifBlank { prepared }
-                    } else {
-                        prepared
+                    when {
+                        turn.useChatterboxTags -> {
+                            ExpressiveSpeechRenderer.render(
+                                rawResponseText = clauseText,
+                                emotion = activeEmotion,
+                                personalityMode = activePersonalityMode,
+                                expressivenessIntensity = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
+                                forKokoroBackend = false,
+                                enableNativeExpressionTags = false,
+                                allowSustainedPhonemes = false,
+                                enableChatterboxTags = true
+                            ).normalizedSpokenText.ifBlank { prepared }
+                        }
+                        turn.useSupertonicTags -> {
+                            ExpressiveSpeechRenderer.render(
+                                rawResponseText = clauseText,
+                                emotion = activeEmotion,
+                                personalityMode = activePersonalityMode,
+                                expressivenessIntensity = activeExpressiveness,
+                                forKokoroBackend = false,
+                                enableNativeExpressionTags = true
+                            ).normalizedSpokenText.ifBlank { prepared }
+                        }
+                        else -> prepared
                     }
                 }
                 directKokoroSession.enqueueClause(taggedOrPrepared)
@@ -506,6 +523,7 @@ class TextToSpeechEngine(
                 config.voiceOutputProvider != VoiceOutputProvider.KOKORO_NEURAL &&
                 config.voiceOutputProvider != VoiceOutputProvider.KITTEN_FAST &&
                 config.voiceOutputProvider != VoiceOutputProvider.SUPERTONIC_NEURAL &&
+                config.voiceOutputProvider != VoiceOutputProvider.POCKET_NEURAL &&
                 apiKey.isNotEmpty()
 
             if (tryElevenLabs) {
@@ -525,22 +543,22 @@ class TextToSpeechEngine(
             }
 
             if (targetProfile != null && kokoroTts != null && generation.get() == speechGeneration) {
-                val neuralText = if (targetProfile.architecture == TtsModelArchitecture.SUPERTONIC_3) {
-                    ExpressiveSpeechRenderer.render(
-                        rawResponseText = rawText,
-                        emotion = activeEmotion,
-                        personalityMode = activePersonalityMode,
-                        expressivenessIntensity = activeExpressiveness,
-                        forKokoroBackend = false,
-                        enableNativeExpressionTags = true
-                    ).normalizedSpokenText.ifBlank { preparedText }
-                } else {
-                    preparedText
-                }
+                val capProfile = VoiceCapabilityRegistry.resolveForProfile(targetProfile)
+                val perfPlan = EmotionalPerformancePlanner.plan(
+                    rawText = rawText,
+                    emotion = activeEmotion,
+                    personalityMode = activePersonalityMode,
+                    expressivenessIntensity = (activeExpressiveness * config.personalityProfile.vocalExpressiveness).coerceIn(0f, 1f),
+                    capabilityProfile = capProfile
+                )
+                val neuralText = perfPlan.spokenText.ifBlank { preparedText }
+                val effectiveSpeed = (config.ttsSpeechRate *
+                    config.personalityProfile.conversationalPacing.rateBias *
+                    perfPlan.recommendedRateMultiplier).coerceIn(0.75f, 1.30f)
                 val played = kokoroTts.speakStreamingForProfile(
                     text = neuralText,
                     profile = targetProfile,
-                    speed = config.ttsSpeechRate
+                    speed = effectiveSpeed
                 ) { _ ->
                     mainHandler.post {
                         if (generation.get() == speechGeneration) {
@@ -732,9 +750,16 @@ class TextToSpeechEngine(
         }
         val configured = KokoroVoiceProfile.fromId(config.voiceProfileId)
         val hasKokoro = tts.isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M)
+        val hasChatterbox = tts.isArchitectureAvailable(TtsModelArchitecture.CHATTERBOX_TURBO)
         val hasKitten = tts.isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8)
         val hasSupertonic = tts.isArchitectureAvailable(TtsModelArchitecture.SUPERTONIC_3)
+        val hasPocket = tts.isArchitectureAvailable(TtsModelArchitecture.POCKET_TTS)
         return when (config.voiceOutputProvider) {
+            VoiceOutputProvider.CHATTERBOX_TURBO -> when {
+                hasChatterbox -> if (configured.architecture == TtsModelArchitecture.CHATTERBOX_TURBO) configured else KokoroVoiceProfile.CHATTERBOX_AME_SYNTH
+                hasKokoro -> KokoroVoiceProfile.AME_WHITE
+                else -> null
+            }
             VoiceOutputProvider.KITTEN_FAST -> when {
                 hasKitten -> if (configured.architecture == TtsModelArchitecture.KITTEN_V0_8) configured else KokoroVoiceProfile.AME_KITTEN_SPARK
                 hasKokoro -> KokoroVoiceProfile.AME_WHITE
@@ -745,6 +770,11 @@ class TextToSpeechEngine(
                 hasKokoro -> KokoroVoiceProfile.AME_WHITE
                 else -> null
             }
+            VoiceOutputProvider.POCKET_NEURAL -> when {
+                hasPocket -> if (configured.architecture == TtsModelArchitecture.POCKET_TTS) configured else KokoroVoiceProfile.POCKET_LOONA
+                hasKokoro -> KokoroVoiceProfile.AME_WHITE
+                else -> null
+            }
             VoiceOutputProvider.KOKORO_NEURAL -> when {
                 hasKokoro -> if (configured.architecture == TtsModelArchitecture.KOKORO_82M) configured else KokoroVoiceProfile.AME_WHITE
                 else -> null
@@ -752,6 +782,7 @@ class TextToSpeechEngine(
             VoiceOutputProvider.AUTO -> when {
                 tts.isArchitectureAvailable(configured.architecture) -> configured
                 hasKokoro -> KokoroVoiceProfile.AME_WHITE
+                hasPocket -> KokoroVoiceProfile.POCKET_LOONA
                 hasSupertonic -> KokoroVoiceProfile.SUPERTONIC_F1
                 hasKitten -> KokoroVoiceProfile.AME_KITTEN_SPARK
                 else -> null

@@ -795,6 +795,15 @@ class LocalWhisperSpeechProvider(
         }
         val words = normalizedText.split(Regex("""\s+""")).count { it.isNotBlank() }
         if (words == 1 && normalizedText.length <= 3) return true
+        // Detect Whisper phrase-repetition loops (e.g., "yes yes yes yes").
+        if (Regex("""\b(\w{2,})\s+\1\s+\1\b""", RegexOption.IGNORE_CASE).containsMatchIn(normalizedText)) {
+            return true
+        }
+        // Known empty/noise Whisper Base hallucinations that justify secondary Whisper Small check.
+        val cleanedLower = normalizedText.trim().lowercase().trimEnd('.', '!', '?')
+        if (cleanedLower in setOf("you", "bye", "mbc", "subtitles", "subtitle", "amara", "thanks for watching")) {
+            return true
+        }
         val lang = detectedLanguage.trim().lowercase()
         val expectedPriority = setOf("en", "ta", "hi", "tl", "")
         if (options.languageCode.isBlank() && lang.isNotEmpty() && lang !in expectedPriority) {
@@ -936,7 +945,7 @@ class LocalWhisperSpeechProvider(
         private const val INITIAL_BUFFER_CAPACITY = 16000 * 4
         private const val MAX_INITIAL_SILENCE_SAMPLES = 16000 * 6
         private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 11 / 10 // 1.1s
-        private const val SPEECH_LEAD_MARGIN_SAMPLES = 16000 * 180 / 1000 // 180 ms
-        private const val SPEECH_TAIL_MARGIN_SAMPLES = 16000 * 220 / 1000 // 220 ms
+        private const val SPEECH_LEAD_MARGIN_SAMPLES = 16000 * 380 / 1000 // 380 ms preserves quiet initial consonants
+        private const val SPEECH_TAIL_MARGIN_SAMPLES = 16000 * 360 / 1000 // 360 ms preserves soft ending syllables
     }
 }

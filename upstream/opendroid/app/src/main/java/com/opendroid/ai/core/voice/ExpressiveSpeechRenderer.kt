@@ -9,15 +9,16 @@ import com.opendroid.ai.core.personality.TentativeEmotion
 data class SpeechDeliveryMetadata(
     val emotion: TentativeEmotion = TentativeEmotion.NEUTRAL,
     val personalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY,
-    val expressivenessIntensity: Float = 0.65f,
+    val expressivenessIntensity: Float = 0.70f,
     val clausePauseHintMs: Int = 0,
     val strippedInternalTagCount: Int = 0,
-    val usedNativeExpressionTags: Boolean = false
+    val usedNativeExpressionTags: Boolean = false,
+    val appliedElongatedPhonemes: Boolean = false
 )
 
 /**
  * Clean separation produced by [ExpressiveSpeechRenderer] between [displayedText] shown to Zarro
- * in Chat and [normalizedSpokenText] sent to Kokoro / Android TTS.
+ * in Chat and [normalizedSpokenText] sent to Kokoro / Pocket / Supertonic / Android TTS.
  */
 data class RenderedSpeechUtterance(
     val displayedText: String,
@@ -26,23 +27,52 @@ data class RenderedSpeechUtterance(
 )
 
 /**
- * Bridges conversational LLM output and the WHITE III GPU Kokoro (`af_heart`) pipeline.
+ * ExpressiveSpeechRenderer V2 (Operation SOUL).
  *
- * Responsibilities:
+ * Bridges conversational LLM output and capability-verified voice backends:
  * - Preserves [displayedText] faithfully for UI readability (including natural expressive spelling).
- * - Strips internal emotion/stage directives (`[calm]`, `(softly)`, `<caring>`) so they are NEVER spoken aloud.
- * - Normalizes expressive vowel/consonant elongations (`Heyyy`, `Zarrooo`, `Awww`, `Hmmmm`, `Yessss`,
- *   `Ohhh`, `Goodnighttt`, `Reallyyy?`) into smooth, non-stuttering phonetic spellings that Kokoro G2P
- *   speaks warmly and naturally with zero latency regression.
+ * - Strips internal emotion/stage directives (`[calm]`, `(softly)`, `<emotion>`, `<pause/>`) so they
+ *   are NEVER spoken aloud on any backend.
+ * - Uses smooth, non-stuttering 2-letter sustained vowel forms (`Awwwwww` -> `Aaww,`, `Thank youuuu` ->
+ *   `Thank yoou,`, `So cuteeee` -> `so cuute`, `Hahahaha` -> `Ha ha ha!`, `Zarrooooo` -> `Zah-roo,`)
+ *   when [allowSustainedPhonemes] is active so G2P models linger gently without robotic triple-letter
+ *   glitches or mechanical repetition.
+ * - Emits native `<laugh>`, `<sigh>`, `<breath>` ONLY when [enableNativeExpressionTags] is true
+ *   for backends verified to support them (`Supertonic 3`).
  * - Enforces custom name pronunciations (`Zarro` = `Zah-roo`, `Ame` = `Ah-meh`, `Zenro` = `Zen-roh`).
  */
 object ExpressiveSpeechRenderer {
 
-    private val INTERNAL_TAG_BRACKET = Regex("""\[(warm|caring|playful|calm|soft|excited|cheerful|gentle|serious|focused|sigh|laughs?|chuckles?|pause|whisper(?:ing)?)\]""", RegexOption.IGNORE_CASE)
-    private val INTERNAL_TAG_ANGLE = Regex("""</?(?:emotion|tone|mood|style|delivery|pause)[^>]*>""", RegexOption.IGNORE_CASE)
-    private val INTERNAL_STAGE_PAREN = Regex("""\((softly|warmly|gently|playfully|quietly|smiling|laughs?|chuckles?|sighs?)\)""", RegexOption.IGNORE_CASE)
+    private val INTERNAL_TAG_BRACKET = Regex("""\[(warm|caring|playful|calm|soft|excited|cheerful|gentle|serious|focused|sigh|laughs?|chuckles?|pause|giggle|gasp|whisper(?:ing)?|happy|surprised|crying|groan|cough|sniff|clear_throat|yawn|angry|sad|fear|disgust|sarcastic)\]""", RegexOption.IGNORE_CASE)
+    private val INTERNAL_TAG_NON_CHATTERBOX = Regex("""\[(warm|caring|playful|calm|soft|excited|cheerful|gentle|serious|focused|pause)\]""", RegexOption.IGNORE_CASE)
+    private val CHATTERBOX_TAG_NORMALIZER = mapOf(
+        "[laughs]" to "[laugh]",
+        "[chuckles]" to "[chuckle]",
+        "[giggle]" to "[chuckle]"
+    )
+    private val CHATTERBOX_ANY_TAG_REGEX = Regex("""\[(?:happy|angry|sad|surprised|whispering|fear|disgust|sigh|groan|cough|sarcastic|crying|sniff|gasp|clear_throat|chuckle|yawn|laugh)]""")
+    private val CHATTERBOX_CHUCKLE_CUE = Regex("""\b(?:hehe+h?|he+he+|haha+h?)\b[,!\s]*""", RegexOption.IGNORE_CASE)
+    private val CHATTERBOX_GASP_CUE = Regex("""\bwait{2,}\b[,!\s]*""", RegexOption.IGNORE_CASE)
+    private val INTERNAL_TAG_ANGLE = Regex("""</?(?:emotion|tone|mood|style|delivery|pause|prosody)[^>]*>""", RegexOption.IGNORE_CASE)
+    private val INTERNAL_STAGE_PAREN = Regex("""\((softly|warmly|gently|playfully|quietly|smiling|laughs?|chuckles?|sighs?|giggles?)\)""", RegexOption.IGNORE_CASE)
 
-    // Exact curated mappings for common expressive conversational spellings tested against Kokoro af_heart.
+    // Smooth sustained-vowel rules (high expressiveness & long elongations) keeping zero triple-letter runs.
+    private val SUSTAINED_PHONEME_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""\ba+w{5,}\b""", RegexOption.IGNORE_CASE) to "Aaww,",
+        Regex("""\bh+m{5,}\b""", RegexOption.IGNORE_CASE) to "Hmm-mm,",
+        Regex("""\bthank\s+you{3,}\b""", RegexOption.IGNORE_CASE) to "Thank yoou,",
+        Regex("""\byou{3,}\b""", RegexOption.IGNORE_CASE) to "yoou",
+        Regex("""\bcute{3,}\b""", RegexOption.IGNORE_CASE) to "cuute",
+        Regex("""\bso+o{3,}\b""", RegexOption.IGNORE_CASE) to "soo",
+        Regex("""\bwhaa+t\b""", RegexOption.IGNORE_CASE) to "Whaat",
+        Regex("""\bno{3,}\b""", RegexOption.IGNORE_CASE) to "Noo!",
+        Regex("""\bo{3,}h+\b""", RegexOption.IGNORE_CASE) to "Ooh,",
+        Regex("""\b(?:ha){3,}h?\b""", RegexOption.IGNORE_CASE) to "Ha ha ha!",
+        Regex("""\b(?:he){3,}h?\b""", RegexOption.IGNORE_CASE) to "He he,",
+        Regex("""\bwelcome{3,}\b""", RegexOption.IGNORE_CASE) to "welcoome"
+    )
+
+    // Standard non-stuttering normalization rules (preserves existing baseline behavior cleanly).
     private val EXPRESSIVE_SPEECH_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Hey,",
         Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hi,",
@@ -61,9 +91,7 @@ object ExpressiveSpeechRenderer {
         Regex("""\byay{2,}\b""", RegexOption.IGNORE_CASE) to "Yay!"
     )
 
-    // Catch-all smoothing for arbitrary 3+ repeated trailing letters (e.g. "pleaseee" -> "please", "noooo" -> "no")
-    // while keeping English double letters intact.
-    private val SUPERTONIC_LAUGH_CUE = Regex("""\b(?:he+he+|ha+ha+|hehehe|hahaha)\b[,!\s]*""", RegexOption.IGNORE_CASE)
+    private val SUPERTONIC_LAUGH_CUE = Regex("""\b(?:(?:he){2,}h?|(?:ha){2,}h?|he+he+|ha+ha+)\b[,!\s]*""", RegexOption.IGNORE_CASE)
     private val SUPERTONIC_SIGH_CUE = Regex("""\ba+w{2,}\b[,.\s]*""", RegexOption.IGNORE_CASE)
     private val SUPERTONIC_BREATH_CUE = Regex("""\bh+m{2,}\b[,.\s]*""", RegexOption.IGNORE_CASE)
     private val TRIPLE_LETTER_RUN = Regex("""(\p{L})\1{2,}""")
@@ -78,7 +106,9 @@ object ExpressiveSpeechRenderer {
         personalityMode: AmePersonalityMode = AmePersonalityMode.EVERYDAY,
         expressivenessIntensity: Float = 0.65f,
         forKokoroBackend: Boolean = true,
-        enableNativeExpressionTags: Boolean = false
+        enableNativeExpressionTags: Boolean = false,
+        allowSustainedPhonemes: Boolean = true,
+        enableChatterboxTags: Boolean = false
     ): RenderedSpeechUtterance {
         if (rawResponseText.isBlank()) {
             return RenderedSpeechUtterance(
@@ -92,9 +122,8 @@ object ExpressiveSpeechRenderer {
             )
         }
 
-        // Count & strip leaked internal tags from both displayed text and spoken text.
         var tagCount = 0
-        fun stripTags(input: String): String {
+        fun stripTagsForDisplay(input: String): String {
             var s = input
             s = INTERNAL_TAG_BRACKET.replace(s) { tagCount++; "" }
             s = INTERNAL_TAG_ANGLE.replace(s) { tagCount++; "" }
@@ -102,11 +131,74 @@ object ExpressiveSpeechRenderer {
             return s.replace(MULTI_SPACE, " ").trim()
         }
 
-        val cleanDisplay = stripTags(rawResponseText)
-        var spoken = SpokenTextPreparer.prepareForSpeech(cleanDisplay)
+        fun prepareSpokenSource(input: String): String {
+            if (!enableChatterboxTags) {
+                return stripTagsForDisplay(input)
+            }
+            var s = input
+            s = INTERNAL_TAG_NON_CHATTERBOX.replace(s) { "" }
+            s = INTERNAL_TAG_ANGLE.replace(s) { "" }
+            s = INTERNAL_STAGE_PAREN.replace(s) { "" }
+            // Normalize plural Chatterbox tags like [laughs] -> [laugh], [chuckles] -> [chuckle]
+            s = Regex("""\[([a-zA-Z_]+)]""").replace(s) { m ->
+                val lower = m.value.lowercase()
+                CHATTERBOX_TAG_NORMALIZER[lower] ?: lower
+            }
+            return s.replace(MULTI_SPACE, " ").trim()
+        }
 
-        var emittedNativeTag = false
-        if (enableNativeExpressionTags && expressivenessIntensity >= 0.25f) {
+        val cleanDisplay = stripTagsForDisplay(rawResponseText)
+        val spokenSource = if (enableChatterboxTags) prepareSpokenSource(rawResponseText) else cleanDisplay
+
+        // Protect valid Chatterbox tags from SpokenTextPreparer punctuation/markdown cleanup
+        val preservedTags = mutableListOf<String>()
+        val shieldedSource = if (enableChatterboxTags) {
+            CHATTERBOX_ANY_TAG_REGEX.replace(spokenSource) { m ->
+                val idx = preservedTags.size
+                preservedTags += m.value
+                "XZXCBTAG${idx}XZX"
+            }
+        } else {
+            spokenSource
+        }
+
+        var spoken = SpokenTextPreparer.prepareForSpeech(shieldedSource)
+
+        var emittedNativeTag = preservedTags.isNotEmpty()
+        if (enableChatterboxTags) {
+            preservedTags.forEachIndexed { idx, tag ->
+                spoken = spoken.replace("XZXCBTAG${idx}XZX", tag)
+            }
+            if (expressivenessIntensity >= 0.25f) {
+                if (!CHATTERBOX_ANY_TAG_REGEX.containsMatchIn(spoken)) {
+                    when {
+                        CHATTERBOX_CHUCKLE_CUE.containsMatchIn(spoken) -> {
+                            val replacement = if (emotion == TentativeEmotion.EXCITED ||
+                                emotion == TentativeEmotion.AMUSEMENT ||
+                                personalityMode == AmePersonalityMode.CELEBRATION
+                            ) "[laugh] " else "[chuckle] "
+                            spoken = CHATTERBOX_CHUCKLE_CUE.replaceFirst(spoken, replacement)
+                            emittedNativeTag = true
+                        }
+                        emotion == TentativeEmotion.CONCERN ||
+                            emotion == TentativeEmotion.TIRED ||
+                            emotion == TentativeEmotion.WORRIED ||
+                            personalityMode == AmePersonalityMode.CARING -> {
+                            if (SUPERTONIC_SIGH_CUE.containsMatchIn(spoken)) {
+                                spoken = SUPERTONIC_SIGH_CUE.replaceFirst(spoken, "Aww... [sigh] ")
+                                emittedNativeTag = true
+                            }
+                        }
+                        emotion == TentativeEmotion.CURIOUS || emotion == TentativeEmotion.SURPRISE -> {
+                            if (CHATTERBOX_GASP_CUE.containsMatchIn(spoken) && spoken.contains('?')) {
+                                spoken = "[gasp] $spoken"
+                                emittedNativeTag = true
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (enableNativeExpressionTags && expressivenessIntensity >= 0.25f) {
             if (SUPERTONIC_LAUGH_CUE.containsMatchIn(spoken)) {
                 spoken = SUPERTONIC_LAUGH_CUE.replaceFirst(spoken, "<laugh> ")
                 emittedNativeTag = true
@@ -121,13 +213,21 @@ object ExpressiveSpeechRenderer {
             }
         }
 
-        // Normalize expressive elongated spellings so G2P speaks fluidly without stutters.
+        var appliedSustained = false
+        if (allowSustainedPhonemes && expressivenessIntensity >= 0.45f) {
+            for ((pattern, replacement) in SUSTAINED_PHONEME_RULES) {
+                if (pattern.containsMatchIn(spoken)) {
+                    spoken = pattern.replace(spoken, replacement)
+                    appliedSustained = true
+                }
+            }
+        }
+
         for ((pattern, replacement) in EXPRESSIVE_SPEECH_RULES) {
             spoken = pattern.replace(spoken, replacement)
         }
         spoken = TRIPLE_LETTER_RUN.replace(spoken) { m ->
             val ch = m.groupValues[1]
-            // Preserve double 'w' in "aww" or double 'm' in "hmm", collapse consonant/vowel triples cleanly.
             if (ch.equals("w", ignoreCase = true) || ch.equals("m", ignoreCase = true)) {
                 ch + ch
             } else {
@@ -135,11 +235,11 @@ object ExpressiveSpeechRenderer {
             }
         }
 
-        // Adjust natural emotional pacing using genuine punctuation cues (supported cleanly without model reload).
         if (expressivenessIntensity >= 0.4f &&
-            (personalityMode == AmePersonalityMode.CALM || emotion == TentativeEmotion.TIRED || emotion == TentativeEmotion.SAD)
+            (personalityMode == AmePersonalityMode.CALM ||
+                emotion == TentativeEmotion.TIRED ||
+                emotion == TentativeEmotion.SAD)
         ) {
-            // Soften harsh exclamation bangs during caring / late-night moments unless celebrating.
             spoken = spoken.replace('!', '.')
         }
 
@@ -154,6 +254,8 @@ object ExpressiveSpeechRenderer {
 
         val pauseHintMs = when (personalityMode) {
             AmePersonalityMode.CALM, AmePersonalityMode.CARING -> 140
+            AmePersonalityMode.STORYTELLING -> 150
+            AmePersonalityMode.THOUGHTFUL -> 160
             AmePersonalityMode.CELEBRATION, AmePersonalityMode.PLAYFUL -> 40
             else -> 80
         }
@@ -167,7 +269,8 @@ object ExpressiveSpeechRenderer {
                 expressivenessIntensity = expressivenessIntensity.coerceIn(0f, 1f),
                 clausePauseHintMs = pauseHintMs,
                 strippedInternalTagCount = tagCount,
-                usedNativeExpressionTags = emittedNativeTag
+                usedNativeExpressionTags = emittedNativeTag,
+                appliedElongatedPhonemes = appliedSustained
             )
         )
     }

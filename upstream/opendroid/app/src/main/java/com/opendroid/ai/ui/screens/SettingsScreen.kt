@@ -70,7 +70,9 @@ import com.opendroid.ai.core.voice.AliasNormalizationScope
 import com.opendroid.ai.core.voice.PersonalDictionaryCategory
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.personality.ConversationalPacing
 import com.opendroid.ai.core.personality.EmojiPreference
+import com.opendroid.ai.core.personality.ExpressionPresetProfile
 import com.opendroid.ai.core.personality.ResponseLengthPreference
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
@@ -160,6 +162,8 @@ fun SettingsScreen(
     val liteRtGpuAvailability by viewModel.liteRtGpuAvailability.collectAsState()
     val liteRtDownloadProgress by viewModel.liteRtDownloadProgress.collectAsState()
     val supertonicVoiceAvailability by viewModel.supertonicVoiceAvailability.collectAsState()
+    val pocketVoiceAvailability by viewModel.pocketVoiceAvailability.collectAsState()
+    val chatterboxVoiceAvailability by viewModel.chatterboxVoiceAvailability.collectAsState()
     val voiceModelError by viewModel.voiceModelError.collectAsState()
     val availableLocalVoices by viewModel.availableLocalVoices.collectAsState()
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
@@ -465,22 +469,48 @@ fun SettingsScreen(
                 }
                 item {
                     val personality = config.personalityProfile
+                    var newPrefText by remember { mutableStateOf("") }
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
                         Text(
-                            text = "Personality & Expression (BLOOM)",
+                            text = "Personality & Expression Studio (SOUL)",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )
                         Spacer(modifier = Modifier.height(AmeSpacing.xs))
                         Text(
-                            text = "Adapts Ame's conversational warmth, natural pacing, and emotional awareness to context.",
+                            text = "Tune Ame's warmth, charm, playfulness, conversational pacing, and vocal delivery.",
                             style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        Text(
+                            text = "Expression Profile Preset",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ExpressionPresetProfile.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = personality.expressionPreset == preset,
+                                    onClick = { viewModel.applyExpressionPreset(preset) },
+                                    label = { Text(preset.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = personality.expressionPreset.description,
+                            fontSize = 11.sp,
                             color = TextSecondary
                         )
                         Spacer(modifier = Modifier.height(AmeSpacing.md))
                         AmeSwitchRow(
                             title = "Automatic Contextual Adaptation",
-                            subtitle = "Gently shift between Everyday, Playful, Caring, Focused, Celebration, and Calm tones.",
+                            subtitle = "Fluidly transition across Everyday, Playful, Caring, Celebration, Curious, Thoughtful, Storytelling, Calm, and Focused modes.",
                             checked = personality.autoContextualAdaptation,
                             onCheckedChange = { enabled ->
                                 viewModel.updatePersonalityProfile { it.copy(autoContextualAdaptation = enabled) }
@@ -498,7 +528,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(AmeSpacing.sm))
                         AmeSwitchRow(
                             title = "Natural Expressive Spelling",
-                            subtitle = "Allow conversational cues like Heyyy, Awww, and Hmmm in relaxed chats (normalized cleanly for speech).",
+                            subtitle = "Allow expressive cues like Awwwwww, Hahahaha, Thank youuuu, and So cuteeee in relaxed chats.",
                             checked = personality.allowExpressiveSpelling,
                             onCheckedChange = { enabled ->
                                 viewModel.updatePersonalityProfile { it.copy(allowExpressiveSpelling = enabled) }
@@ -506,14 +536,25 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(AmeSpacing.md))
                         Text(
-                            text = "Expression Intensity (${(personality.expressionIntensity * 100).toInt()}%)",
+                            text = "Warmth (${(personality.warmth * 100).toInt()}%)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = TextSecondary
                         )
                         Slider(
-                            value = personality.expressionIntensity,
-                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(expressionIntensity = v) } },
+                            value = personality.warmth,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(warmth = v) } },
+                            valueRange = 0f..1f
+                        )
+                        Text(
+                            text = "Charm (${(personality.charm * 100).toInt()}%)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = personality.charm,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(charm = v) } },
                             valueRange = 0f..1f
                         )
                         Text(
@@ -528,16 +569,44 @@ fun SettingsScreen(
                             valueRange = 0f..1f
                         )
                         Text(
-                            text = "Warmth (${(personality.warmth * 100).toInt()}%)",
+                            text = "Emotional Expressiveness (${(personality.expressionIntensity * 100).toInt()}%)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = TextSecondary
                         )
                         Slider(
-                            value = personality.warmth,
-                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(warmth = v) } },
+                            value = personality.expressionIntensity,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(expressionIntensity = v) } },
                             valueRange = 0f..1f
                         )
+                        Text(
+                            text = "Vocal Expressiveness (${(personality.vocalExpressiveness * 100).toInt()}%)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = personality.vocalExpressiveness,
+                            onValueChange = { v -> viewModel.updatePersonalityProfile { it.copy(vocalExpressiveness = v) } },
+                            valueRange = 0f..1f
+                        )
+                        Spacer(modifier = Modifier.height(AmeSpacing.sm))
+                        Text(
+                            text = "Conversational Pacing",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ConversationalPacing.entries.forEach { pacing ->
+                                FilterChip(
+                                    selected = personality.conversationalPacing == pacing,
+                                    onClick = { viewModel.updatePersonalityProfile { it.copy(conversationalPacing = pacing) } },
+                                    label = { Text(pacing.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(AmeSpacing.sm))
                         Text(
                             text = "Response Length",
@@ -570,6 +639,70 @@ fun SettingsScreen(
                                     onClick = { viewModel.updatePersonalityProfile { it.copy(emojiPreference = pref) } },
                                     label = { Text(pref.label, fontSize = 11.sp) }
                                 )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(AmeSpacing.md))
+                        AmeSwitchRow(
+                            title = "Personal Expression Learning (Local)",
+                            subtitle = "Apply only explicitly confirmed conversational style preferences (editable & clearable below).",
+                            checked = personality.personalExpressionLearningEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.updatePersonalityProfile { it.copy(personalExpressionLearningEnabled = enabled) }
+                            }
+                        )
+                        if (personality.personalExpressionLearningEnabled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = newPrefText,
+                                    onValueChange = { newPrefText = it },
+                                    label = { Text("Add confirmed style rule (e.g. 'Short warm late-night replies')", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    if (newPrefText.isNotBlank()) {
+                                        viewModel.addConfirmedExpressionPreference("Style", newPrefText)
+                                        newPrefText = ""
+                                    }
+                                }) {
+                                    Text("Save", color = AccentCyan, fontSize = 12.sp)
+                                }
+                            }
+                            if (personality.confirmedPreferences.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Confirmed Rules (${personality.confirmedPreferences.size})", fontSize = 11.sp, color = TextSecondary)
+                                    TextButton(onClick = { viewModel.clearConfirmedExpressionPreferences() }) {
+                                        Text("Clear All", fontSize = 11.sp, color = AccentRed)
+                                    }
+                                }
+                                personality.confirmedPreferences.forEach { pref ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = pref.summary,
+                                            fontSize = 11.sp,
+                                            color = if (pref.enabled) TextPrimary else TextSecondary,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { viewModel.toggleConfirmedExpressionPreference(pref.id) }
+                                        )
+                                        TextButton(onClick = { viewModel.deleteConfirmedExpressionPreference(pref.id) }) {
+                                            Text("Remove", fontSize = 10.sp, color = AccentRed)
+                                        }
+                                    }
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(AmeSpacing.md))
@@ -2178,6 +2311,8 @@ fun SettingsScreen(
                         val isLiteRtGpuReady = liteRtGpuAvailability is VoiceModelAvailability.Installed
                         val isKittenReady = kittenVoiceAvailability is VoiceModelAvailability.Installed
                         val isSupertonicReady = supertonicVoiceAvailability is VoiceModelAvailability.Installed
+                        val isPocketReady = pocketVoiceAvailability is VoiceModelAvailability.Installed
+                        val isChatterboxReady = chatterboxVoiceAvailability is VoiceModelAvailability.Installed
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2368,8 +2503,10 @@ fun SettingsScreen(
                             val previewing = previewingVoiceKey == profile.id
                             val profileReady = when (profile.architecture) {
                                 TtsModelArchitecture.KOKORO_82M -> isKokoroReady || isLiteRtGpuReady
+                                TtsModelArchitecture.CHATTERBOX_TURBO -> isChatterboxReady
                                 TtsModelArchitecture.KITTEN_V0_8 -> isKittenReady
                                 TtsModelArchitecture.SUPERTONIC_3 -> isSupertonicReady
+                                TtsModelArchitecture.POCKET_TTS -> isPocketReady
                             }
                             Row(
                                 modifier = Modifier
@@ -3368,6 +3505,8 @@ fun SettingsScreen(
                                 listOf(
                                     VoiceOutputProvider.AUTO to "Auto",
                                     VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
+                                    VoiceOutputProvider.CHATTERBOX_TURBO to "Chatterbox",
+                                    VoiceOutputProvider.POCKET_NEURAL to "Pocket 100M",
                                     VoiceOutputProvider.SUPERTONIC_NEURAL to "Supertonic 3",
                                     VoiceOutputProvider.KITTEN_FAST to "Quick",
                                     VoiceOutputProvider.LOCAL_ANDROID to "Device",

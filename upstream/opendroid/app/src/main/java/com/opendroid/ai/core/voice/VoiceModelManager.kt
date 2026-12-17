@@ -14,12 +14,16 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 
 enum class TtsModelArchitecture {
     KOKORO_82M,
     KITTEN_V0_8,
-    SUPERTONIC_3
+    SUPERTONIC_3,
+    POCKET_TTS,
+    CHATTERBOX_TURBO
 }
 
 /**
@@ -140,6 +144,54 @@ enum class KokoroVoiceProfile(
         displayName = "Ame Quick Soft",
         subtitle = "Kitten v0.8 · Gentle everyday conversational voice (Apache-2.0)",
         architecture = TtsModelArchitecture.KITTEN_V0_8
+    ),
+    POCKET_LOONA(
+        id = "pocket_loona",
+        speakerKey = "pocket_loona",
+        speakerId = 10,
+        displayName = "Pocket · Loona Ref",
+        subtitle = "Kyutai Pocket TTS 100M · Zero-shot flow-matching (CC-BY-4.0)",
+        architecture = TtsModelArchitecture.POCKET_TTS
+    ),
+    POCKET_BRIA(
+        id = "pocket_bria",
+        speakerKey = "pocket_bria",
+        speakerId = 11,
+        displayName = "Pocket · Bria Ref",
+        subtitle = "Kyutai Pocket TTS 100M · Warm expressive reference (CC-BY-4.0)",
+        architecture = TtsModelArchitecture.POCKET_TTS
+    ),
+    POCKET_AME_SYNTH(
+        id = "pocket_ame_synth",
+        speakerKey = "pocket_ame_synth",
+        speakerId = 12,
+        displayName = "Pocket · Synthetic Ame Ref",
+        subtitle = "Kyutai Pocket TTS 100M · Conditioned on synthetic Kokoro Ame White reference",
+        architecture = TtsModelArchitecture.POCKET_TTS
+    ),
+    CHATTERBOX_C3(
+        id = "chatterbox_c3",
+        speakerKey = "c3",
+        speakerId = 20,
+        displayName = "Chatterbox · C3 Warm",
+        subtitle = "ResembleAI Chatterbox Turbo (MIT) · Expressive neural voice + [laugh]/[chuckle]/[sigh]",
+        architecture = TtsModelArchitecture.CHATTERBOX_TURBO
+    ),
+    CHATTERBOX_AME_SYNTH(
+        id = "chatterbox_ame_synth",
+        speakerKey = "ame_synth",
+        speakerId = 21,
+        displayName = "Chatterbox · Ame Expressive",
+        subtitle = "Chatterbox Turbo · Conditioned on Kokoro Ame White feminine reference + native paralinguistic tags",
+        architecture = TtsModelArchitecture.CHATTERBOX_TURBO
+    ),
+    CHATTERBOX_BRIA(
+        id = "chatterbox_bria",
+        speakerKey = "bria",
+        speakerId = 22,
+        displayName = "Chatterbox · Bria Warm",
+        subtitle = "Chatterbox Turbo · Conditioned on warm Bria CC-BY-4.0 feminine reference",
+        architecture = TtsModelArchitecture.CHATTERBOX_TURBO
     );
 
     companion object {
@@ -233,6 +285,29 @@ object SupertonicModelSpec {
 }
 
 /**
+ * Checksum-pinned metadata for Kyutai Pocket TTS INT8 (experimental zero-shot voice conditioning).
+ * Weights: CC-BY-4.0; ONNX runtime code: Apache-2.0.
+ */
+object PocketModelSpec {
+    const val MODEL_ID = "pocket-tts-int8"
+    const val DISPLAY_NAME = "Kyutai Pocket TTS 100M (INT8)"
+    const val LICENSE = "CC-BY-4.0 / Apache-2.0"
+    const val DEFAULT_NUM_STEPS = 5
+    const val ARCHIVE_URL =
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2"
+
+    val CORE_FILES: Map<String, Pair<Long, String>> = mapOf(
+        "lm_flow.int8.onnx" to (9_962_530L to "8d627d235c44a597da908e1085ebe241cbbe358964c502c5a5063d18851a5529"),
+        "lm_main.int8.onnx" to (76_341_079L to "bfc0c7e7e3d72864fa3bb2ee499f62f21ddc1474b885f5f3ca570f8be73e787e"),
+        "encoder.onnx" to (72_713_165L to "e8f2f6d301ffb96e398b138a7dc6d3038622d236044636b73d920bab85890260"),
+        "decoder.int8.onnx" to (22_693_618L to "12b0857402d31aead94df19d6783b4350d1f740e811f3a3202c70ad89ae11eea"),
+        "text_conditioner.onnx" to (16_388_343L to "0b84e837d7bfaf2c896627b03e3f080320309f37f4fc7df7698c644f7ba5e6b1"),
+        "vocab.json" to (69_478L to "6fb646346cf931016f70c4921aab0900ce7a304b893cb02135c74e294abfea01"),
+        "token_scores.json" to (123_616L to "5be2f278caf9b9800741f0fd82bff677f4943ec764c356f907213434b622d958")
+    )
+}
+
+/**
  * Manages downloadable, SHA-256 verified offline voice weights (Kokoro-82M, Supertonic 3, & KittenTTS v0.8) under `files/voice_models/`.
  */
 open class VoiceModelManager(
@@ -282,6 +357,12 @@ open class VoiceModelManager(
     private val _supertonicAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
     val supertonicAvailability: StateFlow<VoiceModelAvailability> = _supertonicAvailability.asStateFlow()
 
+    private val _pocketAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
+    val pocketAvailability: StateFlow<VoiceModelAvailability> = _pocketAvailability.asStateFlow()
+
+    private val _chatterboxAvailability = MutableStateFlow<VoiceModelAvailability>(VoiceModelAvailability.NotInstalled)
+    val chatterboxAvailability: StateFlow<VoiceModelAvailability> = _chatterboxAvailability.asStateFlow()
+
     fun modelDirectory(): File = File(modelsRootDir, KokoroModelSpec.MODEL_ID)
 
     fun kittenDirectory(): File = File(modelsRootDir, KittenModelSpec.MODEL_ID)
@@ -290,12 +371,20 @@ open class VoiceModelManager(
 
     fun supertonicDirectory(): File = File(modelsRootDir, SupertonicModelSpec.MODEL_ID)
 
+    fun pocketDirectory(): File = File(modelsRootDir, PocketModelSpec.MODEL_ID)
+
+    fun chatterboxDirectory(): File = File(modelsRootDir, ChatterboxModelSpec.MODEL_ID)
+
+    fun chatterboxSpeakerDir(speakerKey: String): File = File(File(chatterboxDirectory(), "speakers"), speakerKey)
+
     fun refreshAvailability(): VoiceModelAvailability {
         val kokoroStatus = validateInstalled()
         _availability.value = kokoroStatus
         _kittenAvailability.value = validateKittenInstalled()
         _liteRtGpuAvailability.value = validateLiteRtGpuInstalled()
         _supertonicAvailability.value = validateSupertonicInstalled()
+        _pocketAvailability.value = validatePocketInstalled()
+        _chatterboxAvailability.value = validateChatterboxInstalled()
         return kokoroStatus
     }
 
@@ -319,6 +408,97 @@ open class VoiceModelManager(
             coreFiles = SupertonicModelSpec.CORE_FILES,
             requireEspeakDir = false
         )
+
+    open fun validatePocketInstalled(): VoiceModelAvailability =
+        validateDirectoryFiles(
+            dir = pocketDirectory(),
+            coreFiles = PocketModelSpec.CORE_FILES,
+            requireEspeakDir = false
+        )
+
+    open fun validateChatterboxInstalled(): VoiceModelAvailability {
+        val dir = chatterboxDirectory()
+        if (!dir.exists()) return VoiceModelAvailability.NotInstalled
+        val tokenizerFile = File(dir, "tokenizer.json")
+        if (!tokenizerFile.exists() || tokenizerFile.length() < 10_000L) {
+            return VoiceModelAvailability.Corrupted("Missing or truncated tokenizer.json in ${dir.absolutePath}")
+        }
+        val completeSuffix = ChatterboxModelSpec.SUPPORTED_SUFFIXES.firstOrNull { suf ->
+            val embed = File(dir, "embed_tokens$suf.onnx")
+            val embedData = File(dir, "embed_tokens$suf.onnx_data")
+            val lm = File(dir, "language_model$suf.onnx")
+            val lmData = File(dir, "language_model$suf.onnx_data")
+            val dec = File(dir, "conditional_decoder$suf.onnx")
+            val decData = File(dir, "conditional_decoder$suf.onnx_data")
+            embed.exists() && embed.length() > 100L &&
+                embedData.exists() && embedData.length() > 1_000_000L &&
+                lm.exists() && lm.length() > 100L &&
+                lmData.exists() && lmData.length() > 10_000_000L &&
+                dec.exists() && dec.length() > 100L &&
+                decData.exists() && decData.length() > 10_000_000L
+        } ?: return VoiceModelAvailability.NotInstalled
+
+        val hasDefaultCond = File(dir, "t3_cond.f32").let { it.exists() && it.length() > 10_000L } &&
+            File(dir, "dec_spk_emb.f32").let { it.exists() && it.length() == 192L * 4L }
+        val speakersDir = File(dir, "speakers")
+        val hasPrecomputedSpeaker = speakersDir.listFiles()?.any { sub ->
+            sub.isDirectory && File(sub, "t3_cond.f32").exists() && File(sub, "dec_spk_emb.f32").exists()
+        } == true
+        val hasEncoder = File(dir, "speech_encoder_q4.onnx").exists() || File(dir, "speech_encoder$completeSuffix.onnx").exists()
+
+        if (!hasDefaultCond && !hasPrecomputedSpeaker && !hasEncoder) {
+            return VoiceModelAvailability.Corrupted("Missing speaker conditioning binaries or speech_encoder")
+        }
+        val totalBytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        return VoiceModelAvailability.Installed(modelDir = dir, totalBytes = totalBytes)
+    }
+
+    fun resolvePocketReferenceAudio(speakerId: Int): Pair<FloatArray, Int>? {
+        val dir = pocketDirectory()
+        val refFile = when (speakerId) {
+            KokoroVoiceProfile.POCKET_BRIA.speakerId -> File(dir, "test_wavs/bria.wav")
+            KokoroVoiceProfile.POCKET_AME_SYNTH.speakerId -> {
+                val custom = File(dir, "ame_reference.wav")
+                if (custom.exists()) custom else File(dir, "test_wavs/bria.wav")
+            }
+            else -> File(dir, "test_wavs/loona.wav")
+        }.takeIf { it.exists() && it.length() > 44L }
+            ?: File(dir, "test_wavs/bria.wav").takeIf { it.exists() && it.length() > 44L }
+            ?: File(dir, "test_wavs/loona.wav").takeIf { it.exists() && it.length() > 44L }
+            ?: return null
+        return decodePcm16MonoWav(refFile, maxDurationSeconds = 6)
+    }
+
+    private fun decodePcm16MonoWav(file: File, maxDurationSeconds: Int): Pair<FloatArray, Int>? = runCatching {
+        val bytes = file.readBytes()
+        if (bytes.size <= 44) return null
+        val header = ByteBuffer.wrap(bytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+        val channels = header.getShort(22).toInt().coerceAtLeast(1)
+        val sampleRate = header.getInt(24).takeIf { it > 0 } ?: 24_000
+        var offset = 12
+        var dataStart = 44
+        var dataSize = bytes.size - 44
+        while (offset + 8 <= bytes.size) {
+            val tag = String(bytes, offset, 4, Charsets.US_ASCII)
+            val chunkLen = ByteBuffer.wrap(bytes, offset + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (tag == "data") {
+                dataStart = offset + 8
+                dataSize = chunkLen.coerceAtMost(bytes.size - dataStart)
+                break
+            }
+            offset += 8 + chunkLen.coerceAtLeast(0)
+        }
+        val frameBytes = channels * 2
+        val totalFrames = (dataSize / frameBytes).coerceAtMost(sampleRate * maxDurationSeconds)
+        if (totalFrames <= 0) return null
+        val bb = ByteBuffer.wrap(bytes, dataStart, totalFrames * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val mono = FloatArray(totalFrames) {
+            var sum = 0f
+            for (c in 0 until channels) sum += bb.short / 32768f
+            sum / channels
+        }
+        mono to sampleRate
+    }.getOrNull()
 
     /**
      * Stages `assets/tts/lexicon-ame-custom.txt` (if bundled in APK) and returns comma-joined
@@ -782,4 +962,30 @@ object LiteRtKokoroModelSpec {
     const val CPU_MB = 281L
     const val CPU_SHA256 =
         "e7b931ee5d4b7104012a838c9eee240d19ea69cb3ca269041a3274f83dbb7fa1"
+}
+
+/**
+ * Verified provenance and integrity metadata for **Chatterbox Turbo ONNX**
+ * (`ResembleAI/chatterbox-turbo-ONNX`, MIT License).
+ * Q4 core weights also match `emr0ze/chatterbox-turbo-onnx-android` (`chatterbox-turbo-c3-android-v1.tar`)
+ * byte-for-byte.
+ */
+object ChatterboxModelSpec {
+    const val MODEL_ID = "chatterbox-turbo"
+    const val DISPLAY_NAME = "Chatterbox Turbo (Expressive Neural)"
+    const val LICENSE = "MIT License"
+    const val REPOSITORY_URL = "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX"
+    val SUPPORTED_SUFFIXES = listOf("_q4f16", "_q4", "_quantized", "_fp16")
+
+    /**
+     * Exact SHA-256 digests verified against `ResembleAI/chatterbox-turbo-ONNX` (MIT).
+     */
+    val Q4_CORE_SHA256: Map<String, Pair<Long, String>> = mapOf(
+        "embed_tokens_q4.onnx" to (2_548L to "a05d198a3eb8570e100a28588f8f6920c5c204628d5b3bd48a8d8e6357db14eb"),
+        "embed_tokens_q4.onnx_data" to (33_642_496L to "100e4f04634873bd966f0c41d31215f0fb08346f0e4f95958a99e442573e5561"),
+        "language_model_q4.onnx" to (270_376L to "e703716f7e1c36459fa2d48b3b4a1358be69f848d25410e5888687f000086942"),
+        "language_model_q4.onnx_data" to (313_137_664L to "f0bb36d313be34b60ad0474f0e81b68265c914b5b3fa955551bd60b9fa8a5df7"),
+        "conditional_decoder_q4.onnx" to (619_108L to "a43bb27f8df127c7cc37a9fe317f83f623bf0a29156603981b1ff12cf77b76eb"),
+        "conditional_decoder_q4.onnx_data" to (145_828_864L to "c30c849f8341573059781776e076d231fb4713337cf312f38480fd0a5f088855")
+    )
 }

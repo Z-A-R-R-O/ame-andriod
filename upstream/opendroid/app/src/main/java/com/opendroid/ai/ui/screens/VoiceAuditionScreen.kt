@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.opendroid.ai.core.personality.AmePersonalityMode
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
 import com.opendroid.ai.core.voice.SpeechLanguage
 import com.opendroid.ai.core.voice.SpeechModelId
@@ -76,29 +77,35 @@ fun VoiceAuditionScreen(
     val config by viewModel.config.collectAsState()
     val selectedPrompt by viewModel.selectedPrompt.collectAsState()
     val customPromptText by viewModel.customPromptText.collectAsState()
+    val useExpressiveRendering by viewModel.useExpressiveRendering.collectAsState()
+    val auditionIntensity by viewModel.auditionIntensity.collectAsState()
+    val auditionMode by viewModel.auditionMode.collectAsState()
     val blindDeck by viewModel.blindDeck.collectAsState()
     val revealIdentities by viewModel.revealIdentities.collectAsState()
     val ratings by viewModel.ratings.collectAsState()
     val activeAuditionCode by viewModel.activeAuditionCode.collectAsState()
     val preferredWinnerCode by viewModel.preferredWinnerCode.collectAsState()
     val appliedStatusMessage by viewModel.appliedStatusMessage.collectAsState()
-
+    val selectedMicPromptIndex by viewModel.selectedMicPromptIndex.collectAsState()
     val isRecording by viewModel.isRecordingLiveMic.collectAsState()
     val livePartial by viewModel.liveMicPartial.collectAsState()
     val liveTrials by viewModel.liveMicTrials.collectAsState()
     val liveError by viewModel.liveMicError.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var seedCounter by remember { mutableIntStateOf(42) }
 
     Scaffold(
-        containerColor = AppTheme.colors.background,
+        containerColor = DarkBackground,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Voice Audition Studio (Dev)", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Text("WHITE IV × HEAR II Evaluation", fontSize = 11.sp, color = TextSecondary)
+                        Text("Voice Audition Studio", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        Text(
+                            "Operation SOUL · 42 Expressive Samples & 50-Utterance Mic Lab",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
                     }
                 },
                 navigationIcon = {
@@ -106,17 +113,14 @@ fun VoiceAuditionScreen(
                         viewModel.stopAudition()
                         onNavigateBack()
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
                     }
                 },
                 actions = {
-                    if (selectedTab == 0) {
-                        IconButton(onClick = {
-                            seedCounter += 1
-                            viewModel.refreshDeck(shuffleSeed = seedCounter)
-                        }) {
-                            Icon(Icons.Default.Shuffle, contentDescription = "Reshuffle Blind Labels")
-                        }
+                    IconButton(onClick = {
+                        viewModel.refreshDeck((System.currentTimeMillis() % 10_000L).toInt())
+                    }) {
+                        Icon(Icons.Default.Shuffle, contentDescription = "Reshuffle Blind Order", tint = AccentCyan)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = AppTheme.colors.background)
@@ -136,12 +140,12 @@ fun VoiceAuditionScreen(
                     FilterChip(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        label = { Text("Blind Voice Audition") }
+                        label = { Text("Blind Voice Audition (${VoiceAuditionCatalog.PROMPTS.size})") }
                     )
                     FilterChip(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        label = { Text("HEAR II Live Mic A/B") }
+                        label = { Text("HEAR II 50-Mic Acceptance") }
                     )
                 }
             }
@@ -149,7 +153,7 @@ fun VoiceAuditionScreen(
             if (selectedTab == 0) {
                 item {
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
-                        Text("1. Choose Audition Phrase", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("1. Choose Audition Phrase (${VoiceAuditionCatalog.PROMPTS.size} samples)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -186,8 +190,60 @@ fun VoiceAuditionScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("ExpressiveSpeechRenderer V2", fontSize = 12.sp, color = TextPrimary)
+                                Text(
+                                    if (useExpressiveRendering) "Phoneme/pause-aware delivery enabled" else "Original unnormalized text",
+                                    fontSize = 10.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = useExpressiveRendering,
+                                onCheckedChange = { viewModel.toggleExpressiveRendering(it) }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                AmePersonalityMode.EVERYDAY,
+                                AmePersonalityMode.PLAYFUL,
+                                AmePersonalityMode.CARING,
+                                AmePersonalityMode.CELEBRATION,
+                                AmePersonalityMode.CALM,
+                                AmePersonalityMode.STORYTELLING
+                            ).forEach { m ->
+                                FilterChip(
+                                    selected = auditionMode == m,
+                                    onClick = { viewModel.updateAuditionMode(m) },
+                                    label = { Text(m.label, fontSize = 10.sp) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Expression Intensity (${(auditionIntensity * 100).toInt()}%) · Pace (${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)})",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                        Slider(
+                            value = auditionIntensity,
+                            onValueChange = { viewModel.updateAuditionIntensity(it) },
+                            valueRange = 0f..1f
+                        )
+                        Slider(
+                            value = config.ttsSpeechRate,
+                            onValueChange = { viewModel.updateSpeakingPace(it) },
+                            valueRange = 0.78f..1.25f
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = if (revealIdentities) "Labels revealed" else "Blind mode (rate before revealing)",
+                                text = if (revealIdentities) "Labels & capability truth revealed" else "Blind mode (rate before revealing)",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -245,6 +301,13 @@ fun VoiceAuditionScreen(
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )
+                                if (revealIdentities) {
+                                    Text(
+                                        text = slot.capabilityHonestyNote,
+                                        fontSize = 10.sp,
+                                        color = TextSecondary
+                                    )
+                                }
                                 val latMs = rating?.lastLatencyMs
                                 if (latMs != null) {
                                     Text(
@@ -310,12 +373,39 @@ fun VoiceAuditionScreen(
                 }
             } else {
                 item {
+                    val activeMicPrompt = VoiceAuditionCatalog.REAL_MIC_TEST_PROMPTS[selectedMicPromptIndex]
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
-                        Text("HEAR II Live Microphone A/B Tester", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("HEAR II 50-Utterance Real Microphone Acceptance", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         Text(
-                            text = "Compare real owner speech across Omnilingual 300M, Whisper Small/Base, Zipformer, and GTCRN ON vs OFF.",
+                            text = "Speak live into the Galaxy S24 mic (audio stays transient in RAM; WER/SNR logged per turn).",
                             fontSize = 11.sp,
                             color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Script ${selectedMicPromptIndex + 1}/50 · ${activeMicPrompt.scenarioCategory}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AccentCyan
+                            )
+                            Row {
+                                TextButton(onClick = { viewModel.selectMicPromptIndex(selectedMicPromptIndex - 1) }) {
+                                    Text("Prev", fontSize = 11.sp)
+                                }
+                                TextButton(onClick = { viewModel.selectMicPromptIndex(selectedMicPromptIndex + 1) }) {
+                                    Text("Next", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Read aloud: \"${activeMicPrompt.expectedPhrase}\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
@@ -407,13 +497,15 @@ fun VoiceAuditionScreen(
                     item {
                         val correctCount = liveTrials.count { it.markedAccurate == true }
                         val ratedCount = liveTrials.count { it.markedAccurate != null }
+                        val avgWer = liveTrials.mapNotNull { it.estimatedWerPct }.average().takeIf { !it.isNaN() }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Session Trials (${liveTrials.size}) · Verified accurate: $correctCount/$ratedCount",
+                                text = "Trials (${liveTrials.size}) · Verified: $correctCount/$ratedCount" +
+                                    (avgWer?.let { " · Avg WER ${String.format(Locale.US, "%.1f%%", it)}" } ?: ""),
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -427,11 +519,15 @@ fun VoiceAuditionScreen(
                 items(liveTrials, key = { it.id }) { trial ->
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.md)) {
                         Text(
-                            text = "${trial.modelLabel} · GTCRN=${if (trial.gtcrnEnabled) "ON" else "OFF"} · ${trial.audioSourceLabel}",
+                            text = "${trial.modelLabel} · GTCRN=${if (trial.gtcrnEnabled) "ON" else "OFF"} · ${trial.audioSourceLabel}" +
+                                (trial.estimatedWerPct?.let { " · WER ${String.format(Locale.US, "%.0f%%", it)}" } ?: ""),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AccentCyan
                         )
+                        if (!trial.expectedPhrase.isNullOrBlank()) {
+                            Text("Target (${trial.expectedPromptId}): ${trial.expectedPhrase}", fontSize = 10.sp, color = TextSecondary)
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text("Raw: ${trial.rawTranscript}", fontSize = 12.sp, color = TextPrimary)
                         if (trial.normalizedTranscript != trial.rawTranscript) {

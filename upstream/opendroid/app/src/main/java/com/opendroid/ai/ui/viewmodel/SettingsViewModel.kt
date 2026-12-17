@@ -73,10 +73,14 @@ import com.opendroid.ai.core.voice.PersonalDictionaryCategory
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
 import com.opendroid.ai.core.voice.SpeechCorrectionLearner
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
+import com.opendroid.ai.core.personality.AmePersonalityMode
+import com.opendroid.ai.core.personality.ConfirmedExpressionPreference
+import com.opendroid.ai.core.personality.ConversationalPacing
+import com.opendroid.ai.core.personality.ExpressionPresetProfile
 import com.opendroid.ai.core.personality.PersonalityProfileConfig
 import com.opendroid.ai.core.personality.TentativeEmotion
-import com.opendroid.ai.core.personality.AmePersonalityMode
-import com.opendroid.ai.core.voice.ExpressiveSpeechRenderer
+import com.opendroid.ai.core.voice.EmotionalPerformancePlanner
+import com.opendroid.ai.core.voice.VoiceCapabilityRegistry
 import kotlin.coroutines.coroutineContext
 
 @HiltViewModel
@@ -186,6 +190,12 @@ class SettingsViewModel private constructor(
 
     val supertonicVoiceAvailability: StateFlow<VoiceModelAvailability> =
         voiceModelManager?.supertonicAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
+    val pocketVoiceAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.pocketAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
+
+    val chatterboxVoiceAvailability: StateFlow<VoiceModelAvailability> =
+        voiceModelManager?.chatterboxAvailability ?: MutableStateFlow(VoiceModelAvailability.NotInstalled)
 
     private val _voiceModelError = MutableStateFlow<String?>(null)
     val voiceModelError: StateFlow<String?> = _voiceModelError.asStateFlow()
@@ -1228,7 +1238,9 @@ class SettingsViewModel private constructor(
             profile.copy(
                 expressionIntensity = profile.expressionIntensity.coerceIn(0f, 1f),
                 playfulness = profile.playfulness.coerceIn(0f, 1f),
-                warmth = profile.warmth.coerceIn(0f, 1f)
+                warmth = profile.warmth.coerceIn(0f, 1f),
+                charm = profile.charm.coerceIn(0f, 1f),
+                vocalExpressiveness = profile.vocalExpressiveness.coerceIn(0f, 1f)
             )
         }
         _llmConfig.value = _llmConfig.value.copy(personalityProfile = next)
@@ -1241,7 +1253,9 @@ class SettingsViewModel private constructor(
                         personalityProfile = p.copy(
                             expressionIntensity = p.expressionIntensity.coerceIn(0f, 1f),
                             playfulness = p.playfulness.coerceIn(0f, 1f),
-                            warmth = p.warmth.coerceIn(0f, 1f)
+                            warmth = p.warmth.coerceIn(0f, 1f),
+                            charm = p.charm.coerceIn(0f, 1f),
+                            vocalExpressiveness = p.vocalExpressiveness.coerceIn(0f, 1f)
                         )
                     )
                 }
@@ -1249,29 +1263,77 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun applyExpressionPreset(preset: ExpressionPresetProfile) {
+        updatePersonalityProfile { it.withPreset(preset) }
+    }
+
+    fun addConfirmedExpressionPreference(category: String, summary: String) {
+        val cleanSummary = summary.trim().take(120)
+        if (cleanSummary.isEmpty()) return
+        val entry = ConfirmedExpressionPreference(
+            category = category.trim().ifEmpty { "Style" },
+            summary = cleanSummary,
+            enabled = true
+        )
+        updatePersonalityProfile { cur ->
+            val dedup = cur.confirmedPreferences.filterNot {
+                it.summary.equals(cleanSummary, ignoreCase = true)
+            }
+            cur.copy(confirmedPreferences = (listOf(entry) + dedup).take(12))
+        }
+    }
+
+    fun toggleConfirmedExpressionPreference(prefId: String) {
+        updatePersonalityProfile { cur ->
+            cur.copy(
+                confirmedPreferences = cur.confirmedPreferences.map {
+                    if (it.id == prefId) it.copy(enabled = !it.enabled) else it
+                }
+            )
+        }
+    }
+
+    fun deleteConfirmedExpressionPreference(prefId: String) {
+        updatePersonalityProfile { cur ->
+            cur.copy(confirmedPreferences = cur.confirmedPreferences.filterNot { it.id == prefId })
+        }
+    }
+
+    fun clearConfirmedExpressionPreferences() {
+        updatePersonalityProfile { cur -> cur.copy(confirmedPreferences = emptyList()) }
+    }
+
     fun previewExpressiveSpeech() {
         val profile = _llmConfig.value.personalityProfile
         val sample = when {
-            profile.professionalMode -> "Hello Zarro. Ready whenever you want to focus on work."
-            profile.playfulness >= 0.55f -> "Heyyy, Zarrooo! Ohhh, I'm wide awake and ready when you are."
-            else -> "Hi Zarro. I'm right here with you whenever you need anything."
+            profile.professionalMode || profile.expressionPreset == ExpressionPresetProfile.SUBTLE ->
+                "Hello Zarro. Everything is set up cleanly and ready whenever you want to begin."
+            profile.expressionPreset == ExpressionPresetProfile.HIGHLY_EXPRESSIVE || profile.playfulness >= 0.7f ->
+                "Awwwwww! Haha... thank youuuu, Zarrooo! Ohhh, I'm wide awake and ready when you are!"
+            else ->
+                "Heyyy, Zarrooo! I'm right here listening whenever you want to talk."
         }
-        val mode = if (profile.professionalMode) AmePersonalityMode.FOCUSED else profile.preferredDefaultMode
-        val rendered = ExpressiveSpeechRenderer.render(
-            rawResponseText = sample,
+        val mode = when {
+            profile.professionalMode -> AmePersonalityMode.FOCUSED
+            profile.playfulness >= 0.55f -> AmePersonalityMode.PLAYFUL
+            else -> profile.preferredDefaultMode
+        }
+        val activeProfile = KokoroVoiceProfile.fromId(_llmConfig.value.voiceProfileId)
+        val plan = EmotionalPerformancePlanner.plan(
+            rawText = sample,
             emotion = if (profile.professionalMode) TentativeEmotion.FOCUSED else TentativeEmotion.HAPPY,
             personalityMode = mode,
-            expressivenessIntensity = profile.expressionIntensity,
-            forKokoroBackend = false
+            expressivenessIntensity = profile.vocalExpressiveness,
+            capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(activeProfile)
         )
         audioCoordinator?.setSpeechDeliveryContext(
             emotion = if (profile.professionalMode) TentativeEmotion.FOCUSED else TentativeEmotion.HAPPY,
             personalityMode = mode,
-            expressivenessIntensity = profile.expressionIntensity
+            expressivenessIntensity = profile.vocalExpressiveness
         )
         audioCoordinator?.previewLocalVoice(
             voiceName = _llmConfig.value.voiceProfileId,
-            sampleText = rendered.normalizedSpokenText
+            sampleText = plan.spokenText.ifBlank { sample }
         )
     }
 

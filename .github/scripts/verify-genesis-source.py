@@ -171,6 +171,17 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/ui/screens/VoiceAuditionScreen.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/White4VoiceAndExpressionTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/White4BenchmarkInstrumentedTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/SoulVoiceResearchInstrumentedTest.kt",
+        # Operation SOUL (Personality V3, Emotional Reaction Engine, Capability Registry, Performance Planner)
+        "app/src/main/java/com/opendroid/ai/core/personality/EmotionalReactionEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/VoiceCapabilityRegistry.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/EmotionalPerformancePlanner.kt",
+        "app/src/test/java/com/opendroid/ai/core/personality/SoulConversationEvaluationTest.kt",
+        # Operation SOUL - Owner Voice Selection (Chatterbox Turbo ONNX Engine)
+        "app/src/main/java/com/opendroid/ai/core/voice/Gpt2BpeTokenizer.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/ChatterboxTurboTtsEngine.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/ChatterboxTurboIntegrationTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/SoulChatterboxBenchmarkInstrumentedTest.kt",
         # Local build-speed & hardware optimization
         "gradle.properties",
     }

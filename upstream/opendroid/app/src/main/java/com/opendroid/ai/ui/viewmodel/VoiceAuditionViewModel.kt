@@ -3,6 +3,7 @@ package com.opendroid.ai.ui.viewmodel
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.opendroid.ai.core.personality.AmePersonalityMode
 import com.opendroid.ai.core.voice.ActiveSpeechBackend
 import com.opendroid.ai.core.voice.AsrConfidenceLevel
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
@@ -10,15 +11,17 @@ import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.AuditionPrompt
 import com.opendroid.ai.core.voice.AuditionRating
 import com.opendroid.ai.core.voice.BlindAuditionSlot
-import com.opendroid.ai.core.voice.ExpressiveSpeechRenderer
+import com.opendroid.ai.core.voice.EmotionalPerformancePlanner
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
 import com.opendroid.ai.core.voice.PersonalDictionaryDefaults
+import com.opendroid.ai.core.voice.RealMicAcceptancePrompt
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechUnderstandingEngine
 import com.opendroid.ai.core.voice.SpeechUnderstandingInput
 import com.opendroid.ai.core.voice.TtsModelArchitecture
 import com.opendroid.ai.core.voice.VoiceAuditionCatalog
+import com.opendroid.ai.core.voice.VoiceCapabilityRegistry
 import com.opendroid.ai.core.voice.VoiceInputSourceMode
 import com.opendroid.ai.core.voice.VoiceModelAvailability
 import com.opendroid.ai.core.voice.VoiceModelManager
@@ -34,9 +37,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.abs
+import kotlin.math.max
 
 data class LiveMicTestTrial(
     val id: Long,
+    val expectedPromptId: String?,
+    val expectedPhrase: String?,
+    val estimatedWerPct: Float?,
     val modelLabel: String,
     val gtcrnEnabled: Boolean,
     val audioSourceLabel: String,
@@ -70,6 +78,15 @@ class VoiceAuditionViewModel @Inject constructor(
     private val _customPromptText = MutableStateFlow("")
     val customPromptText: StateFlow<String> = _customPromptText.asStateFlow()
 
+    private val _useExpressiveRendering = MutableStateFlow(true)
+    val useExpressiveRendering: StateFlow<Boolean> = _useExpressiveRendering.asStateFlow()
+
+    private val _auditionIntensity = MutableStateFlow(0.75f)
+    val auditionIntensity: StateFlow<Float> = _auditionIntensity.asStateFlow()
+
+    private val _auditionMode = MutableStateFlow(AmePersonalityMode.PLAYFUL)
+    val auditionMode: StateFlow<AmePersonalityMode> = _auditionMode.asStateFlow()
+
     private val _blindDeck = MutableStateFlow<List<BlindAuditionSlot>>(emptyList())
     val blindDeck: StateFlow<List<BlindAuditionSlot>> = _blindDeck.asStateFlow()
 
@@ -88,6 +105,9 @@ class VoiceAuditionViewModel @Inject constructor(
     private val _appliedStatusMessage = MutableStateFlow<String?>(null)
     val appliedStatusMessage: StateFlow<String?> = _appliedStatusMessage.asStateFlow()
 
+    private val _selectedMicPromptIndex = MutableStateFlow(0)
+    val selectedMicPromptIndex: StateFlow<Int> = _selectedMicPromptIndex.asStateFlow()
+
     private val _isRecordingLiveMic = MutableStateFlow(false)
     val isRecordingLiveMic: StateFlow<Boolean> = _isRecordingLiveMic.asStateFlow()
 
@@ -102,7 +122,6 @@ class VoiceAuditionViewModel @Inject constructor(
 
     private var activeDictationToken: Long? = null
     private var activeAuditionStartMs: Long = 0L
-    private var lastPlayedBlindCode: String? = null
     private val understandingEngine = SpeechUnderstandingEngine()
 
     init {
@@ -122,18 +141,22 @@ class VoiceAuditionViewModel @Inject constructor(
         }
     }
 
-    fun refreshDeck(shuffleSeed: Int = 42) {
+    fun refreshDeck(shuffleSeed: Int = (System.currentTimeMillis() % 10_000L).toInt()) {
         viewModelScope.launch(Dispatchers.IO) {
             voiceModelManager.refreshAvailability()
             val hasKokoro = voiceModelManager.validateLiteRtGpuInstalled() is VoiceModelAvailability.Installed ||
                 voiceModelManager.validateLiteRtCpuInstalled() is VoiceModelAvailability.Installed ||
                 voiceModelManager.validateInstalled() is VoiceModelAvailability.Installed
+            val hasChatterbox = voiceModelManager.validateChatterboxInstalled() is VoiceModelAvailability.Installed
+            val hasPocket = voiceModelManager.validatePocketInstalled() is VoiceModelAvailability.Installed
             val hasSupertonic = voiceModelManager.validateSupertonicInstalled() is VoiceModelAvailability.Installed
             val hasKitten = voiceModelManager.validateKittenInstalled() is VoiceModelAvailability.Installed
 
             val available = VoiceAuditionCatalog.AUDITION_CANDIDATES.filter { profile ->
                 when (profile.architecture) {
                     TtsModelArchitecture.KOKORO_82M -> hasKokoro
+                    TtsModelArchitecture.CHATTERBOX_TURBO -> hasChatterbox
+                    TtsModelArchitecture.POCKET_TTS -> hasPocket
                     TtsModelArchitecture.SUPERTONIC_3 -> hasSupertonic
                     TtsModelArchitecture.KITTEN_V0_8 -> hasKitten
                 }
@@ -150,8 +173,31 @@ class VoiceAuditionViewModel @Inject constructor(
         _customPromptText.value = text
     }
 
+    fun toggleExpressiveRendering(enabled: Boolean) {
+        _useExpressiveRendering.value = enabled
+    }
+
+    fun updateAuditionIntensity(intensity: Float) {
+        _auditionIntensity.value = intensity.coerceIn(0f, 1f)
+    }
+
+    fun updateAuditionMode(mode: AmePersonalityMode) {
+        _auditionMode.value = mode
+    }
+
+    fun updateSpeakingPace(rate: Float) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(ttsSpeechRate = rate.coerceIn(0.75f, 1.30f)) }
+        }
+    }
+
     fun toggleRevealIdentities(reveal: Boolean) {
         _revealIdentities.value = reveal
+    }
+
+    fun selectMicPromptIndex(index: Int) {
+        val bounded = index.coerceIn(0, VoiceAuditionCatalog.REAL_MIC_TEST_PROMPTS.lastIndex)
+        _selectedMicPromptIndex.value = bounded
     }
 
     fun auditionSlot(slot: BlindAuditionSlot) {
@@ -161,17 +207,22 @@ class VoiceAuditionViewModel @Inject constructor(
             return
         }
         val phrase = _customPromptText.value.trim().ifEmpty { _selectedPrompt.value.text }
-        val rendered = ExpressiveSpeechRenderer.render(
-            rawResponseText = phrase,
-            forKokoroBackend = false,
-            enableNativeExpressionTags = slot.supportsNativeTags
-        )
+        val textToSpeak = if (_useExpressiveRendering.value) {
+            val plan = EmotionalPerformancePlanner.plan(
+                rawText = phrase,
+                personalityMode = _auditionMode.value,
+                expressivenessIntensity = _auditionIntensity.value,
+                capabilityProfile = VoiceCapabilityRegistry.resolveForProfile(slot.profile)
+            )
+            plan.spokenText.ifBlank { phrase }
+        } else {
+            phrase
+        }
         _activeAuditionCode.value = slot.blindCode
-        lastPlayedBlindCode = slot.blindCode
         activeAuditionStartMs = SystemClock.elapsedRealtime()
         audioCoordinator.previewLocalVoice(
             voiceName = slot.profile.speakerKey,
-            sampleText = rendered.normalizedSpokenText.ifBlank { phrase }
+            sampleText = textToSpeak
         )
     }
 
@@ -190,11 +241,12 @@ class VoiceAuditionViewModel @Inject constructor(
         _appliedStatusMessage.value = null
     }
 
-    /** Explicitly saves Zarro's chosen audition winner; never auto-switches without tapping this button. */
     fun applyChosenVoiceAsDefault(slot: BlindAuditionSlot) {
         viewModelScope.launch {
             val nextProvider = when (slot.profile.architecture) {
                 TtsModelArchitecture.KOKORO_82M -> VoiceOutputProvider.KOKORO_NEURAL
+                TtsModelArchitecture.CHATTERBOX_TURBO -> VoiceOutputProvider.CHATTERBOX_TURBO
+                TtsModelArchitecture.POCKET_TTS -> VoiceOutputProvider.POCKET_NEURAL
                 TtsModelArchitecture.SUPERTONIC_3 -> VoiceOutputProvider.SUPERTONIC_NEURAL
                 TtsModelArchitecture.KITTEN_V0_8 -> VoiceOutputProvider.KITTEN_FAST
             }
@@ -245,6 +297,8 @@ class VoiceAuditionViewModel @Inject constructor(
         _isRecordingLiveMic.value = true
 
         val currentCfg = config.value
+        val activeScriptPrompt: RealMicAcceptancePrompt =
+            VoiceAuditionCatalog.REAL_MIC_TEST_PROMPTS[_selectedMicPromptIndex.value]
         activeDictationToken = audioCoordinator.startDictation(
             onPartialResult = { partial ->
                 _liveMicPartial.value = partial
@@ -269,8 +323,15 @@ class VoiceAuditionViewModel @Inject constructor(
                     )
                 )
                 val diag = res?.inputDiagnostics
+                val werPct = computeWordErrorRatePct(
+                    reference = activeScriptPrompt.expectedPhrase,
+                    hypothesis = understood.normalizedTranscript
+                )
                 val trial = LiveMicTestTrial(
                     id = System.currentTimeMillis(),
+                    expectedPromptId = activeScriptPrompt.id,
+                    expectedPhrase = activeScriptPrompt.expectedPhrase,
+                    estimatedWerPct = werPct,
                     modelLabel = diag?.modelIdUsed?.ifBlank { currentCfg.speechModelId.id } ?: currentCfg.speechModelId.id,
                     gtcrnEnabled = diag?.neuralDenoiserActive ?: currentCfg.enableNeuralNoiseSuppression,
                     audioSourceLabel = diag?.audioSourceLabel?.ifBlank { currentCfg.voiceInputSourceMode.label }
@@ -286,7 +347,7 @@ class VoiceAuditionViewModel @Inject constructor(
                     usedSecondary = res?.usedSecondaryPass ?: false,
                     confidenceLevel = res?.confidenceSignal?.level ?: AsrConfidenceLevel.UNKNOWN
                 )
-                _liveMicTrials.value = listOf(trial) + _liveMicTrials.value.take(29)
+                _liveMicTrials.value = listOf(trial) + _liveMicTrials.value.take(59)
             },
             onError = { err ->
                 _isRecordingLiveMic.value = false
@@ -305,5 +366,35 @@ class VoiceAuditionViewModel @Inject constructor(
 
     fun clearLiveMicTrials() {
         _liveMicTrials.value = emptyList()
+    }
+
+    companion object {
+        fun computeWordErrorRatePct(reference: String, hypothesis: String): Float {
+            val clean = { s: String ->
+                s.lowercase()
+                    .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+                    .trim()
+                    .split(Regex("""\s+"""))
+                    .filter { it.isNotEmpty() }
+            }
+            val r = clean(reference)
+            val h = clean(hypothesis)
+            if (r.isEmpty()) return if (h.isEmpty()) 0f else 100f
+            val dp = Array(r.size + 1) { IntArray(h.size + 1) }
+            for (i in 0..r.size) dp[i][0] = i
+            for (j in 0..h.size) dp[0][j] = j
+            for (i in 1..r.size) {
+                for (j in 1..h.size) {
+                    val cost = if (r[i - 1] == h[j - 1]) 0 else 1
+                    dp[i][j] = minOf(
+                        dp[i - 1][j] + 1,
+                        dp[i][j - 1] + 1,
+                        dp[i - 1][j - 1] + cost
+                    )
+                }
+            }
+            return ((dp[r.size][h.size].toFloat() / max(1, r.size).toFloat()) * 100f)
+                .coerceIn(0f, 200f)
+        }
     }
 }

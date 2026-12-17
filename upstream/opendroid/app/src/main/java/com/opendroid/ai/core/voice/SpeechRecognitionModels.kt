@@ -94,8 +94,10 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
 @Serializable
 enum class VoiceOutputProvider(val label: String) {
     AUTO("Auto (Ame White Offline)"),
+    CHATTERBOX_TURBO("Chatterbox Turbo (Expressive Neural)"),
     KITTEN_FAST("Ame Quick (Kitten v0.8 Fast)"),
     SUPERTONIC_NEURAL("Supertonic 3 (Expressive Tags)"),
+    POCKET_NEURAL("Pocket TTS (Zero-Shot Conditioning)"),
     KOKORO_NEURAL("Ame White (Kokoro Neural)"),
     LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")

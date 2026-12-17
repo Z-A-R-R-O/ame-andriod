@@ -21,6 +21,7 @@ import com.opendroid.ai.core.voice.AudioAmplitudeMonitor
 import com.opendroid.ai.core.voice.AudioFocusController
 import com.opendroid.ai.core.voice.AudioRouteMonitor
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.core.voice.ChatterboxTurboTtsEngine
 import com.opendroid.ai.core.voice.CloudWhisperSpeechProvider
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.LocalWhisperSpeechProvider
@@ -322,7 +323,11 @@ object AppModule {
             voiceModelManager = voiceModelManager,
             pipelineTracer = pipelineTracer
         ),
-        configFlow = settingsRepository.llmConfig
+        configFlow = settingsRepository.llmConfig,
+        chatterboxEngine = ChatterboxTurboTtsEngine(
+            voiceModelManager = voiceModelManager,
+            pipelineTracer = pipelineTracer
+        )
     )
 
     @Provides

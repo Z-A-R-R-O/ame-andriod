@@ -536,6 +536,7 @@ class AgentLoop @Inject constructor(
 
     private val speechUnderstandingEngine = com.opendroid.ai.core.voice.SpeechUnderstandingEngine()
     private val conversationEmotionEngine = com.opendroid.ai.core.personality.ConversationEmotionEngine()
+    private val emotionalReactionEngine = com.opendroid.ai.core.personality.EmotionalReactionEngine()
 
     // The contact picker the running task is waiting on, if any. Only its card may answer,
     // so a tap on an older card can never be read as an answer to this one.
@@ -981,10 +982,17 @@ class AgentLoop @Inject constructor(
                 personalityConfig = llmConfig.personalityProfile,
                 hourOfDay24 = currentHour
             )
+            val reactionPlan = emotionalReactionEngine.planReaction(
+                userText = understanding.normalizedTranscript,
+                emotionEstimate = emotionalContext,
+                personalityConfig = llmConfig.personalityProfile,
+                recentMessages = lastMsgs.dropLast(1),
+                isTaskOrWork = emotionalContext.tentativeEmotion == com.opendroid.ai.core.personality.TentativeEmotion.FOCUSED
+            )
             onSpeechDeliveryContextCallback?.invoke(
                 emotionalContext.tentativeEmotion,
                 emotionalContext.recommendedMode,
-                llmConfig.personalityProfile.expressionIntensity
+                llmConfig.personalityProfile.vocalExpressiveness
             )
 
             val systemPrompt = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
@@ -995,7 +1003,8 @@ class AgentLoop @Inject constructor(
                     activeModel = resolvedModel,
                     personalityConfig = llmConfig.personalityProfile,
                     emotionalContext = emotionalContext,
-                    understanding = understanding
+                    understanding = understanding,
+                    reactionPlan = reactionPlan
                 )
             } else {
                 com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
@@ -1005,7 +1014,8 @@ class AgentLoop @Inject constructor(
                     activeModel = resolvedModel,
                     personalityConfig = llmConfig.personalityProfile,
                     emotionalContext = emotionalContext,
-                    understanding = understanding
+                    understanding = understanding,
+                    reactionPlan = reactionPlan
                 )
             }
 
@@ -1030,7 +1040,7 @@ class AgentLoop @Inject constructor(
                     LLMRequest(
                         systemPrompt = systemPrompt,
                         messages = lastMsgs,
-                        temperature = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) 0.4f else 0.5f,
+                        temperature = reactionPlan.recommendedTemperature,
                         maxTokens = responseProfile.maxOutputTokens,
                         responseFormat = ResponseFormat.TEXT,
                         thinkingBudget = responseProfile.thinkingBudget

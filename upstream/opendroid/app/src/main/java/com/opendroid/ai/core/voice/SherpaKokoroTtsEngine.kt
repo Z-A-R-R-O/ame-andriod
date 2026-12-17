@@ -13,6 +13,7 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKittenModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsPocketModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
@@ -151,12 +152,16 @@ class SherpaKokoroTtsEngine(
                 voiceModelManager.validateKittenInstalled() is VoiceModelAvailability.Installed
             TtsModelArchitecture.SUPERTONIC_3 ->
                 voiceModelManager.validateSupertonicInstalled() is VoiceModelAvailability.Installed
+            TtsModelArchitecture.POCKET_TTS ->
+                voiceModelManager.validatePocketInstalled() is VoiceModelAvailability.Installed
+            TtsModelArchitecture.CHATTERBOX_TURBO -> false
         }
 
     override fun isModelAvailable(): Boolean =
         isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M) ||
             isArchitectureAvailable(TtsModelArchitecture.KITTEN_V0_8) ||
-            isArchitectureAvailable(TtsModelArchitecture.SUPERTONIC_3)
+            isArchitectureAvailable(TtsModelArchitecture.SUPERTONIC_3) ||
+            isArchitectureAvailable(TtsModelArchitecture.POCKET_TTS)
 
     override fun warmUp(architecture: TtsModelArchitecture) {
         if (isArchitectureAvailable(architecture)) {
@@ -171,6 +176,8 @@ class SherpaKokoroTtsEngine(
                 TtsModelArchitecture.KOKORO_82M -> voiceModelManager.validateInstalled()
                 TtsModelArchitecture.KITTEN_V0_8 -> voiceModelManager.validateKittenInstalled()
                 TtsModelArchitecture.SUPERTONIC_3 -> voiceModelManager.validateSupertonicInstalled()
+                TtsModelArchitecture.POCKET_TTS -> voiceModelManager.validatePocketInstalled()
+                TtsModelArchitecture.CHATTERBOX_TURBO -> VoiceModelAvailability.NotInstalled
             }
             if (availability !is VoiceModelAvailability.Installed) {
                 return Result.failure(IllegalStateException("${architecture.name} voice model is not installed ($availability)"))
@@ -232,6 +239,23 @@ class SherpaKokoroTtsEngine(
                         debug = false,
                         provider = "cpu"
                     )
+                    TtsModelArchitecture.POCKET_TTS -> OfflineTtsModelConfig(
+                        pocket = OfflineTtsPocketModelConfig(
+                            lmFlow = File(dir, "lm_flow.int8.onnx").absolutePath,
+                            lmMain = File(dir, "lm_main.int8.onnx").absolutePath,
+                            encoder = File(dir, "encoder.onnx").absolutePath,
+                            decoder = File(dir, "decoder.int8.onnx").absolutePath,
+                            textConditioner = File(dir, "text_conditioner.onnx").absolutePath,
+                            vocabJson = File(dir, "vocab.json").absolutePath,
+                            tokenScoresJson = File(dir, "token_scores.json").absolutePath,
+                            voiceEmbeddingCacheCapacity = 8
+                        ),
+                        numThreads = optimalThreadCount(),
+                        debug = false,
+                        provider = "cpu"
+                    )
+                    TtsModelArchitecture.CHATTERBOX_TURBO ->
+                        throw IllegalArgumentException("Chatterbox Turbo runs via ChatterboxTurboTtsEngine")
                 }
                 val config = OfflineTtsConfig(
                     model = modelConfig,
@@ -275,16 +299,26 @@ class SherpaKokoroTtsEngine(
                 val engine = offlineTts ?: return Result.failure(IllegalStateException("OfflineTts unavailable"))
 
                 val t0 = SystemClock.elapsedRealtime()
-                val genConfig = if (architecture == TtsModelArchitecture.SUPERTONIC_3) {
-                    GenerationConfig(
+                val genConfig = when (architecture) {
+                    TtsModelArchitecture.SUPERTONIC_3 -> GenerationConfig(
                         silenceScale = DEFAULT_SILENCE_SCALE,
                         speed = speed.coerceIn(0.6f, 1.5f),
                         sid = speakerId,
                         numSteps = SupertonicModelSpec.DEFAULT_NUM_STEPS,
                         extra = mapOf("lang" to "en")
                     )
-                } else {
-                    GenerationConfig(
+                    TtsModelArchitecture.POCKET_TTS -> {
+                        val ref = voiceModelManager.resolvePocketReferenceAudio(speakerId)
+                        GenerationConfig(
+                            silenceScale = DEFAULT_SILENCE_SCALE,
+                            speed = speed.coerceIn(0.6f, 1.5f),
+                            sid = speakerId,
+                            referenceAudio = ref?.first ?: FloatArray(0),
+                            referenceSampleRate = ref?.second ?: 24_000,
+                            numSteps = PocketModelSpec.DEFAULT_NUM_STEPS
+                        )
+                    }
+                    else -> GenerationConfig(
                         silenceScale = DEFAULT_SILENCE_SCALE,
                         speed = speed.coerceIn(0.6f, 1.5f),
                         sid = speakerId
@@ -359,7 +393,13 @@ class SherpaKokoroTtsEngine(
         activeSession?.abort()
         cancelIdleUnloadTimer()
 
-        val sr = cachedSampleRateHz.takeIf { it > 0 } ?: DEFAULT_SAMPLE_RATE_HZ
+        val sr = if (loadedArchitecture == architecture && cachedSampleRateHz > 0) {
+            cachedSampleRateHz
+        } else if (architecture == TtsModelArchitecture.SUPERTONIC_3) {
+            44_100
+        } else {
+            DEFAULT_SAMPLE_RATE_HZ
+        }
         val builtTrack = buildAudioTrack(sr) ?: return null
 
         synchronized(trackLock) {
@@ -606,16 +646,26 @@ class SherpaKokoroTtsEngine(
                         return
                     }
 
-                    val genConfig = if (architecture == TtsModelArchitecture.SUPERTONIC_3) {
-                        GenerationConfig(
+                    val genConfig = when (architecture) {
+                        TtsModelArchitecture.SUPERTONIC_3 -> GenerationConfig(
                             silenceScale = DEFAULT_SILENCE_SCALE,
                             speed = clampedSpeed,
                             sid = speakerId,
                             numSteps = SupertonicModelSpec.DEFAULT_NUM_STEPS,
                             extra = mapOf("lang" to "en")
                         )
-                    } else {
-                        GenerationConfig(
+                        TtsModelArchitecture.POCKET_TTS -> {
+                            val ref = voiceModelManager.resolvePocketReferenceAudio(speakerId)
+                            GenerationConfig(
+                                silenceScale = DEFAULT_SILENCE_SCALE,
+                                speed = clampedSpeed,
+                                sid = speakerId,
+                                referenceAudio = ref?.first ?: FloatArray(0),
+                                referenceSampleRate = ref?.second ?: 24_000,
+                                numSteps = PocketModelSpec.DEFAULT_NUM_STEPS
+                            )
+                        }
+                        else -> GenerationConfig(
                             silenceScale = DEFAULT_SILENCE_SCALE,
                             speed = clampedSpeed,
                             sid = speakerId

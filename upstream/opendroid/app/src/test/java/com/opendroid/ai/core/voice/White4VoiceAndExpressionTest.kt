@@ -116,7 +116,8 @@ class White4VoiceAndExpressionTest {
         assertEquals(deckA.map { it.profile.id }, deckB.map { it.profile.id })
         assertEquals(listOf("Voice A", "Voice B", "Voice C"), deckA.map { it.blindCode })
         assertEquals(1, deckA.count { it.supportsNativeTags })
-        assertEquals(8, VoiceAuditionCatalog.PROMPTS.size)
+        assertEquals(42, VoiceAuditionCatalog.PROMPTS.size)
+        assertEquals(50, VoiceAuditionCatalog.REAL_MIC_TEST_PROMPTS.size)
     }
 
     @Test
