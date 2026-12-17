@@ -3,3 +3,6 @@ HH EY1 AA1 M EH1 @Hey_Ame
 HH EY1 AA1 M EH2 @Hey_Ame
 HH EY1 AA0 M EH1 @Hey_Ame
 HH EY1 AA1 M AH0 @Hey_Ame
+HH EY1 AH0 M EY1 L AH0 @Hey_Ameila
+HH EY1 AA0 M EY1 L AH0 @Hey_Ameila
+HH EY1 M EY1 L AH0 @Hey_Ameila

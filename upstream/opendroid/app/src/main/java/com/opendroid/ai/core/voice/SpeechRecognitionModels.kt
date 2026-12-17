@@ -104,7 +104,7 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
 enum class VoiceOutputProvider(val label: String) {
     AUTO("Automatic (Adaptive Voice)"),
     OMNIVOICE_ADAPTIVE("OmniVoice Adaptive (Expressive)"),
-    KOKORO_NEURAL("Ame White (Kokoro GPU)"),
+    KOKORO_NEURAL("AME White (Kokoro GPU)"),
     LOCAL_ANDROID("Device Offline TTS Fallback"),
     ELEVENLABS("ElevenLabs Cloud Voice")
 }
@@ -401,7 +401,7 @@ data class SpeechRecognitionOptions(
     val languageCode: String = "",
     val selectedModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
     val qualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
-    val customVocabulary: List<String> = listOf("Ame", "Zarro"),
+    val customVocabulary: List<String> = listOf("Ameila", "AME", "Ame", "Zarro"),
     val personalDictionary: List<PersonalDictionaryEntry> = PersonalDictionaryDefaults.defaultEntries(),
     val learnedCorrections: List<LearnedSpeechCorrection> = emptyList(),
     val voiceInputSourceMode: VoiceInputSourceMode = VoiceInputSourceMode.AUTO,
@@ -546,12 +546,18 @@ object PersonalVocabularyPostProcessor {
         val text = rawText.trim()
         if (text.isEmpty() || BLANK_MARKERS.matches(text)) return ""
 
-        // Preserve behavior when "Ame" was explicitly omitted in test/caller customVocabulary,
-        // while still applying Assistant-Context-Only disambiguation ("Call Amy" stays "Amy").
-        val effectiveDictionary = if (customVocabulary.any { it.equals("Ame", ignoreCase = true) }) {
+        // Preserve behavior when "Ame" / "Ameila" was explicitly omitted in test/caller customVocabulary,
+        // while still applying Assistant-Context-Only disambiguation ("Call Amy" / "Call Amelia" stays intact).
+        val includeAssistantNames = customVocabulary.any {
+            it.equals("Ame", ignoreCase = true) || it.equals("Ameila", ignoreCase = true)
+        }
+        val effectiveDictionary = if (includeAssistantNames) {
             personalDictionary
         } else {
-            personalDictionary.filterNot { it.canonicalTerm.equals("Ame", ignoreCase = true) }
+            personalDictionary.filterNot {
+                it.canonicalTerm.equals("Ame", ignoreCase = true) ||
+                    it.canonicalTerm.equals("Ameila", ignoreCase = true)
+            }
         }
 
         val understood = SpeechUnderstandingEngine().understand(

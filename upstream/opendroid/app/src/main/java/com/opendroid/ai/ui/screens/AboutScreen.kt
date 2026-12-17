@@ -98,21 +98,23 @@ fun AboutScreen(
                                 .border(1.5.dp, TextPrimary.copy(alpha = 0.3f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            // bot.png is a 512x341 canvas whose glyph only covers the
-                            // middle ~160x172, so it draws tiny at the badge's own size.
-                            // requiredSize scales past the 80.dp parent constraint; the
-                            // transparent padding overflows into the Box's circle clip.
                             Image(
-                                painter = painterResource(id = R.drawable.bot),
-                                contentDescription = "Ame app icon",
-                                modifier = Modifier.requiredSize(150.dp)
+                                painter = painterResource(
+                                    id = if (com.opendroid.ai.ui.theme.AppTheme.colors.isDark) {
+                                        R.drawable.ic_ame_butterfly_dark
+                                    } else {
+                                        R.drawable.ic_ame_butterfly_light
+                                    }
+                                ),
+                                contentDescription = "AME butterfly brand mark",
+                                modifier = Modifier.size(54.dp)
                             )
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Text(
-                            text = "Ame",
+                            text = "AME",
                             fontSize = 28.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = TextPrimary,
@@ -122,7 +124,7 @@ fun AboutScreen(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         Text(
-                            text = "Personal Android Intelligence",
+                            text = "Personal Intelligence · Ameila",
                             fontSize = 14.sp,
                             color = AccentCyan,
                             fontWeight = FontWeight.Medium
@@ -158,10 +160,10 @@ fun AboutScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Ame is a personal Android intelligence designed to assist Zarro through context awareness, " +
+                            text = "Ameila is Zarro's personal conversational companion inside AME, designed through context awareness, " +
                                     "multi-step planning, and privacy-respecting device automation.\n\n" +
                                     "Built on the open-source OpenDroid v1.0.9 foundation and powered by configurable LLM providers, " +
-                                    "Ame combines intelligent reasoning with Android Accessibility and voice interaction.",
+                                    "AME combines intelligent reasoning with Android Accessibility and voice interaction.",
                             fontSize = 13.sp,
                             color = TextPrimary,
                             lineHeight = 20.sp

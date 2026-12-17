@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -133,18 +134,30 @@ fun HomeScreen(
                 .padding(horizontal = AmeSpacing.screenHorizontal, vertical = AmeSpacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: Minimal Ame wordmark + honest active provider pill.
+            // Top bar: Minimal AME butterfly & wordmark + honest active provider pill.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Ame",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary,
-                    modifier = Modifier.semantics { heading() }
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AmeSpacing.xs)
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(
+                            id = if (colors.isDark) com.opendroid.ai.R.drawable.ic_ame_butterfly_dark else com.opendroid.ai.R.drawable.ic_ame_butterfly_light
+                        ),
+                        contentDescription = "AME brand mark",
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "AME",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
                 AmeStatusPill(
                     label = providerSummary.badgeLabel,
                     dotColor = if (snapshot.isMicActive) {
@@ -203,7 +216,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(AmeSpacing.sm, Alignment.CenterHorizontally)
             ) {
                 AmePrimaryButton(
-                    text = if (isCapturing) "Stop Listening" else "Talk to Ame",
+                    text = if (isCapturing) "Stop Listening" else "Talk to Ameila",
                     onClick = {
                         if (isCapturing) {
                             lastTranscript = viewModel.stopOrCancelVoiceSession()
@@ -263,7 +276,7 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.height(AmeSpacing.sm))
                     Text(
-                        text = "Tap to ask Ame in Chat",
+                        text = "Tap to ask Ameila in Chat",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.accentPrimary
                     )

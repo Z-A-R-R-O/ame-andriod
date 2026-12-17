@@ -83,7 +83,7 @@ fun OnboardingScreen(
     var stage by rememberSaveable { mutableStateOf(OnboardingStage.WELCOME) }
     val uiState by viewModel.uiState.collectAsState()
     val initialTabTitle = when (stage) {
-        OnboardingStage.WELCOME -> "Welcome to Ame"
+        OnboardingStage.WELCOME -> "Welcome to AME"
         OnboardingStage.INTRODUCTION -> "Personalize"
         OnboardingStage.PERMISSIONS -> "Permissions"
     }
@@ -218,7 +218,7 @@ private fun WelcomeStagePanel(
         OnboardingHighlightCard(
             icon = Icons.Default.Lock,
             title = "Local vs. Remote Processing",
-            body = "Wake detection (\"Hey Ame\") and downloaded Whisper models run on-device. System voice and cloud AI require network access."
+            body = "Wake detection (\"Hey Ameila\" / \"Hey AME\") and downloaded Whisper models run on-device. System voice and cloud AI require network access."
         )
 
         Spacer(modifier = Modifier.height(AmeSpacing.sm))
@@ -226,7 +226,7 @@ private fun WelcomeStagePanel(
         OnboardingHighlightCard(
             icon = Icons.Default.MicNone,
             title = "Wake Mode Stays Off Until Enabled",
-            body = "Ame never enables passive listening or downloads speech models without your explicit consent."
+            body = "Ameila inside AME never enables passive listening or downloads speech models without your explicit consent."
         )
 
         Spacer(modifier = Modifier.height(AmeSpacing.sm))
@@ -254,7 +254,7 @@ private fun WelcomeStagePanel(
         )
         Spacer(modifier = Modifier.height(AmeSpacing.xs))
         AmeSecondaryButton(
-            text = "Skip Setup & Enter Ame",
+            text = "Skip Setup & Enter AME",
             onClick = onSkipAll,
             modifier = Modifier.fillMaxWidth()
         )
@@ -320,7 +320,7 @@ private fun IntroductionPanel(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "How should Ame address you?",
+            text = "How should Ameila address you?",
             style = MaterialTheme.typography.headlineSmall,
             color = colors.textPrimary,
             textAlign = TextAlign.Center
@@ -471,7 +471,7 @@ fun PermissionPromptPanel(
         Spacer(modifier = Modifier.height(AmeSpacing.sm))
 
         Text(
-            text = "Grant only what you want Ame to use. You can review or revoke any permission later in Settings.",
+            text = "Grant only what you want Ameila to use inside AME. You can review or revoke any permission later in Settings.",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textSecondary,
             textAlign = TextAlign.Center

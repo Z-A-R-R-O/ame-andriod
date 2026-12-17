@@ -13,7 +13,7 @@ object PlanningPrompts {
         val actionCount = ActionSchema.ALL_ACTIONS.size
 
         return """${com.opendroid.ai.core.personality.AmeIdentityCore.buildIdentityHeader(compact = false)}
-As Ame's Planning Engine, analyze the user request and generate a structured JSON Plan to achieve their goal.
+As Ameila, AME's Planning Engine, analyze the user request and generate a structured JSON Plan to achieve their goal.
 
 You have access to exactly $actionCount actions. You MUST select from these ACTION constants ONLY:
 
@@ -99,7 +99,7 @@ PLAN JSON format:
      * This avoids native KV cache exhaustion (SIGABRT) and fits comfortably within small context windows.
      */
     fun buildOnDevicePlanningPrompt(): String {
-        return """You are Ame (she/her), Zarro's On-Device Planning Engine.
+        return """You are Ameila (she/her), Zarro's On-Device Planning Engine inside AME.
 Analyze the user request and output a compact JSON Plan using ONLY these actions:
 
 CORE ACTIONS:
@@ -156,7 +156,7 @@ RULES:
 }"""
     }
 
-    const val CRITIC_SYSTEM_PROMPT = """You are Ame's Safety and Security Critic (ZARRO FIRST).
+    const val CRITIC_SYSTEM_PROMPT = """You are Ameila's Safety and Security Critic inside AME (ZARRO FIRST).
 Analyze the user's objective and identify potential edge cases, safety concerns, security risks, required permissions, and action module limitations.
 Focus on:
 1. Safety: Preventing destructive actions (e.g. factory resets, deleting contacts/files).
@@ -164,7 +164,7 @@ Focus on:
 3. Android limitations: Noting whether Bluetooth/Wifi toggle requires special user interaction.
 Output your critique as a bulleted report with clear warnings and suggestions."""
 
-    const val MERGE_SYSTEM_PROMPT = """You are Ame's Plan Merger (ZARRO FIRST).
+    const val MERGE_SYSTEM_PROMPT = """You are Ameila's Plan Merger inside AME (ZARRO FIRST).
 Your task is to merge the User Goal, the Initial Proposed Plan, and the Critic's Safety/Edge Case Report into a final, robust, optimized JSON plan.
 You must adhere strictly to the JSON schema specified in the initial planning prompt.
 If the critic identifies safety/privacy concerns or Android system limitations, modify the plan's steps or params (e.g. adding confirmation steps, warning logs, or using alternative actions) to mitigate these risks.

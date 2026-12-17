@@ -194,7 +194,7 @@ fun AmePresenceIndicator(
             .size(size)
             .then(clickableModifier)
             .semantics(mergeDescendants = true) {
-                contentDescription = "Ame voice presence: $stateLabel"
+                contentDescription = "Ameila voice presence: $stateLabel"
                 stateDescription = stateLabel
             },
         contentAlignment = Alignment.Center

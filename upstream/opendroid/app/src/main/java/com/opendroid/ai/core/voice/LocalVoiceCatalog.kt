@@ -37,7 +37,7 @@ object LocalVoiceCatalog {
         "Android's public Voice API does not report speaker gender. Tap Preview to audition offline voices directly on your device."
 
     const val DEFAULT_PREVIEW_SAMPLE =
-        "Hi Zarro, I'm Ame. My voice runs softly and calmly right here on your phone."
+        "Hi Zarro, I'm Ameila inside AME. My voice runs softly and calmly right here on your phone."
 
     /**
      * Curated priority order among offline `en-US` and `en-IN` voices verified on physical hardware

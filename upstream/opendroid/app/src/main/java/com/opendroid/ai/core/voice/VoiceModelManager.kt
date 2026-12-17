@@ -38,8 +38,8 @@ enum class KokoroVoiceProfile(
         id = "ame_white",
         speakerKey = "af_heart",
         speakerId = 3,
-        displayName = "Ame White",
-        subtitle = "af_heart · Warm, soft & charming definitive Ame voice"
+        displayName = "AME White",
+        subtitle = "af_heart · Warm, soft & charming definitive Ameila voice"
     );
 
     companion object {
@@ -256,11 +256,11 @@ open class VoiceModelManager(
 
     fun downloadKokoroModel(consentConfirmed: Boolean): Result<VoiceModelAvailability.Installed> {
         if (!consentConfirmed) {
-            return Result.failure(IllegalStateException("Explicit owner consent is required before downloading Ame White voice weights."))
+            return Result.failure(IllegalStateException("Explicit owner consent is required before downloading AME White voice weights."))
         }
         return downloadAndInstallArchive(
             modelId = KokoroModelSpec.MODEL_ID,
-            displayLabel = "Ame White voice",
+            displayLabel = "AME White voice",
             archiveUrl = KokoroModelSpec.ARCHIVE_URL,
             archiveBytes = KokoroModelSpec.ARCHIVE_BYTES,
             archiveSha256 = KokoroModelSpec.ARCHIVE_SHA256,
@@ -637,7 +637,7 @@ open class VoiceModelManager(
             destFile = destFile,
             expectedBytes = LiteRtKokoroModelSpec.GPU_BYTES,
             expectedSha256 = LiteRtKokoroModelSpec.GPU_SHA256,
-            progressLabel = "Downloading Ame White GPU FP16 (${LiteRtKokoroModelSpec.GPU_MB} MB)…",
+            progressLabel = "Downloading AME White GPU FP16 (${LiteRtKokoroModelSpec.GPU_MB} MB)…",
             progressSink = _liteRtDownloadProgress
         )
         if (res.isFailure) {
@@ -731,7 +731,7 @@ open class VoiceModelManager(
  */
 object LiteRtKokoroModelSpec {
     const val MODEL_ID = "kokoro-litert-lm"
-    const val DISPLAY_NAME = "Ame White GPU (LiteRT Kokoro-82M)"
+    const val DISPLAY_NAME = "AME White GPU (LiteRT Kokoro-82M)"
     const val LICENSE = "Apache License 2.0"
 
     const val GPU_FILE_NAME = "kokoro_int8_gpu_fp16.litertlm"

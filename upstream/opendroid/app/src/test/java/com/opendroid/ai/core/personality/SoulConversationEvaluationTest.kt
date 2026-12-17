@@ -394,7 +394,9 @@ class SoulConversationEvaluationTest {
             activeModel = "gemini-2.5-flash",
             compact = false
         )
-        assertEquals("ame-identity-v3.0", AmeIdentityCore.IDENTITY_VERSION)
+        assertEquals("ame-identity-v4.0", AmeIdentityCore.IDENTITY_VERSION)
+        assertEquals("AME", AmeIdentityCore.PRODUCT_NAME)
+        assertEquals("Ameila", AmeIdentityCore.PERSONAL_NAME)
         assertTrue(header.contains("Amy"))
         assertTrue(header.contains("Never use guilt, jealousy, possessiveness"))
         assertTrue(header.contains("ZARRO FIRST. ALWAYS. ZARRO FIRST."))

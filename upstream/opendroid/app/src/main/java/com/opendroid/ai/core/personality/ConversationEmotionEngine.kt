@@ -357,8 +357,8 @@ class ConversationEmotionEngine @Inject constructor() {
         private val HAPPY_REGEX = Regex(
             """\b(awesome|amazing|nice|cool|good\s+news|happy|great\s+day|feeling\s+good)\b"""
         )
-        private val GREETING_PLAYFUL = Regex("""^(?:heyy+|hii+|zarro+|ame+)""")
-        private val GREETING_SOFT = Regex("""^(?:hey|hi|ame|can['’]?t)""")
+        private val GREETING_PLAYFUL = Regex("""^(?:heyy+|hii+|zarro+|ameila+|ame+)""")
+        private val GREETING_SOFT = Regex("""^(?:hey|hi|ameila|ame|can['’]?t)""")
         private val DISCOVERY_CURIOUS_REGEX = Regex("""\b(guess\s+what|really\??!|happened)\b""")
         private val CURIOUS_MODE_TRIGGER = Regex("""\b(guess\s+what|tell\s+me\s+everything|curious\s+about|wonder\s+what)\b""")
         private val TECHNICAL_WORK_REGEX = Regex(

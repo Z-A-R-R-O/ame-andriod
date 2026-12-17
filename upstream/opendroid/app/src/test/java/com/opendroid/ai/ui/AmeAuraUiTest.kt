@@ -67,15 +67,15 @@ class AmeAuraUiTest {
         }
 
         val expectedLabels = mapOf(
-            AudioSessionState.DISABLED to "Ame voice presence: Idle",
-            AudioSessionState.STANDBY to "Ame voice presence: Standby",
-            AudioSessionState.WAKE_DETECTED to "Ame voice presence: Awake",
-            AudioSessionState.LISTENING to "Ame voice presence: Listening",
-            AudioSessionState.TRANSCRIBING to "Ame voice presence: Transcribing",
-            AudioSessionState.THINKING to "Ame voice presence: Thinking",
-            AudioSessionState.SPEAKING to "Ame voice presence: Speaking",
-            AudioSessionState.INTERRUPTED to "Ame voice presence: Interrupted",
-            AudioSessionState.ERROR to "Ame voice presence: Needs attention"
+            AudioSessionState.DISABLED to "Ameila voice presence: Idle",
+            AudioSessionState.STANDBY to "Ameila voice presence: Standby",
+            AudioSessionState.WAKE_DETECTED to "Ameila voice presence: Awake",
+            AudioSessionState.LISTENING to "Ameila voice presence: Listening",
+            AudioSessionState.TRANSCRIBING to "Ameila voice presence: Transcribing",
+            AudioSessionState.THINKING to "Ameila voice presence: Thinking",
+            AudioSessionState.SPEAKING to "Ameila voice presence: Speaking",
+            AudioSessionState.INTERRUPTED to "Ameila voice presence: Interrupted",
+            AudioSessionState.ERROR to "Ameila voice presence: Needs attention"
         )
 
         expectedLabels.forEach { (state, contentDesc) ->

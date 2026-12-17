@@ -111,7 +111,7 @@ data class LLMConfig(
     val speechLanguageCode: String = "",
     val speechModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,
     val speechQualityProfile: SpeechRecognitionQualityProfile = SpeechRecognitionQualityProfile.BALANCED,
-    val speechCustomVocabulary: List<String> = listOf("Ame", "Zarro"),
+    val speechCustomVocabulary: List<String> = listOf("Ameila", "AME", "Ame", "Zarro"),
     val personalDictionary: List<PersonalDictionaryEntry>? = null,
     val learnedSpeechCorrections: List<LearnedSpeechCorrection> = emptyList(),
     val speechCorrectionLearningEnabled: Boolean = true,

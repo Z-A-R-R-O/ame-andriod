@@ -244,7 +244,7 @@ class FinanceActionsTest {
         val uri = context.startedIntent?.data
         assertEquals("alice@upi", uri?.getQueryParameter("pa"))
         assertEquals("100", uri?.getQueryParameter("am"))
-        assertEquals("Sent via OpenDroid", uri?.getQueryParameter("tn"))
+        assertEquals("Sent via AME", uri?.getQueryParameter("tn"))
     }
 
     @Test
@@ -427,7 +427,7 @@ class FinanceActionsTest {
         app: String = "gpay",
         to: String = "alice@upi",
         amount: String = "100",
-        note: String = "Sent via OpenDroid"
+        note: String = "Sent via AME"
     ) = paymentAction().execute(
         mapOf("to" to to, "amount" to amount, "note" to note, "app" to app),
         context

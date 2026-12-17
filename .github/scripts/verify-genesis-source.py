@@ -218,12 +218,41 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/androidTest/java/com/opendroid/ai/core/voice/Aether2QualificationInstrumentedTest.kt",
         # Local build-speed & hardware optimization
         "gradle.properties",
+        # AME-001 TRUE SELF II (Official AME product, Ameila personality & Butterfly branding)
+        "app/src/main/java/com/opendroid/ai/actions/CalendarActions.kt",
+        "app/src/main/java/com/opendroid/ai/actions/FinanceActions.kt",
+        "app/src/main/java/com/opendroid/ai/actions/SystemActions.kt",
+        "app/src/main/java/com/opendroid/ai/core/agent/ActionSchema.kt",
+        "app/src/main/java/com/opendroid/ai/core/agent/VisionEngine.kt",
+        "app/src/main/java/com/opendroid/ai/data/repository/ModelRepository.kt",
+        "app/src/main/java/com/opendroid/ai/ui/components/PlanStepCard.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/CrashLogScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/HelpCenterScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/LogsScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/PrivacyPolicyScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/RoutinesScreen.kt",
+        "app/src/main/java/com/opendroid/ai/ui/screens/TermsOfUseScreen.kt",
+        "app/src/main/res/drawable/bot.png",
+        "app/src/main/res/drawable/ic_ame_butterfly.xml",
+        "app/src/main/res/drawable/ic_ame_butterfly_dark.xml",
+        "app/src/main/res/drawable/ic_ame_butterfly_light.xml",
+        "app/src/main/res/drawable/ic_launcher_monochrome.xml",
+        "app/src/main/res/drawable/ic_notification_ame.xml",
+        "app/src/main/res/values/ic_launcher_background.xml",
+        "app/src/test/java/com/opendroid/ai/actions/FinanceActionsTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/llm/CapturingProviderForIdentityTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/llm/ModelDownloadSchedulingTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/personality/BloomPersonalityAndEmotionTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/personality/SoulConversationEvaluationTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/personality/TrueSelf2IdentityTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/TrueSelf2S24InstrumentedTest.kt",
     }
 )
 
 ALLOWED_DOWNSTREAM_PREFIXES = (
     "app/src/main/cpp/omnivoice/",
     "app/src/main/cpp/third_party/",
+    "app/src/main/res/mipmap-",
 )
 
 

@@ -53,6 +53,8 @@ object SpokenTextPreparer {
     }
 
     private val customPronunciationRules: List<Pair<Regex, String>> = listOf(
+        Regex("""\bAmeila's\b""", RegexOption.IGNORE_CASE) to "uh-may-la's",
+        Regex("""\bAmeila\b""", RegexOption.IGNORE_CASE) to "uh-may-la",
         Regex("""\bAme's\b""", RegexOption.IGNORE_CASE) to "Ah-meh's",
         Regex("""\bAme\b""", RegexOption.IGNORE_CASE) to "Ah-meh",
         Regex("""\bZarro's\b""", RegexOption.IGNORE_CASE) to "Zah-roh's",
@@ -62,8 +64,8 @@ object SpokenTextPreparer {
     )
 
     /**
-     * Applies non-destructive phonetic respellings for Ame, Zarro, and Zenro when routing
-     * text through LiteRT Kokoro's embedded English G2P front-end, without mutating UI text.
+     * Applies non-destructive phonetic respellings for Ameila (/əˈmeɪlə/), AME, Zarro, and
+     * Zenro when routing text through LiteRT Kokoro's embedded English G2P front-end, without mutating UI text.
      */
     fun applyKokoroCustomPronunciations(spokenText: String): String {
         if (spokenText.isBlank()) return spokenText

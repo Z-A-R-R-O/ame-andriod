@@ -63,6 +63,14 @@ object PersonalDictionaryDefaults {
 
     fun defaultEntries(): List<PersonalDictionaryEntry> = listOf(
         PersonalDictionaryEntry(
+            id = "builtin-ameila",
+            canonicalTerm = "Ameila",
+            aliases = listOf("Amelia", "Amela", "Amayla", "Emayla", "Uh-may-la", "Ah-may-lah", "Amiyla"),
+            category = PersonalDictionaryCategory.ASSISTANT,
+            phoneticHint = "uh-MAY-luh (/əˈmeɪlə/)",
+            scope = AliasNormalizationScope.ASSISTANT_CONTEXT_ONLY
+        ),
+        PersonalDictionaryEntry(
             id = "builtin-ame",
             canonicalTerm = "Ame",
             aliases = listOf("Amy", "Ami", "Ammy", "Ah-meh", "Ah-may", "Amme", "aim", "am i", "Amit"),
@@ -117,7 +125,7 @@ object SpeechCorrectionLearner {
     )
 
     private val patternNot = Regex(
-        """(?i)(?:no(?:\s+(?:ame|amy))?,\s*)?(?:i\s+(?:said|meant)|my\s+name\s+is|call\s+(?:me|it)|it['’]?s)\s+["']?([^"',.!?]{2,40}?)["']?\s*,?\s+not\s+["']?([^"',.!?]{2,40}?)["']?(?:\s|[.!?]|$)"""
+        """(?i)(?:no(?:\s+(?:ameila|ame|amy))?,\s*)?(?:i\s+(?:said|meant)|my\s+name\s+is|call\s+(?:me|it)|it['’]?s)\s+["']?([^"',.!?]{2,40}?)["']?\s*,?\s+not\s+["']?([^"',.!?]{2,40}?)["']?(?:\s|[.!?]|$)"""
     )
 
     private val patternChangeTo = Regex(
@@ -125,7 +133,7 @@ object SpeechCorrectionLearner {
     )
 
     private val patternIMeantAlone = Regex(
-        """(?i)(?:no(?:\s+(?:ame|amy))?,\s*)?(?:i\s+(?:said|meant)|actually\s+i\s+said)\s+["']?([^"',.!?]{2,48}?)["']?\s*[.!?]?$"""
+        """(?i)(?:no(?:\s+(?:ameila|ame|amy))?,\s*)?(?:i\s+(?:said|meant)|actually\s+i\s+said)\s+["']?([^"',.!?]{2,48}?)["']?\s*[.!?]?$"""
     )
 
     private val disallowedGenericTerms = setOf(

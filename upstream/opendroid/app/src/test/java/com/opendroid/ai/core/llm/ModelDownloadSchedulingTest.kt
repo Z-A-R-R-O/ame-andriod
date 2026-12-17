@@ -98,7 +98,7 @@ class ModelDownloadSchedulingTest {
             foregroundInfo.notificationId
         )
         assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
-        assertEquals("Model download in progress", notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+        assertEquals("AME model download", notification.extras.getCharSequence(Notification.EXTRA_TITLE))
         assertNotNull(channel)
         assertEquals(NotificationManager.IMPORTANCE_LOW, channel!!.importance)
     }

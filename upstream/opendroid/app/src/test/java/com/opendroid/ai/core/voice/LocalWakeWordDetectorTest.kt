@@ -280,19 +280,21 @@ class LocalWakeWordDetectorTest {
     }
 
     @Test
-    fun `wake keyword catalog validates phonemes separately for Hey Ame and standalone Ame`() {
-        val validTokens = setOf("HH", "EY1", "AA1", "AA0", "AH1", "M", "EH0", "EH1", "EH2", "AH0", "EY0", "IY0", "IY1")
+    fun `wake keyword catalog validates phonemes separately for Hey Ame, Hey Ameila, and standalone names`() {
+        val validTokens = setOf("HH", "EY1", "AA1", "AA0", "AH1", "M", "EH0", "EH1", "EH2", "AH0", "EY0", "IY0", "IY1", "L")
 
         val heyOnly = WakeKeywordCatalog.buildKeywordLines(
             WakeEngineConfig(phraseMode = WakePhraseMode.HEY_AME, pronunciation = WakePronunciation.AH_MEH)
         )
-        assertTrue(heyOnly.all { it.endsWith("@Hey_Ame") })
+        assertTrue(heyOnly.all { it.endsWith("@Hey_Ame") || it.endsWith("@Hey_Ameila") })
+        assertTrue(heyOnly.any { it.endsWith("@Hey_Ameila") })
         assertTrue(WakeKeywordCatalog.validateKeywordTokens(heyOnly, validTokens).isEmpty())
 
         val ameOnly = WakeKeywordCatalog.buildKeywordLines(
             WakeEngineConfig(phraseMode = WakePhraseMode.AME_ONLY, pronunciation = WakePronunciation.AH_MEH)
         )
-        assertTrue(ameOnly.all { it.endsWith("@Ame") })
+        assertTrue(ameOnly.all { it.endsWith("@Ame") || it.endsWith("@Ameila") })
+        assertTrue(ameOnly.any { it.endsWith("@Ameila") })
         assertTrue(WakeKeywordCatalog.validateKeywordTokens(ameOnly, validTokens).isEmpty())
 
         val invalid = WakeKeywordCatalog.validateKeywordTokens(

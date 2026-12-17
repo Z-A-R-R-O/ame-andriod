@@ -116,15 +116,15 @@ enum class SettingsCategory(
     val subtitle: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
-    IDENTITY("Ame Identity & Personality", "Zarro-first behavior & warm voice greeting", Icons.Default.AutoAwesome),
-    VOICE("Voice & Wake Detection", "Offline \"Hey Ame\", speech provider & TTS", Icons.Default.GraphicEq),
+    IDENTITY("Ameila & Personality", "Zarro-first behavior & warm voice greeting", Icons.Default.AutoAwesome),
+    VOICE("Voice & Wake Detection", "Offline \"Hey Ameila\" / \"Hey AME\", speech & TTS", Icons.Default.GraphicEq),
     AI_PROVIDERS("AI Providers", "Cloud models, Ollama, Copilot & encrypted keys", Icons.Default.Psychology),
     LOCAL_MODELS("Local Models", "Offline Whisper speech models & on-device LLMs", Icons.Default.Download),
     PRIVACY("Privacy & Security", "Approvals, safety boundaries & policies", Icons.Default.Lock),
     PERMISSIONS("Permissions & Integrations", "Microphone, Accessibility, Auto-Reply & Routines", Icons.Default.Security),
     APPEARANCE("Appearance", "Light & dark surface theme & motion", Icons.Default.Palette),
     DIAGNOSTICS("Diagnostics", "Speed benchmarks, wake status & crash logs", Icons.Default.Speed),
-    ABOUT("About & Licensing", "Ame v${BuildConfig.VERSION_NAME}, Help & Open-Source Licenses", Icons.Default.Info)
+    ABOUT("About & Licensing", "AME v${BuildConfig.VERSION_NAME}, Help & Open-Source Licenses", Icons.Default.Info)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -236,7 +236,7 @@ fun SettingsScreen(
                         )
                         if (selectedCategory == null) {
                             Text(
-                                text = "Ame v${BuildConfig.VERSION_NAME} · Privacy, voice & models",
+                                text = "AME v${BuildConfig.VERSION_NAME} · Privacy, voice & models",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -446,13 +446,13 @@ fun SettingsScreen(
                 item {
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
                         Text(
-                            text = "Ame Personality & Priorities",
+                            text = "Ameila Personality & Priorities",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )
                         Spacer(modifier = Modifier.height(AmeSpacing.xs))
                         Text(
-                            text = "Ame is calm, caring, warm, and constructively honest — prioritizing Zarro's privacy, time, autonomy, and well-being over blind agreement.",
+                            text = "Ameila (your companion inside AME) is calm, caring, warm, and constructively honest — prioritizing Zarro's privacy, time, autonomy, and well-being over blind agreement.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
@@ -478,7 +478,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(AmeSpacing.xs))
                         Text(
-                            text = "Tune Ame's warmth, charm, playfulness, conversational pacing, and vocal delivery.",
+                            text = "Tune Ameila's warmth, charm, playfulness, conversational pacing, and vocal delivery.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -711,7 +711,7 @@ fun SettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Preview Expressive Voice (Ame White)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Preview Expressive Voice (AME White)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -745,7 +745,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(AmeSpacing.sm))
                         Text(
-                            text = "Ame also respects Android system font scaling, TalkBack semantics, and reduced-motion preferences.",
+                            text = "AME also respects Android system font scaling, TalkBack semantics, and reduced-motion preferences.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -2072,7 +2072,7 @@ fun SettingsScreen(
                              )
                              Spacer(modifier = Modifier.height(6.dp))
                              Text(
-                                 text = "OpenDroid models occupy ${formatBytes(usedByApp)} of on-device storage.",
+                                 text = "AME on-device models occupy ${formatBytes(usedByApp)} of local storage.",
                                  fontSize = 10.sp,
                                  color = TextSecondary
                              )
@@ -2244,7 +2244,7 @@ fun SettingsScreen(
                                     )
                                     if (providerName == "Opencode-Go") {
                                         Text(
-                                            text = "OpenDroid adds the required User-Agent and x-opencode-session headers automatically. Only an API key is needed.",
+                                            text = "AME adds the required User-Agent and x-opencode-session headers automatically. Only an API key is needed.",
                                             fontSize = 10.sp,
                                             color = AccentCyan
                                         )
@@ -2324,7 +2324,7 @@ fun SettingsScreen(
                                     text = if (isOmniVoiceReady) {
                                         "Voice · ${activeIdentity.shortLabel}"
                                     } else {
-                                        "Voice · Ame White"
+                                        "Voice · AME White"
                                     },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -2333,7 +2333,7 @@ fun SettingsScreen(
                                 Text(
                                     text = when {
                                         isOmniVoiceReady -> "Engine: OmniVoice Adaptive · Fallback: White GPU"
-                                        isLiteRtGpuReady -> "Engine: Ame White GPU FP16 · ALIVE Hybrid"
+                                        isLiteRtGpuReady -> "Engine: AME White GPU FP16 · ALIVE Hybrid"
                                         else -> "Engine: CPU Fallback (${KokoroModelSpec.DISPLAY_NAME})"
                                     },
                                     fontSize = 11.sp,
@@ -2668,7 +2668,7 @@ fun SettingsScreen(
                             }
                         } else if (!isKokoroReady) {
                             Text(
-                                text = "Optional offline neural voice (~126 MB archive / ~210 MB unpacked, SHA-256 verified). Until downloaded, Ame speaks with your best verified device offline voice.",
+                                text = "Optional offline neural voice (~126 MB archive / ~210 MB unpacked, SHA-256 verified). Until downloaded, Ameila speaks with your best verified device offline voice.",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -2677,7 +2677,7 @@ fun SettingsScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = DarkBackground),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Download Ame White (126 MB)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text("Download AME White (126 MB)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                             }
                         } else {
                             Row(
@@ -2934,7 +2934,7 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text(
-                                    text = "If ElevenLabs key is not set, OpenDroid automatically falls back to native offline Android Text-to-Speech.",
+                                    text = "If ElevenLabs key is not set, AME automatically falls back to native offline Android Text-to-Speech.",
                                     fontSize = 10.sp,
                                     color = TextSecondary
                                 )
@@ -3172,7 +3172,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Offline Wake Word (Ame)",
+                                    text = "Offline Wake Word (Ameila / AME)",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary
@@ -3211,8 +3211,8 @@ fun SettingsScreen(
                                             onClick = { viewModel.updateWakePhraseMode(mode) },
                                             label = {
                                                 val shortName = when (mode) {
-                                                    WakePhraseMode.HEY_AME -> "Hey Ame"
-                                                    WakePhraseMode.AME_ONLY -> "Ame"
+                                                    WakePhraseMode.HEY_AME -> "Hey Ameila / AME"
+                                                    WakePhraseMode.AME_ONLY -> "Ameila / AME"
                                                     WakePhraseMode.BOTH -> "Both"
                                                 }
                                                 Text(shortName, fontSize = 11.sp)
@@ -3228,7 +3228,7 @@ fun SettingsScreen(
                                 )
 
                                 Text(
-                                    text = "Pronunciation (Default: Ah-meh)",
+                                    text = "Pronunciation (Ah-meh · Ameila /əˈmeɪlə/)",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = TextSecondary
@@ -3427,7 +3427,7 @@ fun SettingsScreen(
                                         color = TextPrimary
                                     )
                                     Text(
-                                        text = "Half-duplex follow-up turns after Ame finishes speaking (echo-guarded).",
+                                        text = "Half-duplex follow-up turns after Ameila finishes speaking (echo-guarded).",
                                         fontSize = 11.sp,
                                         color = TextSecondary
                                     )
@@ -3606,7 +3606,7 @@ fun SettingsScreen(
                                 color = TextPrimary
                             )
                             Text(
-                                text = "Disambiguates names/aliases like Zarro, Zenro, and Amy->Ame (assistant context only). No raw audio is stored.",
+                                text = "Disambiguates names/aliases like Zarro, Zenro, and Amelia->Ameila (assistant context only). No raw audio is stored.",
                                 fontSize = 11.sp,
                                 color = TextSecondary
                             )
@@ -3725,7 +3725,7 @@ fun SettingsScreen(
                                         color = TextPrimary
                                     )
                                     Text(
-                                        text = "Remembers text pairs like \"No Ame, I said X\" (${config.learnedSpeechCorrections.size} learned). No audio saved.",
+                                        text = "Remembers text pairs like \"No Ameila, I said X\" (${config.learnedSpeechCorrections.size} learned). No audio saved.",
                                         fontSize = 10.sp,
                                         color = TextSecondary
                                     )
@@ -3770,7 +3770,7 @@ fun SettingsScreen(
                                 listOf(
                                     VoiceOutputProvider.AUTO to "Auto (Adaptive)",
                                     VoiceOutputProvider.OMNIVOICE_ADAPTIVE to "OmniVoice",
-                                    VoiceOutputProvider.KOKORO_NEURAL to "Ame White",
+                                    VoiceOutputProvider.KOKORO_NEURAL to "AME White",
                                     VoiceOutputProvider.LOCAL_ANDROID to "Device",
                                     VoiceOutputProvider.ELEVENLABS to "Cloud"
                                 ).forEach { (vp, short) ->
@@ -3793,7 +3793,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Ame White Engine: ${config.kokoroBackendMode.label}",
+                                text = "AME White Engine: ${config.kokoroBackendMode.label}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = TextSecondary
@@ -4108,7 +4108,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "How OpenDroid handles your data and privacy.",
+                                text = "How AME handles your data and privacy.",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -4154,7 +4154,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Usage terms and conditions for OpenDroid.",
+                                text = "Usage terms and conditions for AME.",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -4286,7 +4286,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "About Ame",
+                                text = "About AME & Ameila",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = AppTheme.colors.accentPurple
                             )
@@ -4326,7 +4326,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "To allow OpenDroid to operate other applications autonomously (e.g. WhatsApp, Calendar), verify that the accessibility service 'OpenDroid' is active in Settings -> Accessibility -> Installed Services.",
+                            text = "To allow AME to operate other applications autonomously (e.g. WhatsApp, Calendar), verify that the accessibility service 'AME' is active in Settings -> Accessibility -> Installed Services.",
                             fontSize = 12.sp,
                             color = TextSecondary
                         )

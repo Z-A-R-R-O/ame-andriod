@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -384,14 +385,21 @@ class OpenDroidAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Minimalist circular AURA presence indicator for floating accessibility mode.
-     * Replaces the inherited OpenDroid robot icon and bright neon borders.
+     * Minimalist circular AURA presence indicator for floating accessibility mode,
+     * centered with the official AME monochrome butterfly silhouette.
      */
     inner class FloatingWidgetView(context: Context) : View(context) {
 
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val butterflySourcePath: Path by lazy {
+            androidx.core.graphics.PathParser.createPathFromPathData(AME_BUTTERFLY_PATH_24)
+        }
+        private val butterflyTransformedPath = Path()
+        private val butterflyMatrix = Matrix()
+        private var cachedWidth = -1
+        private var cachedHeight = -1
         private var breathPhase = 0.25f
         private var agentState: AgentState = AgentState.Idle
         private var audioState: AudioSessionState = AudioSessionState.DISABLED
@@ -485,27 +493,36 @@ class OpenDroidAccessibilityService : AccessibilityService() {
                 canvas.drawCircle(cx, cy, maxRadius * (0.86f + breathPhase * 0.12f), haloPaint)
             }
 
-            // Subtle frosted slate disc.
-            val discRadius = maxRadius * 0.72f
-            fillPaint.color = "#131720".toColorInt()
-            fillPaint.alpha = 236
+            // Obsidian frosted disc matching the official AME adaptive background.
+            val discRadius = maxRadius * 0.74f
+            fillPaint.color = "#0C0D12".toColorInt()
+            fillPaint.alpha = 240
             canvas.drawCircle(cx, cy, discRadius, fillPaint)
 
             // Fine hairline circular ring.
             strokePaint.color = accentColor
             strokePaint.strokeWidth = dpToPx(1.5f)
-            strokePaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 125 else 210
+            strokePaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 135 else 220
             canvas.drawCircle(cx, cy, discRadius, strokePaint)
 
-            // Minimalist Ame inner presence ring & calm center dot (replacing robot icon).
-            val innerRingRadius = discRadius * (0.42f + if (presenceMode == FloatingPresenceMode.IDLE) 0f else breathPhase * 0.08f)
-            strokePaint.strokeWidth = dpToPx(1.25f)
-            strokePaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 150 else 235
-            canvas.drawCircle(cx, cy, innerRingRadius, strokePaint)
+            if (cachedWidth != width || cachedHeight != height) {
+                cachedWidth = width
+                cachedHeight = height
+                val targetSize = discRadius * 1.15f
+                val scale = targetSize / 24f
+                butterflyMatrix.reset()
+                butterflyMatrix.postScale(scale, scale)
+                butterflyMatrix.postTranslate(cx - (12f * scale), cy - (12f * scale))
+                butterflySourcePath.transform(butterflyMatrix, butterflyTransformedPath)
+            }
 
-            fillPaint.color = accentColor
-            fillPaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 190 else 255
-            canvas.drawCircle(cx, cy, discRadius * 0.14f, fillPaint)
+            fillPaint.color = if (presenceMode == FloatingPresenceMode.IDLE) {
+                "#F5F5F7".toColorInt()
+            } else {
+                accentColor
+            }
+            fillPaint.alpha = if (presenceMode == FloatingPresenceMode.IDLE) 232 else 255
+            canvas.drawPath(butterflyTransformedPath, fillPaint)
         }
     }
 
@@ -697,6 +714,9 @@ class OpenDroidAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val AME_BUTTERFLY_PATH_24 =
+            "M20.63,3.41L20.78,3.39L20.89,3.43L21.07,3.7L21.3,4.32L21.48,5.24L21.57,6.05L21.57,7.22L21.48,8.02L21.32,8.68L21.01,9.45L20.74,9.89L20.37,10.35L19.57,11.12L17.67,12.68L17.73,12.68L18.72,12.16L19.64,11.79L19.97,11.72L20.23,11.7L20.4,11.76L20.49,11.87L20.54,12.09L20.53,12.42L20.31,13.59L19.95,14.99L19.57,16.09L19.14,17.04L18.63,17.81L18.09,18.36L17.48,18.73L17.07,18.87L16.78,18.93L15.87,18.97L14.84,18.88L13.39,18.61L13.64,19.24L13.84,19.93L13.89,20.45L13.87,20.56L13.81,20.6L13.67,20.49L11.95,18.74L11.56,18.39L11.18,18.19L10.48,18.0L10.26,17.86L10.14,17.73L10.04,17.55L9.93,17.1L9.6,16.99L9.12,16.93L8.83,16.96L8.28,17.16L8.19,17.15L8.17,17.01L8.28,16.87L8.46,16.76L8.68,16.69L9.2,16.67L9.49,16.72L9.89,16.86L9.95,16.85L9.93,16.82L9.54,16.38L9.2,16.07L7.58,14.82L6.67,14.05L5.9,13.31L5.2,12.53L4.31,11.36L3.51,10.11L2.81,8.76L2.59,8.21L2.45,7.73L2.42,7.33L2.47,7.25L2.56,7.25L3.63,8.04L6.16,9.66L7.04,10.34L7.58,10.86L8.29,11.69L9.03,12.82L9.69,14.11L10.7,16.28L10.71,16.16L10.36,14.62L10.25,13.7L10.25,13.15L10.29,12.93L10.36,12.79L10.44,12.73L10.59,12.72L10.99,12.9L11.91,13.5L12.49,14.0L12.75,14.3L12.93,14.63L13.06,15.02L13.12,15.49L13.74,13.45L14.33,11.88L15.12,10.19L15.93,8.79L17.09,7.11L18.53,5.35L19.27,4.54L19.87,3.96L20.31,3.59Z"
+
         @Volatile
         private var instance: OpenDroidAccessibilityService? = null
 

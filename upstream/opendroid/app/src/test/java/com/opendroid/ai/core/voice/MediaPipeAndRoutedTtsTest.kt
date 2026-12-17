@@ -26,6 +26,12 @@ class MediaPipeAndRoutedTtsTest {
             "Hi Zah-roh, I'm Ah-meh. Zen-roh and Ah-meh's game in America works well for Zah-roh's plan.",
             prepared
         )
+
+        val ameilaPrepared = SpokenTextPreparer.applyKokoroCustomPronunciations("Hi Zarro, I'm Ameila, your companion inside AME.")
+        assertEquals(
+            "Hi Zah-roh, I'm uh-may-la, your companion inside Ah-meh.",
+            ameilaPrepared
+        )
     }
 
     @Test

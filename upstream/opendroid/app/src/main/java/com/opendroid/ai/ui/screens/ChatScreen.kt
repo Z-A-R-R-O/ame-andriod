@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -216,11 +217,22 @@ fun ChatScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(
-                            text = "Ame",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = com.opendroid.ai.R.drawable.ic_ame_butterfly),
+                                contentDescription = "AME mark",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "AME",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = TextPrimary
+                            )
+                        }
                         AgentStatusSubtitle(visibleAgentState, runningElsewhere)
                     }
                 },
@@ -394,7 +406,7 @@ fun ChatScreen(
                                 AmeEmptyState(
                                     icon = Icons.Default.Forum,
                                     title = "Start a calm conversation",
-                                    description = "Ask Ame anything or draft a step-by-step device plan to review before running."
+                                    description = "Ask Ameila anything inside AME, or draft a step-by-step device plan to review before running."
                                 )
                                 AmePersonality.starterSuggestions.forEach { (title, prompt) ->
                                     AmeCard(
@@ -558,7 +570,7 @@ fun ChatScreen(
                                 com.opendroid.ai.core.voice.ActiveSpeechBackend.NONE -> ""
                             }
                             val audioStatusLabel = when {
-                                audioSnapshot.state == AudioSessionState.SPEAKING -> "Ame speaking"
+                                audioSnapshot.state == AudioSessionState.SPEAKING -> "Ameila speaking"
                                 audioSnapshot.logicalOwner == LogicalAudioOwner.WAKE_STANDBY -> "Wake standby active (Local)"
                                 audioSnapshot.state == AudioSessionState.TRANSCRIBING -> "Transcribing audio$backendTag"
                                 else -> "Microphone active$backendTag"
@@ -648,7 +660,7 @@ fun ChatScreen(
                                         voiceError = null
                                         viewModel.clearVoiceError()
                                     },
-                                    placeholder = { Text("Ask Ame anything...", color = TextSecondary, fontSize = 14.sp) },
+                                    placeholder = { Text("Ask Ameila anything...", color = TextSecondary, fontSize = 14.sp) },
                                     colors = TextFieldDefaults.colors(
                                         focusedContainerColor = Color.Transparent,
                                         unfocusedContainerColor = Color.Transparent,

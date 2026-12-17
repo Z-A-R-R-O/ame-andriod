@@ -28,8 +28,8 @@ class AmeIdentityTest {
     fun `app resources and provider authorities reflect Ame identity`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("com.zarro.ame", context.packageName)
-        assertEquals("Ame", context.getString(R.string.app_name))
-        assertTrue(context.getString(R.string.accessibility_service_desc).contains("Ame"))
+        assertEquals("AME", context.getString(R.string.app_name))
+        assertTrue(context.getString(R.string.accessibility_service_desc).contains("Ameila inside AME"))
 
         val packageInfo = context.packageManager.getPackageInfo(
             context.packageName,

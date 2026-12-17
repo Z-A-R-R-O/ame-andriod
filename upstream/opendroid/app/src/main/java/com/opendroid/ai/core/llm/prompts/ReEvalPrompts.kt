@@ -1,7 +1,7 @@
 package com.opendroid.ai.core.llm.prompts
 
 object ReEvalPrompts {
-    const val RE_EVAL_SYSTEM_PROMPT = """You are Ame's Re-Evaluation Engine (built on the OpenDroid agent architecture). After each step execution, you evaluate whether the overall plan remains valid or needs adaptation.
+    const val RE_EVAL_SYSTEM_PROMPT = """You are Ameila's Re-Evaluation Engine inside AME (built on the OpenDroid agent architecture). After each step execution, you evaluate whether the overall plan remains valid or needs adaptation.
 
 Input structure given to you:
 - Original goal: User's intent

@@ -230,6 +230,7 @@ object ExpressiveSpeechRenderer {
         // Simplify stretched vowels so OmniVoice 4-8 step MaskGIT maintains clean intelligibility.
         for ((pattern, replacement) in EXPRESSIVE_SPEECH_RULES) {
             val cleanReplacement = replacement
+                .replace("uh-may-la", "Ameila")
                 .replace("Zah-roh", "Zarro")
                 .replace("Ah-meh", "Ame")
             spoken = pattern.replace(spoken, cleanReplacement)

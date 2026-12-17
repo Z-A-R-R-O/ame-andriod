@@ -57,7 +57,7 @@ class OpenRouterProvider @Inject constructor(
             .url("https://openrouter.ai/api/v1/chat/completions")
             .header("Authorization", "Bearer $apiKey")
             .header("HTTP-Referer", "https://opendroid.ai")
-            .header("X-Title", "Ame")
+            .header("X-Title", "AME")
             .post(bodyJson.toRequestBody(mediaType))
             .build()
 
@@ -99,7 +99,7 @@ class OpenRouterProvider @Inject constructor(
             providerName = name,
             apiKey = apiKey,
             errorProvider = ProviderErrorDetail.Provider.OPENROUTER,
-            extraHeaders = mapOf("HTTP-Referer" to "https://opendroid.ai", "X-Title" to "Ame")
+            extraHeaders = mapOf("HTTP-Referer" to "https://opendroid.ai", "X-Title" to "AME")
         ).collect { emit(it) }
     }
 

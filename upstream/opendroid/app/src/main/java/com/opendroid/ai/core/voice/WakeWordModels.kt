@@ -9,28 +9,28 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class WakePhraseMode(val label: String, val summary: String) {
     HEY_AME(
-        label = "Hey Ame (Recommended)",
-        summary = "Requires the two-word prefix for lower false activations."
+        label = "Hey AME / Hey Ameila (Recommended)",
+        summary = "Responds to \"Hey Ameila\" and \"Hey AME\" with low false activations."
     ),
     AME_ONLY(
-        label = "Ame only",
-        summary = "Shorter single-word trigger; higher accidental activation risk."
+        label = "AME / Ameila only",
+        summary = "Shorter single-word trigger (Ameila or AME); higher accidental activation risk."
     ),
     BOTH(
-        label = "Hey Ame + Ame",
-        summary = "Responds to both phrases; moderate false activation risk."
+        label = "Hey + Name (AME / Ameila)",
+        summary = "Responds to Hey Ameila, Hey AME, Ameila, and AME."
     )
 }
 
 /**
- * Configurable pronunciation profiles for "Ame" mapped onto validated CMU ARPAbet tokens
+ * Configurable pronunciation profiles for "Ame" / "Ameila" mapped onto validated CMU ARPAbet tokens
  * in sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.
  */
 @Serializable
 enum class WakePronunciation(val displayName: String, val phoneticHint: String) {
-    AH_MEH("Ah-meh (Default)", "/ɑːmɛ/"),
-    AH_MAY("Ah-may", "/ɑːmeɪ/"),
-    AY_MEE("Ay-mee", "/eɪmiː/"),
+    AH_MEH("Ah-meh · Ameila (Default)", "/ɑːmɛ/ · /əˈmeɪlə/"),
+    AH_MAY("Ah-may", "/ɑːmeɪ/ · /əˈmeɪlə/"),
+    AY_MEE("Ay-mee", "/eɪmiː/ · /əˈmeɪlə/"),
     CUSTOM("Custom phonemes", "Space-separated tokens from tokens.txt")
 }
 
@@ -163,6 +163,18 @@ object WakeKeywordCatalog {
 
     private val HEY_PREFIXES = listOf("HH EY1")
 
+    // Acoustically qualified /əˈmeɪlə/ sequences in zh-en-3m (0 FP against Hey Amelia / Hey Emily / email / a million).
+    private val AMEILA_PHONEMES = listOf(
+        "AH0 M EY1 L AH0",
+        "AA0 M EY1 L AH0"
+    )
+
+    private val HEY_AMEILA_PHONEMES = listOf(
+        "HH EY1 AH0 M EY1 L AH0",
+        "HH EY1 AA0 M EY1 L AH0",
+        "HH EY1 M EY1 L AH0"
+    )
+
     fun buildKeywordLines(config: WakeEngineConfig): List<String> {
         val basePhonemes = when (config.pronunciation) {
             WakePronunciation.AH_MEH -> AH_MEH_PHONEMES
@@ -178,11 +190,21 @@ object WakeKeywordCatalog {
             basePhonemes.forEach { seq ->
                 lines += "$seq @Ame"
             }
+            if (config.pronunciation != WakePronunciation.CUSTOM) {
+                AMEILA_PHONEMES.forEach { seq ->
+                    lines += "$seq @Ameila"
+                }
+            }
         }
         if (config.phraseMode == WakePhraseMode.HEY_AME || config.phraseMode == WakePhraseMode.BOTH) {
             for (prefix in HEY_PREFIXES) {
                 for (seq in basePhonemes) {
                     lines += "$prefix $seq @Hey_Ame"
+                }
+            }
+            if (config.pronunciation != WakePronunciation.CUSTOM) {
+                HEY_AMEILA_PHONEMES.forEach { seq ->
+                    lines += "$seq @Hey_Ameila"
                 }
             }
         }

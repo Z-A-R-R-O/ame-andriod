@@ -95,7 +95,7 @@ object VoiceAuditionCatalog {
         AuditionPrompt("soul_39_multilingual_hi", "Hinglish Expression", "Arre Zarro, tension mat lo! We will debug it calmly together."),
         AuditionPrompt("soul_40_multilingual_tl", "Taglish Expression", "Kaya mo yan, Zarro! Pahinga muna saglit, okay?"),
         AuditionPrompt("soul_41_ordinary_relax", "Relaxed Ordinary", "Yeah, I synced the timer for six thirty tomorrow morning and left your battery notes untouched."),
-        AuditionPrompt("soul_42_identity_honest", "Ame Identity", "I'm Ame, built on Zenro's OpenDroid foundation, running locally to keep things fast and private for Zarro.")
+        AuditionPrompt("soul_42_identity_honest", "AME & Ameila Identity", "I'm Ameila inside AME, built on Zenro's OpenDroid foundation, running locally to keep things fast and private for Zarro.")
     )
 
     /** 50-utterance HEAR II Real Microphone Acceptance Script across required scenarios. */

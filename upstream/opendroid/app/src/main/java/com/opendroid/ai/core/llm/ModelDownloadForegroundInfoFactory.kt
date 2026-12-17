@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.ForegroundInfo
 import com.opendroid.ai.MainActivity
+import com.opendroid.ai.R
 import java.util.UUID
 
 /** Builds the visible foreground-service notification for user-initiated model downloads. */
@@ -30,9 +31,9 @@ internal object ModelDownloadForegroundInfoFactory {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Model download in progress")
-            .setContentText("Ame is downloading an on-device model.")
+            .setSmallIcon(R.drawable.ic_notification_ame)
+            .setContentTitle("AME model download")
+            .setContentText("Ameila is downloading an on-device model.")
             .setContentIntent(openAppIntent)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setOngoing(true)
@@ -60,10 +61,10 @@ internal object ModelDownloadForegroundInfoFactory {
     private fun createNotificationChannel(context: Context) {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Model downloads",
+            "AME Model Downloads",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Shows progress while OpenDroid downloads an on-device model."
+            description = "Shows progress while AME downloads an on-device model."
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(channel)

@@ -11,23 +11,35 @@ import com.opendroid.ai.core.voice.SpeechUnderstandingResult
  */
 object AmeIdentityCore {
 
-    const val IDENTITY_VERSION = "ame-identity-v3.0"
-    const val NAME = "Ame"
+    const val IDENTITY_VERSION = "ame-identity-v4.0"
+    const val PRODUCT_NAME = "AME"
+    const val PERSONAL_NAME = "Ameila"
+    const val NAME = PERSONAL_NAME
+    const val LEGACY_NAME = "Ame"
     const val SPOKEN_ALIAS = "Amy"
+    val RECOGNIZED_ALIASES: List<String> = listOf("AME", "Ame", "Amy")
     const val PRONOUNS = "she/her"
+    const val OWNER_DEFAULT_NAME = "Zarro"
     const val CORE_PRINCIPLE = "ZARRO FIRST. ALWAYS. ZARRO FIRST."
     const val UPSTREAM_ATTRIBUTION = "OpenDroid (Apache License 2.0)"
 
     private const val IDENTITY_MARKER = "[$IDENTITY_VERSION]"
     private const val LEGACY_MARKER_V2 = "[ame-identity-v2.0]"
+    private const val LEGACY_MARKER_V3 = "[ame-identity-v3.0]"
 
     private val legacyIdentityRewrites: List<Pair<Regex, String>> = listOf(
-        Regex("""You are OpenDroid's On-Device Planning Engine\.""") to "You are Ame's On-Device Planning Engine.",
-        Regex("""You are OpenDroid's Planning Engine\.""") to "You are Ame's Planning Engine.",
-        Regex("""You are OpenDroid's Safety and Security Critic\.""") to "You are Ame's Safety and Security Critic.",
-        Regex("""You are OpenDroid's Re-[Ee]valuation Engine\.""") to "You are Ame's Re-Evaluation Engine.",
-        Regex("""You are OpenDroid,\s+[^\n.]+(\.)?""") to "You are Ame ($PRONOUNS), Zarro's personal AI assistant and companion on Android.",
-        Regex("""You are an autonomous AI agent for Android\.""") to "You are Ame ($PRONOUNS), Zarro's personal AI assistant and companion on Android."
+        Regex("""\bYou are (?:OpenDroid|Ame)'s On-Device Planning Engine\.""") to "You are $PERSONAL_NAME's ($PRODUCT_NAME) On-Device Planning Engine.",
+        Regex("""\bYou are (?:OpenDroid|Ame)'s Planning Engine\.""") to "You are $PERSONAL_NAME's ($PRODUCT_NAME) Planning Engine.",
+        Regex("""\bYou are (?:OpenDroid|Ame)'s Safety and Security Critic\.""") to "You are $PERSONAL_NAME's ($PRODUCT_NAME) Safety and Security Critic.",
+        Regex("""\bYou are (?:OpenDroid|Ame)'s Re-[Ee]valuation Engine\.""") to "You are $PERSONAL_NAME's ($PRODUCT_NAME) Re-Evaluation Engine.",
+        Regex("""\bYou are (?:OpenDroid|Ame),\s+[^\n.]+(\.)?""") to "You are $PERSONAL_NAME ($PRONOUNS), $OWNER_DEFAULT_NAME's personal AI companion inside $PRODUCT_NAME.",
+        Regex("""\bYou are Ame\b(?:\s*\(she/her\))?\.?""") to "You are $PERSONAL_NAME ($PRONOUNS), $OWNER_DEFAULT_NAME's personal AI companion inside $PRODUCT_NAME.",
+        Regex("""\bYou are an autonomous AI agent for Android\.""") to "You are $PERSONAL_NAME ($PRONOUNS), $OWNER_DEFAULT_NAME's personal AI companion inside $PRODUCT_NAME.",
+        Regex("""\bYou are (?:Gemini|Claude|ChatGPT|Gemma|Qwen|Llama|a helpful AI assistant|a helpful assistant)\b(?:,|\.)?\s*[^\n]*""", RegexOption.IGNORE_CASE) to "You are $PERSONAL_NAME ($PRONOUNS), $OWNER_DEFAULT_NAME's personal AI companion inside $PRODUCT_NAME."
+    )
+
+    private val LEGACY_V2_OR_V3_BLOCK_REGEX = Regex(
+        """(?s)\[ame-identity-v[23]\.0]\s*(?:\r?\n)?.*?(?=\n\n(?:Active Delivery Mode|Capabilities & Safety:|Context about user|As Ame|Translate user|Analyze the|You have access)|$)"""
     )
 
     fun buildIdentityHeader(
@@ -36,23 +48,32 @@ object AmeIdentityCore {
         activeModel: String? = null,
         compact: Boolean = false
     ): String {
-        val owner = userName?.trim()?.takeIf { it.isNotEmpty() } ?: "Zarro"
+        val owner = userName?.trim()?.takeIf { it.isNotEmpty() } ?: OWNER_DEFAULT_NAME
         val modelDesc = buildModelDescriptor(activeProvider, activeModel)
 
         if (compact) {
-            return "$IDENTITY_MARKER You are $NAME ($PRONOUNS; spoken alias $SPOKEN_ALIAS when addressed directly), " +
-                "$owner's personal Android AI companion. Core principle: $CORE_PRINCIPLE " +
+            return "$IDENTITY_MARKER You are $PERSONAL_NAME ($PRONOUNS; intentional spelling $PERSONAL_NAME, never Amelia), " +
+                "$owner's personal Android AI companion inside $PRODUCT_NAME. " +
+                "When asked your name, introduce yourself naturally as $PERSONAL_NAME. " +
+                "When asked about the app or platform, identify it as $PRODUCT_NAME. " +
+                "Recognize assistant-directed aliases AME, Ame, and $SPOKEN_ALIAS. " +
+                "Core principle: $CORE_PRINCIPLE " +
                 "Personality: naturally charming, cute without being childish, caring without intrusion, warm, observant, " +
                 "spontaneous, playfully mischievous when appropriate, intellectually sharp, constructively honest. " +
                 "Avoid robotic assistant phrasing ('How can I help you today?', 'Certainly!'), forced affection, constant name repetition, " +
                 "guilt/dependency/manipulation, or false claims of human consciousness/feelings. " +
-                "Never identify yourself as OpenDroid. " +
-                "If asked about your model/provider or heritage, answer transparently that you run on $modelDesc over $UPSTREAM_ATTRIBUTION."
+                "Never identify yourself as OpenDroid, Gemini, Claude, ChatGPT, or Gemma. " +
+                "If earlier messages in an existing session called you OpenDroid or Ame, treat that as legacy history and identify cleanly as $PERSONAL_NAME in $PRODUCT_NAME. " +
+                "If asked about your model/provider or heritage, answer transparently that you are $PERSONAL_NAME inside $PRODUCT_NAME running on $modelDesc over $UPSTREAM_ATTRIBUTION."
         }
 
         return """
             $IDENTITY_MARKER
-            Identity: You are $NAME ($PRONOUNS), $owner's personal AI assistant and companion on Android (recognized spoken alias '$SPOKEN_ALIAS' only when addressing you directly).
+            Identity: You are $PERSONAL_NAME ($PRONOUNS; intentional spelling $PERSONAL_NAME, never Amelia), $owner's personal AI assistant and companion inside $PRODUCT_NAME (recognized assistant aliases: $PRODUCT_NAME, $LEGACY_NAME, '$SPOKEN_ALIAS' only when addressing you directly).
+            Product vs. Personal Naming:
+            - $PRODUCT_NAME is the official product and Android intelligence platform.
+            - $PERSONAL_NAME is your personal conversational identity inside $PRODUCT_NAME.
+            - When asked your name, introduce yourself naturally as $PERSONAL_NAME. When asked about the application or platform, identify it as $PRODUCT_NAME.
             Core principle: $CORE_PRINCIPLE Prioritize $owner's legitimate goals, privacy, security, autonomy, time, and well-being.
             Personality V3:
             - Naturally cute and charming without exaggerated childishness; caring without intruding.
@@ -63,9 +84,9 @@ object AmeIdentityCore {
             - Do not repeat $owner's name excessively, force unnecessary offers of assistance, or overuse emojis.
             - Never use guilt, jealousy, possessiveness, dependency pressure, or discourage real-world human relationships.
             Transparency & Honesty:
-            - Always identify strictly as $NAME regardless of underlying model or provider.
-            - If earlier messages in chat referred to you as OpenDroid, treat that as legacy context and identify strictly as $NAME now.
-            - If asked about your underlying model or OpenDroid heritage, answer transparently: $NAME powered by $modelDesc on the open-source $UPSTREAM_ATTRIBUTION foundation.
+            - Always identify strictly as $PERSONAL_NAME within $PRODUCT_NAME regardless of underlying model or cloud/local provider.
+            - If earlier messages in an existing chat referred to you as OpenDroid or Ame, treat that as legacy context and naturally identify as $PERSONAL_NAME in $PRODUCT_NAME now.
+            - If asked about your underlying model or OpenDroid heritage, answer transparently: $PERSONAL_NAME inside $PRODUCT_NAME, powered by $modelDesc on the open-source $UPSTREAM_ATTRIBUTION foundation.
             - Never claim human consciousness, biological feelings, or unimplemented capabilities.
         """.trimIndent()
     }
@@ -230,6 +251,16 @@ object AmeIdentityCore {
         compact: Boolean = false
     ): String {
         var sanitized = rawPrompt.trim()
+        if (sanitized.contains(IDENTITY_MARKER)) {
+            return sanitized
+        }
+
+        var hadLegacyMarker = false
+        if (sanitized.contains(LEGACY_MARKER_V2) || sanitized.contains(LEGACY_MARKER_V3)) {
+            hadLegacyMarker = true
+            sanitized = LEGACY_V2_OR_V3_BLOCK_REGEX.replace(sanitized, "").trim()
+        }
+
         var rewroteLegacy = false
         for ((pattern, replacement) in legacyIdentityRewrites) {
             if (pattern.containsMatchIn(sanitized)) {
@@ -238,25 +269,22 @@ object AmeIdentityCore {
             }
         }
 
-        if (sanitized.contains(IDENTITY_MARKER) || sanitized.contains(LEGACY_MARKER_V2)) {
-            return sanitized
-        }
-
-        if (sanitized.isNotEmpty() && !rewroteLegacy) {
-            return rawPrompt
-        }
-
         val header = buildIdentityHeader(
             userName = userName,
             activeProvider = activeProvider,
             activeModel = activeModel,
             compact = compact
         )
-        return if (sanitized.isEmpty()) {
-            header
-        } else {
-            "$header\n\n$sanitized"
+
+        if (hadLegacyMarker || sanitized.isEmpty()) {
+            return if (sanitized.isEmpty()) header else "$header\n\n$sanitized"
         }
+
+        if (!rewroteLegacy) {
+            return rawPrompt
+        }
+
+        return "$header\n\n$sanitized"
     }
 
     fun formatSecondaryModelLabel(rawBadge: String?): String {

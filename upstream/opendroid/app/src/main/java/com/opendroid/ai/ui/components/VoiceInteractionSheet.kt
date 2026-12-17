@@ -227,7 +227,7 @@ fun VoiceInteractionSheet(
                     horizontalArrangement = Arrangement.End
                 ) {
                     AmePrimaryButton(
-                        text = "Send to Ame",
+                        text = "Send to Ameila",
                         onClick = { onSendTranscriptToChat(visibleTranscript) },
                         leadingIcon = Icons.Default.Send
                     )
@@ -300,8 +300,8 @@ fun VoiceInteractionSheet(
         Spacer(modifier = Modifier.height(AmeSpacing.md))
 
         AmeSwitchRow(
-            title = "Offline Wake Standby (\"Hey Ame\")",
-            subtitle = "Runs locally via Sherpa-ONNX when enabled; microphone pauses while Ame speaks.",
+            title = "Offline Wake Standby (\"Hey Ameila / Hey AME\")",
+            subtitle = "Runs locally via Sherpa-ONNX when enabled; microphone pauses while Ameila speaks.",
             checked = wakeEnabled,
             onCheckedChange = onToggleWakeMode
         )
@@ -310,7 +310,7 @@ fun VoiceInteractionSheet(
             Spacer(modifier = Modifier.height(AmeSpacing.xs))
             AmeSwitchRow(
                 title = "Continuous Voice Conversation",
-                subtitle = "Automatically listens for your next turn after Ame finishes speaking.",
+                subtitle = "Automatically listens for your next turn after Ameila finishes speaking.",
                 checked = continuousMode,
                 onCheckedChange = onToggleContinuousMode
             )

@@ -286,10 +286,10 @@ class OpenDroidService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Ame Agent Service",
+            "AME Service",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps Ame background agent active"
+            description = "Keeps AME & Ameila background intelligence active"
         }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(channel)
@@ -297,9 +297,9 @@ class OpenDroidService : Service() {
 
     private fun createNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Ame Active")
-            .setContentText("Ame background service is running")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("AME Active")
+            .setContentText("Ameila background intelligence is running")
+            .setSmallIcon(com.opendroid.ai.R.drawable.ic_notification_ame)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .build()

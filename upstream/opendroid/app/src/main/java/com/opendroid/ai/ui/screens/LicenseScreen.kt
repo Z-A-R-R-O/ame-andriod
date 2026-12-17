@@ -116,7 +116,7 @@ fun LicenseScreen(
             item {
                 PolicySection(
                     title = "THIRD-PARTY LICENSES",
-                    content = "Ame builds on OpenDroid (Apache License 2.0) and uses the following open-source libraries and models:\n\n" +
+                    content = "AME builds on OpenDroid (Apache License 2.0) and uses the following open-source libraries and models:\n\n" +
                             "• Sherpa-ONNX Runtime & KWS — Apache License 2.0\n" +
                             "• OpenAI Whisper INT8 (Base / Tiny) — MIT License\n" +
                             "• Silero VAD ONNX — MIT License\n" +

@@ -1,10 +1,10 @@
-# Ame for Android
+# AME for Android (Personality: Ameila)
 
 **One life. Two minds. A shared direction.**
 
 Project Symbiosis — beyond an assistant: a second brain, virtual partner and personal Android intelligence system.
 
-Ame is a native Android personal assistant built around the principle **ZARRO FIRST. ALWAYS. ZARRO FIRST.** It will reuse the proven OpenDroid agent foundation and improve voice, multilingual input, UI, standby responsiveness, privacy and performance.
+**AME** is the official product and Android intelligence platform (`com.zarro.ame`), built around the principle **ZARRO FIRST. ALWAYS. ZARRO FIRST.** **Ameila** (`she/her`, `/əˈmeɪlə/`) is the conversational personality living inside AME. It builds upon the open-source [OpenDroid v1.0.9](https://github.com/JMAN730/opendroid/tree/v1.0.9) Apache-2.0 foundation, preserving upstream history and licensing.
 
 **Status:** specification and migration planning only. No OpenDroid code has been imported into this workspace yet. The selected upstream is [OpenDroid v1.0.9](https://github.com/JMAN730/opendroid/tree/v1.0.9); its documented capabilities are not Ame implementation claims.
 

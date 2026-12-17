@@ -99,33 +99,33 @@ fun HelpCenterScreen(
             item {
                 PolicySection(
                     title = "GETTING STARTED",
-                    content = "1. Launch OpenDroid and complete the onboarding setup\n" +
-                            "2. Grant the requested permissions (microphone, accessibility, etc.)\n" +
-                            "3. Go to Settings and enter your LLM provider API key\n" +
-                            "4. Start talking or typing commands!\n\n" +
-                            "Tip: Google Gemini is the default provider. Get a free API key at ai.google.dev"
+                    content = "1. Launch AME and complete the onboarding setup\n" +
+                            "2. Grant only the permissions you want Ameila to use (microphone, accessibility, etc.)\n" +
+                            "3. Go to Settings and enter your LLM provider API key or configure an on-device model\n" +
+                            "4. Start talking or typing commands to Ameila!\n\n" +
+                            "Tip: Google Gemini and on-device LiteRT models are both supported in Settings."
                 )
             }
 
             item {
                 PolicySection(
                     title = "VOICE COMMANDS",
-                    content = "OpenDroid listens for the wake word \"Hey OpenDroid\" when the app is running.\n\n" +
+                    content = "AME listens locally on-device for \"Hey Ameila\" or \"Hey AME\" only when wake mode is explicitly enabled.\n\n" +
                             "Examples of what you can say:\n\n" +
-                            "• \"Send a WhatsApp message to Mom saying I'll be late\"\n" +
+                            "• \"Hey Ameila, send a WhatsApp message to Mom saying I'll be late\"\n" +
                             "• \"Set an alarm for 7 AM tomorrow\"\n" +
                             "• \"Turn on the flashlight\"\n" +
                             "• \"What's the weather like today?\"\n" +
                             "• \"Play some music on Spotify\"\n" +
                             "• \"Call John\"\n" +
-                            "• \"Take a photo\""
+                            "• \"Take a screenshot\""
                 )
             }
 
             item {
                 PolicySection(
                     title = "SETTING UP API KEYS",
-                    content = "OpenDroid needs an LLM API key to generate responses:\n\n" +
+                    content = "AME uses your configured cloud API key or on-device model to power Ameila:\n\n" +
                             "1. Go to Settings → Provider API Keys\n" +
                             "2. Enter your API key for the provider you want to use\n" +
                             "3. Select that provider from the \"Active Brain Provider\" dropdown\n\n" +
@@ -142,12 +142,12 @@ fun HelpCenterScreen(
             item {
                 PolicySection(
                     title = "ACCESSIBILITY SERVICE",
-                    content = "The Accessibility Service lets OpenDroid tap buttons and type in other apps (e.g., sending WhatsApp messages automatically).\n\n" +
+                    content = "The Accessibility Service lets AME automate approved taps and text input in other apps (e.g., drafting WhatsApp messages).\n\n" +
                             "To enable it:\n" +
                             "1. Go to Android Settings → Accessibility\n" +
-                            "2. Find \"OpenDroid\" in Installed Services\n" +
+                            "2. Find \"AME\" in Installed Services\n" +
                             "3. Toggle it ON\n\n" +
-                            "Note: This is optional. Without it, OpenDroid will still open apps but may need you to tap the final \"Send\" button."
+                            "Note: This is optional. Without it, AME will still open apps when asked cleanly."
                 )
             }
 
@@ -165,7 +165,7 @@ fun HelpCenterScreen(
             item {
                 PolicySection(
                     title = "MEMORY SYSTEM",
-                    content = "OpenDroid has 4 types of memory:\n\n" +
+                    content = "AME maintains 4 types of local memory for Ameila:\n\n" +
                             "• Working Memory — Current session context (auto-cleared)\n" +
                             "• Episodic Memory — Conversation history\n" +
                             "• Semantic Memory — Facts about you (name, preferences)\n" +
@@ -177,7 +177,7 @@ fun HelpCenterScreen(
             item {
                 PolicySection(
                     title = "TROUBLESHOOTING",
-                    content = "\"OpenDroid isn't responding\"\n" +
+                    content = "\"Ameila isn't responding\"\n" +
                             "→ Check that your API key is valid and the provider is reachable.\n\n" +
                             "\"Voice commands don't work\"\n" +
                             "→ Make sure microphone permission is granted and the service is running.\n\n" +
@@ -190,11 +190,11 @@ fun HelpCenterScreen(
 
             item {
                 PolicySection(
-                    title = "CONTACT & SUPPORT",
-                    content = "• GitHub: Report bugs and request features at github.com/JMAN730/opendroid\n" +
-                            "• Discord: Join our community for live help and discussion\n" +
-                            "• Security: Report vulnerabilities privately at github.com/JMAN730/opendroid/security/advisories/new, not in public issues or Discord\n\n" +
-                            "OpenDroid is open-source and community-driven. We welcome contributions!"
+                    title = "CONTACT & UPSTREAM FOUNDATION",
+                    content = "• GitHub (AME): github.com/Z-A-R-R-O/ame-andriod\n" +
+                            "• Upstream OpenDroid foundation: github.com/JMAN730/opendroid\n" +
+                            "• Security: Report vulnerabilities privately through GitHub Security Advisories.\n\n" +
+                            "AME preserves OpenDroid's Apache License 2.0 foundation and open-source attribution."
                 )
             }
         }

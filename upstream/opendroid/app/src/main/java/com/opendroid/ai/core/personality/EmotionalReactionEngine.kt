@@ -198,7 +198,7 @@ class EmotionalReactionEngine @Inject constructor() {
             """\b(?:silly\s+girl|you['’]?re\s+(?:so\s+)?silly|dumb\s+ai|teasing\s+you|admit\s+it|bet\s+you|dare\s+you|roast|smug)\b"""
         )
         private val GRATITUDE_REGEX = Regex(
-            """\b(?:thank\s+you+|thanks+\s*(?:a\s+lot|so\s+much|ame)?|appreciate\s+your\s+help)\b"""
+            """\b(?:thank\s+you+|thanks+\s*(?:a\s+lot|so\s+much|ameila|ame)?|appreciate\s+your\s+help)\b"""
         )
         private val APPRECIATION_REGEX = Regex(
             """\b(?:appreciate\s+you|glad\s+you['’]?re\s+here|you\s+helped\s+me\s+so\s+much)\b"""
@@ -222,7 +222,7 @@ class EmotionalReactionEngine @Inject constructor() {
             """\b(?:good\s*night+|nighttt*|sleep\s+well|going\s+to\s+bed|bedtime)\b"""
         )
         private val GREETING_ONLY_REGEX = Regex(
-            """^(?:hey+|hi+|hello+|yo|sup|heyy+|hii+)(?:\s+(?:ame|amy))?(?:\s+there)?$"""
+            """^(?:hey+|hi+|hello+|yo|sup|heyy+|hii+)(?:\s+(?:ameila|ame|amy))?(?:\s+there)?$"""
         )
     }
 }

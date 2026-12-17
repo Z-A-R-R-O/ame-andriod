@@ -59,10 +59,11 @@ class AmeIdentityCoreAndVoiceTest {
             activeProvider = "Google Gemini",
             activeModel = "gemini-2.5-flash"
         )
-        assertTrue(simplePrompt.contains("You are Ame (she/her)"))
+        assertTrue(simplePrompt.contains("You are Ameila (she/her"))
+        assertTrue(simplePrompt.contains("inside AME"))
         assertTrue(simplePrompt.contains("ZARRO FIRST. ALWAYS. ZARRO FIRST."))
         assertTrue(simplePrompt.contains("gemini-2.5-flash"))
-        assertTrue(simplePrompt.contains("identify strictly as Ame"))
+        assertTrue(simplePrompt.contains("identify strictly as Ameila"))
         assertFalse(simplePrompt.contains("You are OpenDroid"))
 
         val mainPrompt = SystemPrompts.buildMainPrompt(
@@ -72,7 +73,7 @@ class AmeIdentityCoreAndVoiceTest {
             deviceState = "Battery 80%"
         )
         assertFalse(mainPrompt.contains("You are OpenDroid"))
-        assertTrue(mainPrompt.contains("You are Ame"))
+        assertTrue(mainPrompt.contains("You are Ameila"))
 
         val planPrompt = PlanningPrompts.buildPlanningPrompt()
         val onDevicePlanPrompt = PlanningPrompts.buildOnDevicePlanningPrompt()
@@ -132,14 +133,15 @@ class AmeIdentityCoreAndVoiceTest {
                 val captured = delegate.lastCapturedRequest
                 assertNotNull(captured)
                 val sys = captured!!.systemPrompt
-                assertTrue("Expected Ame identity for $providerName", sys.contains("You are Ame"))
+                assertTrue("Expected Ameila identity for $providerName", sys.contains("You are Ameila"))
+                assertTrue("Expected AME product identity for $providerName", sys.contains("AME"))
                 assertTrue("Expected ZARRO FIRST for $providerName", sys.contains("ZARRO FIRST. ALWAYS. ZARRO FIRST."))
                 assertFalse("Legacy OpenDroid intro leaked for $providerName", sys.contains("You are OpenDroid"))
 
                 // OpenAI / Ollama / Groq wire format verification
                 val openAiMsgs = captured.messages.toOpenAIMessages(sys)
                 assertEquals("system", openAiMsgs.first()["role"])
-                assertTrue((openAiMsgs.first()["content"] as String).contains("You are Ame"))
+                assertTrue((openAiMsgs.first()["content"] as String).contains("You are Ameila"))
             }
         }
     }

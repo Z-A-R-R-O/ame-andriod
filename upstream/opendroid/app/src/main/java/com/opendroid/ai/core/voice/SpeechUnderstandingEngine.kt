@@ -212,11 +212,11 @@ class SpeechUnderstandingEngine @Inject constructor() {
     }
 
     companion object {
-        private val LEADING_WAKE_PREFIX = Regex("""^(?:hey[, ]+ame|ame)[,:\s]+(?=\S)""", RegexOption.IGNORE_CASE)
+        private val LEADING_WAKE_PREFIX = Regex("""^(?:hey[, ]+ameila|ameila|hey[, ]+ame|ame)[,:\s]+(?=\S)""", RegexOption.IGNORE_CASE)
 
-        // Third-person contact/human cues where "Amy" MUST stay "Amy" (never rewritten to Ame).
+        // Third-person contact/human cues where "Amy" or "Amelia" MUST stay human contact name (never rewritten to Ame/Ameila).
         private val THIRD_PERSON_AMY_CUES = Regex(
-            """(?i)\b(?:call|text|message|sms|whatsapp|email|mail|ping|ring|dial|meet|met|saw|with|from|for|to|tell|ask|remind|contact|doctor|dr\.?|professor|friend|sister|brother|cousin|colleague|coworker|manager|boss|neighbor|named|called)\s+(?:my\s+(?:friend|sister|cousin|colleague|boss|manager)\s+)?(?:amy|amit)\b|\b(?:amy|amit)\s+(?:called|texted|messaged|emailed|sent|said|asked|told|is\s+coming|was\s+here)\b|\b(?:amy|amit)['’]s\s+(?:number|phone|birthday|meeting|email|message)\b"""
+            """(?i)\b(?:call|text|message|sms|whatsapp|email|mail|ping|ring|dial|meet|met|saw|with|from|for|to|tell|ask|remind|contact|doctor|dr\.?|professor|friend|sister|brother|cousin|colleague|coworker|manager|boss|neighbor|named|called)\s+(?:my\s+(?:friend|sister|cousin|colleague|boss|manager)\s+)?(?:amy|amit|amelia)\b|\b(?:amy|amit|amelia)\s+(?:called|texted|messaged|emailed|sent|said|asked|told|is\s+coming|was\s+here)\b|\b(?:amy|amit|amelia)['’]s\s+(?:number|phone|birthday|meeting|email|message)\b"""
         )
 
         // Assistant-addressed cues where "Amy" / phonetic variants clearly address Ame (plain templates, compiled with expanded aliases).
@@ -232,7 +232,7 @@ class SpeechUnderstandingEngine @Inject constructor() {
         private const val ASSISTANT_META_MENTION_TEMPLATE =
             """\b(?:call\s+yourself|your\s+name\s+is|you\s+are)\s+({ALIASES})\b"""
 
-        private val PHONETIC_ONLY_AME_ALIASES = setOf("ah-meh", "ah-may", "amme", "am+e")
+        private val PHONETIC_ONLY_AME_ALIASES = setOf("ah-meh", "ah-may", "amme", "am+e", "uh-may-la", "ah-may-lah", "amayla", "emayla", "amiyla")
 
         private val TAMIL_ROMANIZED_MARKERS = setOf(
             "vanakkam", "nandri", "enna", "eppadi", "machan", "nanba", "sollu", "pannu",
@@ -258,7 +258,7 @@ class SpeechUnderstandingEngine @Inject constructor() {
         )
 
         private val GREETING_ONLY = Regex(
-            """^(?:he+y+|hi+|hii+|hello|good\s+(?:morning|afternoon|evening|night+)|goodnight+|yo|how\s+are\s+you(?:\s+doing)?|what['’]?s\s+up|sup|are\s+you\s+(?:around|there))(?:[,\s!\.?]+(?:ame|zarro|what['’]?s\s+up|how\s+are\s+you(?:\s+doing)?|are\s+you\s+(?:around|there)))*[,\s!\.?]*$""",
+            """^(?:he+y+|hi+|hii+|hello|good\s+(?:morning|afternoon|evening|night+)|goodnight+|yo|how\s+are\s+you(?:\s+doing)?|what['’]?s\s+up|sup|are\s+you\s+(?:around|there))(?:[,\s!\.?]+(?:ameila|ame|zarro|what['’]?s\s+up|how\s+are\s+you(?:\s+doing)?|are\s+you\s+(?:around|there)))*[,\s!\.?]*$""",
             RegexOption.IGNORE_CASE
         )
 

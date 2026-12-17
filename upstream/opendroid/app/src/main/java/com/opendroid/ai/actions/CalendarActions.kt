@@ -128,7 +128,7 @@ class CalendarActions @Inject constructor(
 
             val intent = calendarInsertIntent(
                 title = title,
-                description = params["description"] ?: "Created by OpenDroid",
+                description = params["description"] ?: "Created by AME",
                 moment = moment,
                 durationSeconds = durationSeconds ?: DEFAULT_EVENT_SECONDS
             ).apply {
@@ -159,7 +159,7 @@ class CalendarActions @Inject constructor(
             val timeStr = params["time"]
                 ?: return ActionResult(false, null, "Time is required. Use format like '5 am' or '7:30'")
 
-            val label = params["label"]?.trim() ?: "OpenDroid Alarm"
+            val label = params["label"]?.trim() ?: "AME Alarm"
 
             // Parse time string to hour + minute
             val parsed = EventTimeParser.parseClockTime(timeStr)
@@ -271,7 +271,7 @@ class CalendarActions @Inject constructor(
         override val name: String = "SET_TIMER"
         override suspend fun execute(params: Map<String, String>, context: Context): ActionResult {
             val durationSecs = params["duration"]?.let { DurationParser.parseToSeconds(it) } ?: 60
-            val label = params["label"] ?: "OpenDroid Timer"
+            val label = params["label"] ?: "AME Timer"
             return try {
                 val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
                     putExtra(AlarmClock.EXTRA_LENGTH, durationSecs)
@@ -374,7 +374,7 @@ class CalendarActions @Inject constructor(
 
             val intent = calendarInsertIntent(
                 title = title,
-                description = params["description"] ?: "Created by OpenDroid",
+                description = params["description"] ?: "Created by AME",
                 moment = moment,
                 durationSeconds = DEFAULT_EVENT_SECONDS
             ).apply {
@@ -400,7 +400,7 @@ class CalendarActions @Inject constructor(
                 params["description"],
                 params["priority"]?.let { "Priority: $it" },
                 params["list"]?.let { "List: $it" }
-            ).filter { it.isNotBlank() }.joinToString("\n").ifEmpty { "Created by OpenDroid" }
+            ).filter { it.isNotBlank() }.joinToString("\n").ifEmpty { "Created by AME" }
 
             // There is no task store in the app, so the task lives in the calendar once the user saves it.
             val intent = calendarInsertIntent(title, description, moment, DEFAULT_EVENT_SECONDS)

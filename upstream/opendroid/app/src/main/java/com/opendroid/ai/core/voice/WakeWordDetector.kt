@@ -145,7 +145,10 @@ class WakeWordDetector(private val context: Context) : WakeWordEnginePort {
     }
 
     private fun matchesAmeWakePhrase(match: String): Boolean =
-        match.contains("hey ame", ignoreCase = true) ||
+        match.contains("hey ameila", ignoreCase = true) ||
+            match.contains("ameila", ignoreCase = true) ||
+            match.contains("uh-may-la", ignoreCase = true) ||
+            match.contains("hey ame", ignoreCase = true) ||
             match.contains("ah-meh", ignoreCase = true) ||
             match.contains("ah meh", ignoreCase = true) ||
             match.equals("ame", ignoreCase = true)

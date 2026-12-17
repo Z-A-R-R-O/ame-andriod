@@ -50,6 +50,8 @@ data class VoiceIdentityProfile(
 
         val DEFAULT_PRONUNCIATIONS: Map<String, String> = linkedMapOf(
             "Zarro" to "Zarro",
+            "Ameila" to "Ameila",
+            "AME" to "AME",
             "Ame" to "Ame",
             "Zenro" to "Zenro"
         )

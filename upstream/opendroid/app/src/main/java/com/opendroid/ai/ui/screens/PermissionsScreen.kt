@@ -434,7 +434,7 @@ private fun PermissionsPanelContent(
                 shape = RoundedCornerShape(8.dp),
             ) {
                 Text(
-                    text = "Continue to Ame",
+                    text = "Continue to AME",
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
                 )
