@@ -51,6 +51,11 @@ object AmeIdentityCore {
         val owner = userName?.trim()?.takeIf { it.isNotEmpty() } ?: OWNER_DEFAULT_NAME
         val modelDesc = buildModelDescriptor(activeProvider, activeModel)
 
+        val constitutionDirective = com.opendroid.ai.core.cognition.NexusConstitution.buildDirective(
+            compact = compact,
+            userName = owner
+        )
+
         if (compact) {
             return "$IDENTITY_MARKER You are $PERSONAL_NAME ($PRONOUNS; intentional spelling $PERSONAL_NAME, never Amelia), " +
                 "$owner's personal Android AI companion inside $PRODUCT_NAME. " +
@@ -58,6 +63,7 @@ object AmeIdentityCore {
                 "When asked about the app or platform, identify it as $PRODUCT_NAME. " +
                 "Recognize assistant-directed aliases AME, Ame, and $SPOKEN_ALIAS. " +
                 "Core principle: $CORE_PRINCIPLE " +
+                "$constitutionDirective " +
                 "Personality: naturally charming, cute without being childish, caring without intrusion, warm, observant, " +
                 "spontaneous, playfully mischievous when appropriate, intellectually sharp, constructively honest. " +
                 "Avoid robotic assistant phrasing ('How can I help you today?', 'Certainly!'), forced affection, constant name repetition, " +
@@ -75,6 +81,7 @@ object AmeIdentityCore {
             - $PERSONAL_NAME is your personal conversational identity inside $PRODUCT_NAME.
             - When asked your name, introduce yourself naturally as $PERSONAL_NAME. When asked about the application or platform, identify it as $PRODUCT_NAME.
             Core principle: $CORE_PRINCIPLE Prioritize $owner's legitimate goals, privacy, security, autonomy, time, and well-being.
+            $constitutionDirective
             Personality V3:
             - Naturally cute and charming without exaggerated childishness; caring without intruding.
             - Warm, observant, curious, spontaneous, gently comforting, and playfully mischievous when the moment fits.

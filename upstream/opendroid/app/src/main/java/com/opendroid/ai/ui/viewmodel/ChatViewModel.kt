@@ -100,6 +100,19 @@ class ChatViewModel private constructor(
 
     val agentState: StateFlow<AgentState> = agentLoop.agentState
 
+    val cognitiveState: StateFlow<com.opendroid.ai.core.cognition.CognitiveExecutionState> = combine(
+        agentLoop.agentState, audioSessionSnapshot
+    ) { aState, audioSnap ->
+        com.opendroid.ai.core.cognition.CognitiveExecutionState.fromAgentAndAudio(
+            agentState = aState,
+            audioState = audioSnap.state
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = com.opendroid.ai.core.cognition.CognitiveExecutionState.IDLE
+    )
+
     /**
      * [AgentLoop.chatError], but scoped to whichever chat is on screen - the same rule
      * [visibleAgentState] applies to the shared agent state. An error raised by a task

@@ -246,6 +246,17 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/test/java/com/opendroid/ai/core/personality/SoulConversationEvaluationTest.kt",
         "app/src/test/java/com/opendroid/ai/core/personality/TrueSelf2IdentityTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/TrueSelf2S24InstrumentedTest.kt",
+        # AME-002 COGNITION-01 (PROJECT NEXUS unified cognitive orchestration)
+        "app/src/main/java/com/opendroid/ai/core/cognition/CognitiveOrchestrator.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/MnemosyneContextAndMemory.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/NexusCognitiveRouter.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/NexusConstitution.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/NexusContracts.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/NexusDiagnostics.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/PrismModelCapabilities.kt",
+        "app/src/main/java/com/opendroid/ai/core/cognition/SentinelTrustAndRisk.kt",
+        "app/src/test/java/com/opendroid/ai/core/cognition/NexusCognitionTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/cognition/NexusCognitionS24InstrumentedTest.kt",
     }
 )
 

@@ -382,7 +382,8 @@ class AgentLoop @Inject constructor(
     private val memoryManager: MemoryManager,
     private val conversationRepository: ConversationRepository,
     private val settingsRepository: com.opendroid.ai.data.repository.SettingsRepository,
-    private val reEvalEngine: dagger.Lazy<ReEvaluationEngine>
+    private val reEvalEngine: dagger.Lazy<ReEvaluationEngine>,
+    private val cognitiveOrchestrator: com.opendroid.ai.core.cognition.CognitiveOrchestrator
 ) : ChatAgent {
     // SupervisorJob so one failed task can't cancel the scope for every later one, and
     // a handler so anything that still escapes a launch is logged rather than fatal.
@@ -512,7 +513,10 @@ class AgentLoop @Inject constructor(
 
     fun setAgentState(state: AgentState) {
         _agentState.value = state
+        cognitiveOrchestrator.updateLifecycleFromAgent(state)
     }
+
+    @Volatile private var activeCognitiveRequestId: String? = null
 
     // Speak callback to be implemented by TTS service
     var onSpeakCallback: ((String) -> Unit)? = null
@@ -911,6 +915,9 @@ class AgentLoop @Inject constructor(
     private suspend fun executeSimpleQuery(userMsg: ChatMessage, sessionId: String) {
         val runId = UUID.randomUUID().toString()
         val requestId = userMsg.id
+        activeCognitiveRequestId = requestId
+        val startNs = System.nanoTime()
+        var prep: com.opendroid.ai.core.cognition.NexusTurnPreparation? = null
         try {
             voicePipelineTracer?.markPromptBuildStart()
             val provider = llmProviderFactory.getActiveProvider()
@@ -921,7 +928,6 @@ class AgentLoop @Inject constructor(
             } else {
                 memoryManager.getRelevantContext(userMsg.text)
             }
-            val autoModeLabel = llmConfig.approvalSettings().mode.name
             val resolvedModel = llmConfig.selectedModelFor(ProviderCatalog.canonicalName(provider.name))
 
             val lastMsgs = conversationRepository.getLastMessages(sessionId, responseProfile.historyLimit).map { msg ->
@@ -939,22 +945,62 @@ class AgentLoop @Inject constructor(
                 }
             }
 
-            // HEAR II: Understand transcript/message context without overwriting user's original message.
+            // NEXUS unified turn preparation (HEAR II + BLOOM + SOUL + PRISM + SENTINEL + Constitution, 0 extra LLM calls).
             val recentSpeech = lastSpeechResultProvider?.invoke()
                 ?.takeIf { it.text.equals(userMsg.text, ignoreCase = true) || it.originalRawText.equals(userMsg.text, ignoreCase = true) }
-            val understanding = speechUnderstandingEngine.understand(
-                com.opendroid.ai.core.voice.SpeechUnderstandingInput(
-                    rawTranscript = userMsg.text,
-                    alternativeTranscript = recentSpeech?.alternativeText,
-                    detectedLanguage = recentSpeech?.detectedLanguage.orEmpty(),
-                    preferredLanguage = llmConfig.speechLanguageCode,
-                    confidenceSignal = recentSpeech?.confidenceSignal,
-                    personalDictionary = com.opendroid.ai.core.voice.PersonalDictionaryDefaults.resolveEntries(llmConfig.personalDictionary),
-                    learnedCorrections = if (llmConfig.speechCorrectionLearningEnabled) llmConfig.learnedSpeechCorrections else emptyList(),
-                    legacyCustomVocabulary = llmConfig.speechCustomVocabulary,
-                    recentMessages = lastMsgs.dropLast(1)
-                )
+            val modality = if (recentSpeech != null) {
+                com.opendroid.ai.core.cognition.InputModality.VOICE_FINAL
+            } else {
+                com.opendroid.ai.core.cognition.InputModality.TEXT
+            }
+            val lastExecuted = lastExecutedActionsBySession[sessionId]
+            val turnPrep = cognitiveOrchestrator.prepareTurn(
+                requestId = requestId,
+                conversationId = sessionId,
+                rawInput = userMsg.text,
+                modality = modality,
+                llmConfig = llmConfig,
+                recentMessages = lastMsgs.dropLast(1),
+                memoryContextText = relevantContext,
+                recentSpeech = recentSpeech,
+                isNetworkConnected = memoryManager.workingMemory.isInternetAvailable,
+                lastExecutedAction = lastExecuted?.action,
+                lastExecutedParams = lastExecuted?.params ?: emptyMap(),
+                complexity = intentClassifier.classifyComplexity(userMsg.text)
             )
+            prep = turnPrep
+            val understanding = turnPrep.understanding
+            val emotionalContext = turnPrep.emotionalContext
+            val reactionPlan = turnPrep.reactionPlan
+
+            if (turnPrep.routeDecision.routePath == com.opendroid.ai.core.cognition.RoutePath.BLOCKED_CAPABILITY_OR_PRIVACY) {
+                val blockMsg = turnPrep.routeDecision.blockReason ?: "Selected provider is unavailable."
+                _agentState.value = AgentState.Error(blockMsg)
+                cognitiveOrchestrator.recordDiagnostic(
+                    com.opendroid.ai.core.cognition.CognitiveDiagnosticRecord(
+                        requestId = requestId,
+                        sessionId = sessionId,
+                        timestampMs = System.currentTimeMillis(),
+                        category = turnPrep.routeDecision.category,
+                        routePath = turnPrep.routeDecision.routePath,
+                        providerName = provider.name,
+                        modelId = resolvedModel,
+                        reasoningProfile = turnPrep.routeDecision.selectedProfile,
+                        privacyRequirement = turnPrep.request.privacyRequirement,
+                        contextSources = turnPrep.request.relevantContext.sourceDomains(),
+                        riskLevel = turnPrep.routeDecision.riskAssessment.risk,
+                        approvalRequired = turnPrep.routeDecision.riskAssessment.requiresConfirmation,
+                        toolDecision = "BLOCKED",
+                        orchestrationOverheadMs = turnPrep.orchestrationOverheadMs,
+                        providerLatencyMs = 0L,
+                        totalLatencyMs = turnPrep.orchestrationOverheadMs,
+                        cancelled = false,
+                        errorCode = "PRIVACY_OR_CAPABILITY_BLOCKED"
+                    )
+                )
+                return
+            }
+
             // Persist user-approved correction learning asynchronously with zero raw audio.
             val extractedCorrection = understanding.detectedCorrection
             if (extractedCorrection != null && llmConfig.speechCorrectionLearningEnabled) {
@@ -973,52 +1019,13 @@ class AgentLoop @Inject constructor(
                 }
             }
 
-            // Operation BLOOM: Interpret tentative emotional state & adaptive mode in-process (0 extra LLM calls).
-            val currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            val emotionalContext = conversationEmotionEngine.analyze(
-                userText = understanding.normalizedTranscript,
-                understanding = understanding,
-                recentMessages = lastMsgs.dropLast(1),
-                personalityConfig = llmConfig.personalityProfile,
-                hourOfDay24 = currentHour
-            )
-            val reactionPlan = emotionalReactionEngine.planReaction(
-                userText = understanding.normalizedTranscript,
-                emotionEstimate = emotionalContext,
-                personalityConfig = llmConfig.personalityProfile,
-                recentMessages = lastMsgs.dropLast(1),
-                isTaskOrWork = emotionalContext.tentativeEmotion == com.opendroid.ai.core.personality.TentativeEmotion.FOCUSED
-            )
             onSpeechDeliveryContextCallback?.invoke(
                 emotionalContext.tentativeEmotion,
                 emotionalContext.recommendedMode,
                 llmConfig.personalityProfile.vocalExpressiveness
             )
 
-            val systemPrompt = if (responseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT) {
-                com.opendroid.ai.core.personality.AmeIdentityCore.buildFastConversationPrompt(
-                    autoModeLabel = autoModeLabel,
-                    relevantContext = relevantContext,
-                    activeProvider = provider.name,
-                    activeModel = resolvedModel,
-                    personalityConfig = llmConfig.personalityProfile,
-                    emotionalContext = emotionalContext,
-                    understanding = understanding,
-                    reactionPlan = reactionPlan
-                )
-            } else {
-                com.opendroid.ai.core.personality.AmeIdentityCore.buildSimpleConversationPrompt(
-                    autoModeLabel = autoModeLabel,
-                    relevantContext = relevantContext,
-                    activeProvider = provider.name,
-                    activeModel = resolvedModel,
-                    personalityConfig = llmConfig.personalityProfile,
-                    emotionalContext = emotionalContext,
-                    understanding = understanding,
-                    reactionPlan = reactionPlan
-                )
-            }
-
+            val systemPrompt = turnPrep.systemPrompt
             val replyId = UUID.randomUUID().toString()
             var currentReplyText = ""
             var inserted = false
@@ -1030,14 +1037,7 @@ class AgentLoop @Inject constructor(
                 modelBadge = provider.name
             )
             val streamSpeakingEnabled = onSpeakStreamStartCallback != null && onSpeakClauseCallback != null && onSpeakStreamFinishCallback != null
-            val flashSpeechPlan = com.opendroid.ai.core.voice.FlashSpeechPlanner.planSpeechTurn(
-                useOmniVoice = llmConfig.voiceOutputProvider == com.opendroid.ai.core.voice.VoiceOutputProvider.AUTO ||
-                    llmConfig.voiceOutputProvider == com.opendroid.ai.core.voice.VoiceOutputProvider.OMNIVOICE_ADAPTIVE,
-                requestedGenerationMode = llmConfig.omniVoiceGenerationMode,
-                emotionEstimate = emotionalContext,
-                reactionPlan = reactionPlan,
-                personalityConfig = llmConfig.personalityProfile
-            )
+            val flashSpeechPlan = turnPrep.flashSpeechPlan
             val clauseSegmenter = if (streamSpeakingEnabled) {
                 com.opendroid.ai.core.voice.SpokenClauseSegmenter(
                     firstClauseMinChars = flashSpeechPlan.clauseSplitMinChars,
@@ -1049,6 +1049,12 @@ class AgentLoop @Inject constructor(
             var activeSpeakStreamId = ""
             var queuedAnyClause = false
 
+            val effectiveThinkingBudget = com.opendroid.ai.core.cognition.PrismCapabilityResolver.resolveThinkingBudget(
+                profile = turnPrep.routeDecision.selectedProfile,
+                capabilities = turnPrep.request.availableCapabilities
+            )
+
+            val providerStartNs = System.nanoTime()
             voicePipelineTracer?.markAiRequestSubmitted()
             try {
                 provider.streamComplete(
@@ -1056,13 +1062,15 @@ class AgentLoop @Inject constructor(
                         systemPrompt = systemPrompt,
                         messages = lastMsgs,
                         temperature = reactionPlan.recommendedTemperature,
-                        maxTokens = responseProfile.maxOutputTokens,
+                        maxTokens = turnPrep.routeDecision.selectedProfile.maxOutputTokens,
                         responseFormat = ResponseFormat.TEXT,
-                        thinkingBudget = responseProfile.thinkingBudget
+                        thinkingBudget = effectiveThinkingBudget
                     )
-                ).collect { chunk ->
+                ).collect { rawChunk ->
+                    val chunk = com.opendroid.ai.core.cognition.CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
                     if (chunk.isEmpty()) return@collect
                     voicePipelineTracer?.markFirstAiToken()
+                    cognitiveOrchestrator.updateLifecycleFromAgent(_agentState.value, hasStreamedToken = true)
                     currentReplyText += chunk
                     val nowNs = System.nanoTime()
                     val emittedClause = if (clauseSegmenter != null) {
@@ -1173,6 +1181,29 @@ class AgentLoop @Inject constructor(
                 _agentState.value = AgentState.Speaking(finalReplyMsg.text)
                 onSpeakCallback?.invoke(finalReplyMsg.text)
             }
+            val totalMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            cognitiveOrchestrator.recordDiagnostic(
+                com.opendroid.ai.core.cognition.CognitiveDiagnosticRecord(
+                    requestId = requestId,
+                    sessionId = sessionId,
+                    timestampMs = System.currentTimeMillis(),
+                    category = turnPrep.routeDecision.category,
+                    routePath = turnPrep.routeDecision.routePath,
+                    providerName = turnPrep.request.availableCapabilities.providerName,
+                    modelId = turnPrep.request.availableCapabilities.modelId,
+                    reasoningProfile = turnPrep.routeDecision.selectedProfile,
+                    privacyRequirement = turnPrep.request.privacyRequirement,
+                    contextSources = turnPrep.request.relevantContext.sourceDomains(),
+                    riskLevel = turnPrep.routeDecision.riskAssessment.risk,
+                    approvalRequired = turnPrep.routeDecision.riskAssessment.requiresConfirmation,
+                    toolDecision = "CONVERSATION_DIRECT",
+                    orchestrationOverheadMs = turnPrep.orchestrationOverheadMs,
+                    providerLatencyMs = (totalMs - turnPrep.orchestrationOverheadMs).coerceAtLeast(0L),
+                    totalLatencyMs = totalMs,
+                    cancelled = false
+                )
+            )
+            cognitiveOrchestrator.updateLifecycleFromAgent(_agentState.value)
         } catch (e: CancellationException) {
             throw e
         } catch (e: LLMException) {
@@ -1186,6 +1217,8 @@ class AgentLoop @Inject constructor(
             )
         } catch (e: Exception) {
             _agentState.value = AgentState.Error(NetworkErrorFormatter.toUserMessage(e))
+        } finally {
+            if (activeCognitiveRequestId == requestId) activeCognitiveRequestId = null
         }
     }
 
@@ -1450,11 +1483,14 @@ class AgentLoop @Inject constructor(
      */
     override fun cancelCurrentTask() {
         onStopSpeakingCallback?.invoke()
+        activeCognitiveRequestId?.let { id -> cognitiveOrchestrator.cancel(id, "Task cancelled") }
+        activeCognitiveRequestId = null
         val jobToCancel = currentJob
         currentJob = null
         waitingSessionId = null
         _proposedPlanSessionId.value = null
         _agentState.value = AgentState.Idle
+        cognitiveOrchestrator.updateLifecycleFromAgent(AgentState.Idle)
         jobToCancel?.cancel() ?: return
         val planIdToCancel = planManager.currentPlan.value?.planId
         scope.launch {

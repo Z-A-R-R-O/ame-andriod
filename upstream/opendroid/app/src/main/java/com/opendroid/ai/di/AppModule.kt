@@ -162,6 +162,12 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun provideCognitiveOrchestrator(
+        orchestrator: com.opendroid.ai.core.cognition.NexusCognitiveOrchestrator
+    ): com.opendroid.ai.core.cognition.CognitiveOrchestrator = orchestrator
+
+    @Provides
+    @Singleton
     fun provideAudioAmplitudeMonitor(): AudioAmplitudeMonitor = AudioAmplitudeMonitor()
 
     @Provides
