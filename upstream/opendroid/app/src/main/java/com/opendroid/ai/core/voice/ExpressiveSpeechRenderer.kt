@@ -60,9 +60,29 @@ object ExpressiveSpeechRenderer {
     private val INTERNAL_TAG_ANGLE = Regex("""</?(?:emotion|tone|mood|style|delivery|pause|prosody|laugh|sigh|breath)[^>]*>""", RegexOption.IGNORE_CASE)
     private val INTERNAL_STAGE_PAREN = Regex("""\((softly|warmly|gently|playfully|quietly|smiling|laughs?|chuckles?|sighs?|giggles?|gasps?)\)""", RegexOption.IGNORE_CASE)
 
-    private val OMNIVOICE_LAUGH_TRIGGER = Regex("""\b(?:hahaha+|hehe+|haha+)\b[!.,\s]*|\[(?:laughs?|laughter|chuckles?|giggles?)]""", RegexOption.IGNORE_CASE)
+    private val OMNIVOICE_LAUGH_TRIGGER = Regex("""\b(?:(?:ha){2,}h?|(?:he){2,}h?)\b[!.,\s]*|\[(?:laughs?|laughter|chuckles?|giggles?)]""", RegexOption.IGNORE_CASE)
     private val OMNIVOICE_SIGH_TRIGGER = Regex("""\[sighs?]|^(?:phew)\b[.,\s]*""", RegexOption.IGNORE_CASE)
     private val OMNIVOICE_SURPRISE_TRIGGER = Regex("""\[gasps?]|^(?:whaa+t|oh+)[!?.,\s]+""", RegexOption.IGNORE_CASE)
+    private val OMNIVOICE_GRATITUDE_GUARD = Regex("""\b(?:thank\s+you+|thanks|grateful|sweet)\b""", RegexOption.IGNORE_CASE)
+    private val OMNIVOICE_WARM_VOWEL_WORDS: List<Pair<Regex, String>> = listOf(
+        Regex("""\ba+w{2,}\b""", RegexOption.IGNORE_CASE) to "Awwww",
+        Regex("""\bthank\s+you{2,}\b""", RegexOption.IGNORE_CASE) to "thank youuuu",
+        Regex("""\byou{3,}\b""", RegexOption.IGNORE_CASE) to "youuuu",
+        Regex("""\bh+m{2,}\b""", RegexOption.IGNORE_CASE) to "Hmmmm",
+        Regex("""\bso{3,}\b""", RegexOption.IGNORE_CASE) to "sooo",
+        Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Hey",
+        Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hi",
+        Regex("""\bo+h{2,}\b""", RegexOption.IGNORE_CASE) to "Oh",
+        Regex("""\bz+a+r+o{2,}\b""", RegexOption.IGNORE_CASE) to "Zarro",
+        Regex("""\bameila+\b""", RegexOption.IGNORE_CASE) to "Ameila",
+        Regex("""\bcute{2,}\b""", RegexOption.IGNORE_CASE) to "cute",
+        Regex("""\breall+y{2,}\b""", RegexOption.IGNORE_CASE) to "Really",
+        Regex("""\bwait{2,}\b""", RegexOption.IGNORE_CASE) to "wait",
+        Regex("""\bgood\s*night{2,}\b""", RegexOption.IGNORE_CASE) to "Goodnight",
+        Regex("""\bnight{2,}\b""", RegexOption.IGNORE_CASE) to "night",
+        Regex("""\by+e+s{2,}\b""", RegexOption.IGNORE_CASE) to "Yes",
+        Regex("""\bno{3,}\b""", RegexOption.IGNORE_CASE) to "No"
+    )
 
     // Smooth sustained-vowel rules verified against Whisper pilot benchmarks (zero distorted tokens).
     private val SUSTAINED_PHONEME_RULES: List<Pair<Regex, String>> = listOf(
@@ -243,6 +263,12 @@ object ExpressiveSpeechRenderer {
             }
             spoken = TRIPLE_LETTER_RUN.replace(spoken) { m -> m.groupValues[1] }
         } else {
+            // ANGELIC II: keep proven warm expressive vowels (Awwww, thank youuuu, Hmmmm, sooo)
+            // while normalizing consonant/suffix stretches (cuteeee, Reallyyyy, waittt, Goodnighttt, Zarrooo)
+            // that hurt MaskGIT speaker similarity and word articulation.
+            for ((pattern, replacement) in OMNIVOICE_WARM_VOWEL_WORDS) {
+                spoken = pattern.replace(spoken, replacement)
+            }
             spoken = Regex("""([A-Za-z])\1{4,}""").replace(spoken) { m ->
                 val ch = m.groupValues[1]
                 ch + ch + ch + ch
@@ -262,22 +288,45 @@ object ExpressiveSpeechRenderer {
             expressivenessIntensity >= 0.48f &&
             personalityMode != AmePersonalityMode.FOCUSED
         if (allowTags && spoken.isNotEmpty()) {
-            val wantsLaugh = OMNIVOICE_LAUGH_TRIGGER.containsMatchIn(rawInput) ||
-                ((emotion == TentativeEmotion.AMUSEMENT || emotion == TentativeEmotion.PLAYFUL || personalityMode == AmePersonalityMode.CELEBRATION) &&
-                    expressivenessIntensity >= 0.72f)
+            val explicitBracketLaugh = Regex("""\[(?:laughs?|laughter|chuckles?|giggles?)]""", RegexOption.IGNORE_CASE).containsMatchIn(rawInput)
+            val explicitLaugh = OMNIVOICE_LAUGH_TRIGGER.containsMatchIn(rawInput)
+            val isWarmGratitude = emotion == TentativeEmotion.GRATITUDE ||
+                OMNIVOICE_GRATITUDE_GUARD.containsMatchIn(spoken)
+            val wantsLaugh = explicitBracketLaugh ||
+                (!isWarmGratitude && (
+                    explicitLaugh ||
+                        ((emotion == TentativeEmotion.AMUSEMENT || emotion == TentativeEmotion.PLAYFUL || personalityMode == AmePersonalityMode.CELEBRATION) &&
+                            expressivenessIntensity >= 0.72f)
+                    ))
             val wantsSigh = !wantsLaugh && OMNIVOICE_SIGH_TRIGGER.containsMatchIn(rawInput)
             val wantsSurprise = !wantsLaugh && !wantsSigh && OMNIVOICE_SURPRISE_TRIGGER.containsMatchIn(rawInput)
+            val laughCleanup = Regex("""\b(?:(?:he){2,}h?|(?:ha){2,}h?)\b[,!.]*\s*""", RegexOption.IGNORE_CASE)
+            val ohPrefix = Regex("""^Oh+[!,.\s]+""", RegexOption.IGNORE_CASE)
+            val afterOh = if (wantsSurprise && ohPrefix.containsMatchIn(spoken)) {
+                ohPrefix.replaceFirst(spoken, "").trimStart()
+            } else {
+                ""
+            }
+            val afterOhWords = afterOh.split(Regex("""\s+""")).count { it.isNotBlank() }
 
             when {
                 wantsLaugh -> {
-                    // Clean up standalone written laugh tokens anywhere before emitting native [laughter].
+                    // Clean up standalone written laugh tokens anywhere (Haha, Hahaha, Hehe, Hehehe) before [laughter].
                     spoken = spoken
-                        .replace(Regex("""\b(?:Hehe|Ha\s*ha)\b[,!.]*\s*""", RegexOption.IGNORE_CASE), " ")
+                        .replace(laughCleanup, " ")
                         .replace(Regex("""^[,\s.!]+"""), "")
                         .replace(MULTI_SPACE, " ")
                         .trim()
                     spoken = if (spoken.isEmpty()) "[laughter]" else "[laughter] $spoken"
                     usedNativeTag = true
+                }
+                isWarmGratitude && explicitLaugh -> {
+                    // Strip standalone written laugh tokens in short warm gratitude ("Haha... thank youuuu")
+                    // so [laughter] does not overshadow gratitude articulation.
+                    spoken = spoken
+                        .replace(laughCleanup, " ")
+                        .replace(MULTI_SPACE, " ")
+                        .trim()
                 }
                 wantsSigh -> {
                     spoken = spoken
@@ -286,15 +335,15 @@ object ExpressiveSpeechRenderer {
                     spoken = if (spoken.isEmpty()) "[sigh]" else "[sigh] $spoken"
                     usedNativeTag = true
                 }
-                wantsSurprise && spoken.contains(Regex("""^Oh[!,.\s]+""", RegexOption.IGNORE_CASE)) -> {
-                    spoken = "[surprise-oh] " + spoken.replaceFirst(Regex("""^Oh[!,.\s]+""", RegexOption.IGNORE_CASE), "").trimStart()
+                wantsSurprise && afterOhWords >= 2 -> {
+                    spoken = "[surprise-oh] $afterOh"
                     usedNativeTag = true
                 }
             }
         }
-        // Preserve natural comma before greeting words ("Aww, thank you" rather than "Aww. thank you")
+        // Preserve natural comma after interjections ("Aww, thank you", "Hmmmm, wait") instead of broken stop.
         spoken = spoken
-            .replace(Regex("""^(Aww|Mm|Oh)[.!]\s+(?=[a-z])"""), "$1, ")
+            .replace(Regex("""^(A+w+|H+m+|M+m+|O+h+)[.!]\s+(?=[A-Za-z])""", RegexOption.IGNORE_CASE), "$1, ")
             .replace(Regex("""([!?]),+"""), "$1")
             .replace(MULTI_SPACE, " ")
             .trim()

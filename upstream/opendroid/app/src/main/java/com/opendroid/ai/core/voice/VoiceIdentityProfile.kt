@@ -140,6 +140,61 @@ object VoicePronunciationGuard {
     }
 
     fun isSupportedNonverbalTag(tag: String): Boolean = tag in NONVERBAL_WHITELIST
+
+    private val LETTER_TWO_DIGIT_REGEX = Regex("""\b([A-Za-z])(\d{2})\b""")
+    private val AMEILA_POSS_REGEX = Regex("""\bAmeila['’]s\b""", RegexOption.IGNORE_CASE)
+    private val AMEILA_REGEX = Regex("""\bAmeila\b""", RegexOption.IGNORE_CASE)
+    private val AME_ACRO_POSS_REGEX = Regex("""\bAME['’]s\b""")
+    private val AME_ACRO_REGEX = Regex("""\bAME\b""")
+
+    private val TEENS = arrayOf(
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen"
+    )
+    private val TENS = arrayOf(
+        "", "", "twenty", "thirty", "forty", "fifty",
+        "sixty", "seventy", "eighty", "ninety"
+    )
+    private val ONES = arrayOf(
+        "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"
+    )
+
+    private fun twoDigitWords(n: Int): String = when {
+        n < 10 -> "oh ${ONES[n]}"
+        n in 10..19 -> TEENS[n - 10]
+        n % 10 == 0 -> TENS[n / 10]
+        else -> "${TENS[n / 10]}-${ONES[n % 10]}"
+    }
+
+    /**
+     * OmniVoice-only spoken phonetic normalization at the native C++ synthesis boundary.
+     * Converts "Ameila" -> "Uh may luh", "AME" -> "A M E", and "S24" -> "S twenty-four"
+     * while preserving "Zarro" intact (matching ANGELIC's own reference prompt; hyphenating
+     * "Zah-roo" caused English BPE misarticulation in "Hey, Zarro!").
+     */
+    fun applyOmniVoiceSpokenPhonetics(
+        text: String,
+        pronunciations: Map<String, String> = VoiceIdentityProfile.DEFAULT_PRONUNCIATIONS
+    ): String {
+        if (text.isBlank()) return text
+        var out = text
+        val ameilaCustom = pronunciations["Ameila"]?.takeIf { !it.equals("Ameila", ignoreCase = true) }
+        if (ameilaCustom == null) {
+            out = AMEILA_POSS_REGEX.replace(out, "Uh may luh's")
+            out = AMEILA_REGEX.replace(out, "Uh may luh")
+        }
+        val ameCustom = pronunciations["AME"]?.takeIf { !it.equals("AME", ignoreCase = false) }
+        if (ameCustom == null) {
+            out = AME_ACRO_POSS_REGEX.replace(out, "A M E's")
+            out = AME_ACRO_REGEX.replace(out, "A M E")
+        }
+        out = LETTER_TWO_DIGIT_REGEX.replace(out) { m ->
+            val letter = m.groupValues[1]
+            val num = m.groupValues[2].toIntOrNull()
+            if (num != null) "$letter ${twoDigitWords(num)}" else m.value
+        }
+        return out
+    }
 }
 
 /**

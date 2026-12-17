@@ -131,6 +131,18 @@ class VoiceThermalPolicy(
         if (recentRtfs.isEmpty()) null else recentRtfs.average().toFloat()
 
     @Synchronized
+    fun isGpuThermalEmergency(s: ThermalTelemetrySnapshot): Boolean =
+        s.osThermalStatus >= THERMAL_STATUS_SEVERE ||
+            (s.batteryTempC != null && s.batteryTempC >= BATTERY_CRITICAL_C)
+
+    @Synchronized
+    fun isHardThermalOrMemoryEmergency(s: ThermalTelemetrySnapshot): Boolean =
+        isGpuThermalEmergency(s) ||
+            s.lowMemoryFlag ||
+            s.availableRamMb < CRITICAL_MIN_FREE_RAM_MB ||
+            currentZone == ThermalZone.CRITICAL
+
+    @Synchronized
     fun isKokoroFallbackActive(): Boolean = fallbackActive
 
     @Synchronized

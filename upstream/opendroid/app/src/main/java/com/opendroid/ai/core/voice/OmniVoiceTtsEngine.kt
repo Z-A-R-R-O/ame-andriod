@@ -147,10 +147,22 @@ class OmniVoiceTtsEngine(
             if (fallback) " · Fallback->Kokoro" else ""
     }
 
+    fun isGpuThermalEmergency(): Boolean =
+        adaptiveController.isGpuThermalEmergency(telemetryProvider())
+
+    fun isHardThermalSafetyBlocked(): Boolean =
+        adaptiveController.isHardThermalBlocked(telemetryProvider())
+
     fun shouldYieldToKokoroAtTurnStart(): Boolean {
         if (!isModelAvailable()) return true
-        if (!thermalAutoAdaptEnabled) return false
         val telemetry = telemetryProvider()
+        if (adaptiveController.isHardThermalBlocked(telemetry)) {
+            lastThermalZone = ThermalZone.CRITICAL
+            lastFallbackReason = "Hard thermal/memory safety active (osThermal=${telemetry.osThermalStatus})"
+            _engineState.value = OmniVoiceEngineState.THERMAL_PAUSED
+            return true
+        }
+        if (!thermalAutoAdaptEnabled) return false
         val probe = adaptiveController.evaluateForTurn(
             sampleText = "turn probe",
             requestedMode = requestedGenerationMode,
@@ -185,6 +197,11 @@ class OmniVoiceTtsEngine(
     fun prewarmIfSafeAsync() {
         if (!predictivePrewarmEnabled || !isModelAvailable() || isLoaded) return
         val telemetry = telemetryProvider()
+        if (adaptiveController.isHardThermalBlocked(telemetry)) {
+            lastThermalZone = ThermalZone.CRITICAL
+            _engineState.value = OmniVoiceEngineState.THERMAL_PAUSED
+            return
+        }
         if (telemetry.lowMemoryFlag || telemetry.availableRamMb < MIN_PREWARM_RAM_MB) return
         if (telemetry.osThermalStatus >= VoiceThermalPolicy.THERMAL_STATUS_MODERATE) return
         synthExecutor.execute {
@@ -232,6 +249,14 @@ class OmniVoiceTtsEngine(
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? {
         if (!isModelAvailable()) return null
+        if (isHardThermalSafetyBlocked()) {
+            lastThermalZone = ThermalZone.CRITICAL
+            _engineState.value = OmniVoiceEngineState.THERMAL_PAUSED
+            if (isLoaded && !isSynthesizing.get()) {
+                unload()
+            }
+            return null
+        }
         val sessionGen = playbackGeneration.incrementAndGet()
         cancelIdleUnloadTimerLocked()
 
@@ -416,8 +441,12 @@ class OmniVoiceTtsEngine(
         lastFallbackReason = decision.fallbackReason
 
         val profile = identityManager.getActiveProfile(identityId)
-        val normalizedText = VoicePronunciationGuard.applyValidatedPronunciations(
+        val cleanPronText = VoicePronunciationGuard.applyValidatedPronunciations(
             text = rawText,
+            pronunciations = profile.customPronunciations
+        )
+        val normalizedText = VoicePronunciationGuard.applyOmniVoiceSpokenPhonetics(
+            text = cleanPronText,
             pronunciations = profile.customPronunciations
         )
         if (normalizedText.isBlank()) {
@@ -432,8 +461,16 @@ class OmniVoiceTtsEngine(
             )
         }
 
-        if (decision.recommendFallbackToKokoro && !explicitAudition) {
+        if (decision.hardThermalSafetyBlocked || (decision.recommendFallbackToKokoro && !explicitAudition)) {
             _engineState.value = OmniVoiceEngineState.THERMAL_PAUSED
+            if (decision.hardThermalSafetyBlocked && nativeHandle != 0L && !isSynthesizing.get()) {
+                synchronized(engineLock) {
+                    if (nativeHandle != 0L && !isSynthesizing.get()) {
+                        nativePort.free(nativeHandle)
+                        nativeHandle = 0L
+                    }
+                }
+            }
             return OmniVoiceSynthesisResult(
                 samples = FloatArray(0),
                 sampleRateHz = DEFAULT_SAMPLE_RATE_HZ,
@@ -789,6 +826,12 @@ class OmniVoiceTtsEngine(
                             }
                         }
                         is ClauseItem.Text -> {
+                            if (adaptiveController.isHardThermalBlocked(telemetryProvider())) {
+                                lastThermalZone = ThermalZone.CRITICAL
+                                _engineState.value = OmniVoiceEngineState.THERMAL_PAUSED
+                                stopped.set(true)
+                                break
+                            }
                             pipelineTracer?.markTtsSynthStart()
                             val combinedPace = (speakingRate * item.cadenceRate).coerceIn(0.80f, 1.25f)
                             val res = runBlockingSynthesisInternal(
@@ -842,7 +885,24 @@ class OmniVoiceTtsEngine(
                     trackStarted = true
                 }
                 if (!trackStarted) return false
-                pipelineTracer?.markAudioTrackStart()
+                pipelineTracer?.markAudioTrackApiStarted()
+                // Monitor real AudioTrack hardware playbackHeadPosition so meaningfulPlaybackMs
+                // captures true audible HAL start rather than premature API play() return.
+                if (audioTrackFactory == null) {
+                    val halDeadline = elapsedMsClock() + 48L
+                    while (!stopped.get() &&
+                        playbackGeneration.get() == sessionGen &&
+                        elapsedMsClock() < halDeadline
+                    ) {
+                        val head = runCatching { targetTrack.playbackHeadPosition }.getOrDefault(0)
+                        if (head > 0) break
+                        try {
+                            Thread.sleep(2L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
                 pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                 onPlaybackStarted?.invoke()
                 if (prefillMax < first.samples.size) {
@@ -878,7 +938,7 @@ class OmniVoiceTtsEngine(
                     if (!trackStarted) {
                         staged.add(chunk)
                         stagedSamples += chunk.samples.size
-                        val dynamicBufferMs = if (chunk.rtf > 0.90f && clauseQueue.isNotEmpty()) 240 else 120
+                        val dynamicBufferMs = if (chunk.rtf > 1.25f && clauseQueue.isNotEmpty()) 120 else INITIAL_PREFILL_MS
                         val minStartSamples = (chunk.sampleRateHz.toLong() * dynamicBufferMs) / 1000L
                         if (stagedSamples >= minStartSamples || !isSynthesizing.get()) {
                             if (!startStaged(chunk.sampleRateHz)) break
@@ -1041,7 +1101,7 @@ class OmniVoiceTtsEngine(
     companion object {
         private const val TAG = "OmniVoiceTtsEngine"
         const val DEFAULT_SAMPLE_RATE_HZ = 24_000
-        private const val INITIAL_PREFILL_MS = 120
+        private const val INITIAL_PREFILL_MS = 60
         private const val TAIL_CUSHION_MS = 45
         private const val SPEECH_SILENCE_THRESHOLD = 0.008f
         private const val MAX_CLAUSE_QUEUE = 32

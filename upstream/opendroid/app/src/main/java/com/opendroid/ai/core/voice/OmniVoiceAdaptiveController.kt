@@ -12,7 +12,8 @@ data class AdaptiveInferenceDecision(
     val recommendFallbackToKokoro: Boolean,
     val fallbackReason: String?,
     val thermalZone: ThermalZone,
-    val hasExpressiveCues: Boolean
+    val hasExpressiveCues: Boolean,
+    val hardThermalSafetyBlocked: Boolean = false
 )
 
 /**
@@ -29,6 +30,16 @@ class OmniVoiceAdaptiveController(
     private val EXPRESSIVE_CUE_REGEX = Regex(
         """\[(laughter|sigh|confirmation-en|question-[a-z]+|surprise-[a-z]+|dissatisfaction-hnn)]"""
     )
+    private val EMOTION_IMPORTANT_REGEX = Regex(
+        """\b(?:a+w+|thank\s+you+|hmm+|really|miss\s+you|proud\s+of|sorry|care|goodnight|love)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isHardThermalBlocked(telemetry: ThermalTelemetrySnapshot): Boolean =
+        thermalPolicy.isHardThermalOrMemoryEmergency(telemetry)
+
+    fun isGpuThermalEmergency(telemetry: ThermalTelemetrySnapshot): Boolean =
+        thermalPolicy.isGpuThermalEmergency(telemetry)
 
     fun recordTurnMetrics(audioDurationMs: Long, totalSynthMs: Long) {
         if (audioDurationMs <= 100L || totalSynthMs <= 0L) return
@@ -57,23 +68,26 @@ class OmniVoiceAdaptiveController(
         autoAdaptEnabled: Boolean = true,
         explicitAudition: Boolean = false
     ): AdaptiveInferenceDecision {
-        val zone = thermalPolicy.evaluate(telemetry, autoAdaptEnabled = autoAdaptEnabled && !explicitAudition)
-        val fallbackActive = thermalPolicy.isKokoroFallbackActive()
+        // Hard thermal/RAM safety is NEVER bypassed by explicitAudition, explicitMode, or disabled autoAdapt.
+        val hardSafety = thermalPolicy.isHardThermalOrMemoryEmergency(telemetry)
+        val zone = thermalPolicy.evaluate(telemetry, autoAdaptEnabled = autoAdaptEnabled || hardSafety)
+        val fallbackActive = hardSafety || thermalPolicy.isKokoroFallbackActive()
         val hasExpressiveTags = EXPRESSIVE_CUE_REGEX.containsMatchIn(sampleText)
+        val hasRichEmotion = hasExpressiveTags || EMOTION_IMPORTANT_REGEX.containsMatchIn(sampleText)
         val cleanWordCount = sampleText
             .replace(EXPRESSIVE_CUE_REGEX, " ")
             .trim()
             .split(Regex("""\s+"""))
             .count { it.isNotBlank() }
 
-        if (fallbackActive && !explicitAudition) {
+        if (hardSafety || (fallbackActive && !explicitAudition)) {
             val reason = when {
                 telemetry.lowMemoryFlag || telemetry.availableRamMb < VoiceThermalPolicy.CRITICAL_MIN_FREE_RAM_MB ->
                     "Low available memory (${telemetry.availableRamMb} MB)"
-                zone == ThermalZone.CRITICAL ->
-                    "Device thermal protection active (${telemetry.batteryTempC ?: "OS"}°C)"
+                zone == ThermalZone.CRITICAL || hardSafety ->
+                    "Hard thermal protection active (osThermal=${telemetry.osThermalStatus}, bat=${telemetry.batteryTempC ?: "NA"}°C)"
                 else ->
-                    "Sustained OmniVoice RTF drift recovered to Kokoro GPU"
+                    "Sustained OmniVoice RTF drift recovered to Kokoro CPU/GPU"
             }
             return AdaptiveInferenceDecision(
                 effectiveMode = OmniVoiceGenerationMode.PROTECTION,
@@ -83,8 +97,9 @@ class OmniVoiceAdaptiveController(
                 preferCompactAnchor = true,
                 recommendFallbackToKokoro = true,
                 fallbackReason = reason,
-                thermalZone = zone,
-                hasExpressiveCues = hasExpressiveTags
+                thermalZone = ThermalZone.CRITICAL,
+                hasExpressiveCues = hasExpressiveTags,
+                hardThermalSafetyBlocked = hardSafety
             )
         }
 
@@ -95,14 +110,19 @@ class OmniVoiceAdaptiveController(
                 OmniVoiceGenerationMode.ULTRA
             ) -> OmniVoiceGenerationMode.PROTECTION
             requestedMode != OmniVoiceGenerationMode.AUTO -> requestedMode
-            // AUTO policy backed by physical S24 whisper/RTF measurements:
-            // - Plain ultra-short commands -> 4 steps EVEN_ODD (~1.1s, RTF ~0.46)
-            // - Expressive turns with nonverbal tags -> 8 steps EVEN_ODD for clean laughter/sigh delivery
-            // - Everyday conversational turns -> 6 steps EVEN_ODD (~1.6s, RTF ~0.68)
             hasExpressiveTags -> OmniVoiceGenerationMode.NATURAL
             cleanWordCount <= 5 && zone == ThermalZone.HOT -> OmniVoiceGenerationMode.PROTECTION
             else -> OmniVoiceGenerationMode.NATURAL
         }
+
+        // ANGELIC II:
+        // - Emotionally important NATURAL speech when COOL -> Full RVQ + FULL CFG (6 steps, D_FULL_FULL_6)
+        //   or 8 steps with explicit cues (G_FULL_FULL_8), preserving high speaker similarity & nuance.
+        //   Never pair Full RVQ + EVEN_ODD 6 steps (verified collapse on S24 ablation).
+        // - Ordinary everyday / INSTANT / WARM -> Compact RVQ + EVEN_ODD (5-6 steps) for <0.75 RTF.
+        val useEmotionalFullProfile = zone == ThermalZone.COOL &&
+            resolvedMode == OmniVoiceGenerationMode.NATURAL &&
+            hasRichEmotion
 
         val steps = when (resolvedMode) {
             OmniVoiceGenerationMode.INSTANT, OmniVoiceGenerationMode.PROTECTION -> 5
@@ -112,17 +132,16 @@ class OmniVoiceAdaptiveController(
             OmniVoiceGenerationMode.AUTO -> 6
         }
 
-        val cfgMode = when (resolvedMode) {
-            OmniVoiceGenerationMode.EXPRESSIVE,
-            OmniVoiceGenerationMode.ULTRA -> CfgScheduleMode.FULL
+        val cfgMode = when {
+            resolvedMode == OmniVoiceGenerationMode.EXPRESSIVE ||
+                resolvedMode == OmniVoiceGenerationMode.ULTRA ||
+                useEmotionalFullProfile -> CfgScheduleMode.FULL
             else -> CfgScheduleMode.EVEN_ODD
         }
 
-        val compactAnchor = resolvedMode in setOf(
-            OmniVoiceGenerationMode.INSTANT,
-            OmniVoiceGenerationMode.NATURAL,
-            OmniVoiceGenerationMode.PROTECTION
-        )
+        val compactAnchor = !(resolvedMode == OmniVoiceGenerationMode.EXPRESSIVE ||
+            resolvedMode == OmniVoiceGenerationMode.ULTRA ||
+            useEmotionalFullProfile)
 
         return AdaptiveInferenceDecision(
             effectiveMode = resolvedMode,
@@ -133,7 +152,8 @@ class OmniVoiceAdaptiveController(
             recommendFallbackToKokoro = false,
             fallbackReason = null,
             thermalZone = zone,
-            hasExpressiveCues = hasExpressiveTags
+            hasExpressiveCues = hasExpressiveTags,
+            hardThermalSafetyBlocked = false
         )
     }
 }

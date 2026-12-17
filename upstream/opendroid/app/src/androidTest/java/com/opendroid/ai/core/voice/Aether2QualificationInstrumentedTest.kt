@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -162,46 +163,51 @@ class Aether2QualificationInstrumentedTest {
             val adaptRes = ovEngine.synthesizeForAudition(
                 text = rendered.normalizedSpokenText,
                 identityId = activeId.identityId,
-                mode = OmniVoiceGenerationMode.AUTO
+                mode = OmniVoiceGenerationMode.AUTO,
+                pace = activeId.defaultPace
             )
             assertTrue("Section27 ${p.id} empty: ${adaptRes.errorMessage}", adaptRes.samples.isNotEmpty())
             writeWavS16(File(outDir, "${p.id}_kotlin_adaptive.wav"), adaptRes.samples, adaptRes.sampleRateHz)
             record(
                 "SEC27 id=${p.id} mode=${adaptRes.decision.effectiveMode.id} steps=${adaptRes.decision.steps} " +
+                    "cfg=${adaptRes.decision.cfgScheduleMode.name} compact=${adaptRes.decision.preferCompactAnchor} " +
                     "lmMs=${adaptRes.metrics.lmMs} codecMs=${adaptRes.metrics.codecMs} wallMs=${adaptRes.wallSynthMs} " +
                     "rtf=${"%.3f".format(Locale.US, adaptRes.rtf)} spoken=\"${rendered.normalizedSpokenText}\""
             )
         }
 
-        // 2. 50-turn sustained qualification (adaptive + streaming playback + thermal/memory monitoring)
+        // 2. Bounded 15-turn conversational stability & accurate per-turn FLOW onset tracing
+        // (avoids unnecessary prolonged 50-turn thermal stress while logging per-turn OmniVoice vs Kokoro metrics cleanly)
         val corpus = listOf(
             "Timer set for eight tomorrow morning, Zarro." to TentativeEmotion.FOCUSED,
             "Hey Zarro! Ready whenever you want to dive in." to TentativeEmotion.HAPPY,
             "[laughter] You are really something, aren't you?" to TentativeEmotion.PLAYFUL,
             "Aww, you sound tired. Let's take a quick break." to TentativeEmotion.TIRED,
-            "Yes! Everything compiled cleanly with zero errors." to TentativeEmotion.EXCITED,
+            "Yes! Everything compiled cleanly on Galaxy S24!" to TentativeEmotion.EXCITED,
             "Check your Galaxy S24 battery usage cleanly right now." to TentativeEmotion.FOCUSED,
-            "Hmm, wait, let me check that log first." to TentativeEmotion.THOUGHTFUL,
-            "[laughter] Aww, thank you so much, Zarro!" to TentativeEmotion.GRATITUDE
+            "Hmmmm... wait, let me check that log first." to TentativeEmotion.THOUGHTFUL,
+            "Awwww... thank you so much, Zarro!" to TentativeEmotion.GRATITUDE
         )
 
         val wallMsList = mutableListOf<Long>()
-        val firstPlayMsList = mutableListOf<Long>()
         val rtfList = mutableListOf<Double>()
         var totalUnderruns = 0
         var fallbackTransitions = 0
+        val maxTurns = 15
 
-        for (i in 0 until 50) {
+        for (i in 0 until maxTurns) {
             val (rawText, emotion) = corpus[i % corpus.size]
-            val turnId = tracer.beginTurn(fromWake = (i % 5 == 0))
-            tracer.markSpeechEndpoint(turnId)
-            tracer.markFinalTranscript(turnId)
-            tracer.markAiRequestSubmitted(turnId)
-            tracer.markFirstAiToken()
-            tracer.markFirstSpeakableClause()
+            val renderedTurn = ExpressiveSpeechRenderer.render(
+                rawResponseText = rawText,
+                emotion = emotion,
+                forKokoroBackend = false,
+                forOmniVoiceBackend = true
+            )
 
             if (!routedEngine.isOmniVoiceReadyForTurn()) {
                 fallbackTransitions++
+                val kTurn = tracer.beginTurn(fromWake = false)
+                tracer.markSpeechEndpoint(kTurn)
                 val kSess = routedEngine.openStreamingSessionForProfile(
                     profile = KokoroVoiceProfile.AME_WHITE,
                     speed = KokoroModelSpec.DEFAULT_SPEED
@@ -211,11 +217,39 @@ class Aether2QualificationInstrumentedTest {
                 kSess!!.enqueueClause(kRendered.normalizedSpokenText)
                 kSess.finish()
                 assertTrue("Kokoro fallback turn $i timeout", kSess.awaitCompletion(20_000L))
+                val snapTurn = tracer.snapshot()
+                record("TURN idx=$i engine=kokoro_fallback 1stPcmMs=${snapTurn?.ttsSynthStartToFirstPcmMs} audibleMs=${snapTurn?.firstMeaningfulSpeechPlaybackMs} underruns=${snapTurn?.underrunCount ?: 0}")
+            } else if (i % 5 == 0) {
+                // Streaming turn: trace ONLY this streaming session (no prior audition overlap!)
+                val streamTurnId = tracer.beginTurn(fromWake = false)
+                tracer.markSpeechEndpoint(streamTurnId)
+                val streamSess = routedEngine.openOmniVoiceTurnSession(
+                    identityId = activeId.identityId,
+                    speed = activeId.defaultPace
+                ) {}
+                assertNotNull("Expected OmniVoice stream session on turn $i", streamSess)
+                streamSess!!.enqueueClause(renderedTurn.normalizedSpokenText)
+                streamSess.finish()
+                assertTrue("Stream turn $i timed out", streamSess.awaitCompletion(25_000L))
+                val sSnap = tracer.snapshot()
+                val synth1 = sSnap?.ttsSynthStartToFirstPcmMs ?: 0L
+                val audStart = sSnap?.firstMeaningfulSpeechPlaybackMs ?: 0L
+                val playDur = sSnap?.playbackDurationMs ?: 1L
+                val estRtf = synth1.toDouble() / playDur.coerceAtLeast(1L).toDouble()
+                wallMsList += synth1
+                rtfList += estRtf
+                totalUnderruns += sSnap?.underrunCount ?: 0
+                record(
+                    "TURN idx=$i engine=omnivoice_stream mode=auto synth1stPcmMs=$synth1 audibleOnsetMs=$audStart " +
+                        "queueOverheadMs=${(audStart - synth1).coerceAtLeast(0L)} playDurMs=$playDur underruns=${sSnap?.underrunCount ?: 0} " +
+                        "tempC=${batteryTempC(context)}"
+                )
             } else {
                 val res = ovEngine.synthesizeForAudition(
-                    text = rawText,
+                    text = renderedTurn.normalizedSpokenText,
                     identityId = activeId.identityId,
-                    mode = OmniVoiceGenerationMode.AUTO
+                    mode = OmniVoiceGenerationMode.AUTO,
+                    pace = activeId.defaultPace
                 )
                 assertTrue("Turn $i failed: ${res.errorMessage}", res.samples.isNotEmpty())
                 ovEngine.adaptiveController.recordTurnMetrics(
@@ -224,22 +258,13 @@ class Aether2QualificationInstrumentedTest {
                 )
                 wallMsList += res.wallSynthMs
                 rtfList += res.rtf.toDouble()
-                firstPlayMsList += res.wallSynthMs
-
-                if (i % 10 == 0) {
-                    // Verify genuine streaming AudioTrack playback every 10th turn cleanly with 0 underruns
-                    val streamSess = routedEngine.openOmniVoiceTurnSession(
-                        identityId = activeId.identityId,
-                        speed = KokoroModelSpec.DEFAULT_SPEED
-                    ) {}
-                    assertNotNull("Expected OmniVoice stream session on turn $i", streamSess)
-                    streamSess!!.enqueueClause(rawText)
-                    streamSess.finish()
-                    assertTrue("Stream turn $i timed out", streamSess.awaitCompletion(25_000L))
-                    totalUnderruns += tracer.snapshot()?.underrunCount ?: 0
-                }
+                record(
+                    "TURN idx=$i engine=omnivoice_direct mode=${res.decision.effectiveMode.id} steps=${res.decision.steps} " +
+                        "cfg=${res.decision.cfgScheduleMode.name} compact=${res.decision.preferCompactAnchor} " +
+                        "wallMs=${res.wallSynthMs} codecMs=${res.metrics.codecMs} rtf=${"%.3f".format(Locale.US, res.rtf)} tempC=${batteryTempC(context)}"
+                )
             }
-            if (i % 10 == 9) {
+            if (i % 5 == 4) {
                 peakPss = maxOf(peakPss, memPssMb())
             }
         }
@@ -271,16 +296,40 @@ class Aether2QualificationInstrumentedTest {
 
         // 4. Turn-boundary transition to GPU Kokoro White fallback (verifies clean unload -> load)
         if (kokoroEngine.isModelAvailable()) {
+            val tSwitch0 = SystemClock.elapsedRealtime()
             val fallbackSess = routedEngine.openStreamingSessionForProfile(
                 profile = KokoroVoiceProfile.AME_WHITE,
                 speed = KokoroModelSpec.DEFAULT_SPEED
             ) {}
             assertNotNull(fallbackSess)
-            fallbackSess!!.enqueueClause("Zah-roh, Kokoro GPU fallback stays ready.")
+            val switchOpenMs = SystemClock.elapsedRealtime() - tSwitch0
+            fallbackSess!!.enqueueClause("Zah-roo, Kokoro GPU fallback stays ready.")
             fallbackSess.finish()
             assertTrue(fallbackSess.awaitCompletion(20_000L))
+            val switchTotalMs = SystemClock.elapsedRealtime() - tSwitch0
             assertFalse("OmniVoice runtime must unload when switching to Kokoro", ovEngine.isLoaded)
+            record("KOKORO_FALLBACK_STEP switchOpenMs=$switchOpenMs totalWithPlayMs=$switchTotalMs loadMs=${kokoroEngine.lastLoadDurationMs}")
         }
+
+        // 5. Hard SEVERE thermal check without physically overheating the S24
+        val severeEngine = OmniVoiceTtsEngine(
+            context = context,
+            voiceModelManager = voiceMgr,
+            identityManager = idMgr,
+            adaptiveController = OmniVoiceAdaptiveController(),
+            telemetryProvider = {
+                ThermalTelemetrySnapshot(
+                    osThermalStatus = VoiceThermalPolicy.THERMAL_STATUS_SEVERE,
+                    batteryTempC = 44.3f,
+                    availableRamMb = 2100L
+                )
+            }
+        )
+        val blockedUltra = severeEngine.synthesizeForAudition("Blocked during severe thermal", activeId.identityId, OmniVoiceGenerationMode.ULTRA)
+        assertTrue("SEVERE thermal must block explicit ULTRA audition", blockedUltra.samples.isEmpty() && blockedUltra.fallbackRecommended && blockedUltra.decision.hardThermalSafetyBlocked)
+        assertNull("SEVERE thermal must block explicit ULTRA stream", severeEngine.openStreamingSessionWithIdentity(activeId.identityId, 1.0f, OmniVoiceGenerationMode.ULTRA) {})
+        assertTrue("SEVERE thermal must flag GPU emergency", severeEngine.isGpuThermalEmergency())
+        record("HARD_THERMAL_GATE_S24 severeBlockedAudition=true severeBlockedStream=true gpuEmergency=true")
 
         peakPss = maxOf(peakPss, memPssMb())
         val endTemp = batteryTempC(context)

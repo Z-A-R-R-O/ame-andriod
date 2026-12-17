@@ -234,6 +234,15 @@ class VoicePipelineTracer(
         }
     }
 
+    /** Records API `AudioTrack.play()` start without conflating it with true audible hardware onset. */
+    fun markAudioTrackApiStarted() = synchronized(lock) {
+        val now = nanoClock()
+        if (audioTrackStartNs == 0L) {
+            audioTrackStartNs = now
+        }
+        publishLocked()
+    }
+
     fun markAudioTrackStart() = synchronized(lock) {
         val now = nanoClock()
         if (audioTrackStartNs == 0L) {

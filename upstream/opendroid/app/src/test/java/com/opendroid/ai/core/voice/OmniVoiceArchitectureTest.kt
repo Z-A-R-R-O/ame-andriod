@@ -290,7 +290,18 @@ class OmniVoiceArchitectureTest {
         )
         assertEquals(OmniVoiceGenerationMode.NATURAL, expressiveTurn.effectiveMode)
         assertEquals(8, expressiveTurn.steps)
+        assertEquals(CfgScheduleMode.FULL, expressiveTurn.cfgScheduleMode)
+        assertFalse(expressiveTurn.preferCompactAnchor)
         assertTrue(expressiveTurn.hasExpressiveCues)
+
+        val gratitudeTurn = controller.evaluateForTurn(
+            "Awwww, thank youuuu, Zarro!",
+            OmniVoiceGenerationMode.AUTO,
+            cool
+        )
+        assertEquals(6, gratitudeTurn.steps)
+        assertEquals(CfgScheduleMode.FULL, gratitudeTurn.cfgScheduleMode)
+        assertFalse(gratitudeTurn.preferCompactAnchor)
 
         val ultraAudition = controller.evaluateForTurn(
             "Goodnight Zarro.",
@@ -513,5 +524,125 @@ class OmniVoiceArchitectureTest {
         // Small pace variation uses pitch-preserving WSOLA time-scale and changes duration cleanly
         val stretched = CadenceAudioTimeScaler.applyPitchPreservingRate(cleaned, sr, targetRate = 1.12f)
         assertTrue("Rate > 1.0 should shorten output: ${stretched.size} vs ${cleaned.size}", stretched.size < cleaned.size)
+    }
+
+    @Test
+    fun `angelic2 hard thermal gate blocks audition, explicit mode, warmUp, and mid-turn heavy inference`() {
+        val dir = Files.createTempDirectory("ame-angelic2-thermal").toFile()
+        try {
+            val mgr = FakeReadyVoiceModelManager(dir, omniReady = true).apply { createFakeModelFiles() }
+            val fakeNative = FakeOmniVoiceNativePort()
+            val idMgr = VoiceIdentityManager(File(dir, "identities"))
+            var severe = true
+            val engine = OmniVoiceTtsEngine(
+                context = context,
+                voiceModelManager = mgr,
+                identityManager = idMgr,
+                adaptiveController = OmniVoiceAdaptiveController(),
+                nativePort = fakeNative,
+                telemetryProvider = {
+                    if (severe) {
+                        ThermalTelemetrySnapshot(osThermalStatus = VoiceThermalPolicy.THERMAL_STATUS_SEVERE, batteryTempC = 44.0f, availableRamMb = 2100L)
+                    } else {
+                        ThermalTelemetrySnapshot(osThermalStatus = 0, batteryTempC = 32.0f, availableRamMb = 3200L)
+                    }
+                }
+            )
+            val sherpa = SherpaKokoroTtsEngine(mgr)
+            val liteRt = MediaPipeKokoroTtsEngine(context, mgr)
+            val routed = RoutedNeuralTtsEngine(liteRtEngine = liteRt, sherpaEngine = sherpa, omniVoiceEngine = engine)
+
+            // 1. warmUp blocked
+            engine.warmUp(TtsModelArchitecture.OMNIVOICE_GGUF)
+            assertFalse(engine.isLoaded)
+
+            // 2. synthesizeForAudition (ULTRA) blocked despite explicitAudition=true
+            val aud = engine.synthesizeForAudition("Hey Zarro", ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID, OmniVoiceGenerationMode.ULTRA)
+            assertTrue(aud.samples.isEmpty())
+            assertTrue(aud.fallbackRecommended)
+            assertTrue(aud.decision.hardThermalSafetyBlocked)
+            assertEquals(OmniVoiceEngineState.THERMAL_PAUSED, engine.engineState.value)
+
+            // 3. explicitMode streaming blocked via RoutedNeuralTtsEngine & engine directly
+            assertNull(routed.openOmniVoiceTurnSession(ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID, 1.0f, OmniVoiceGenerationMode.EXPRESSIVE) {})
+            assertNull(engine.openStreamingSessionWithIdentity(ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID, 1.0f, OmniVoiceGenerationMode.ULTRA) {})
+
+            // 4. GPU thermal emergency check confirms Xclipse GPU bypass intent
+            assertTrue(engine.isGpuThermalEmergency())
+            severe = false
+            engine.unload()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `angelic2 expression precision and pronunciation phonetics fix laughter, surprise, commas, and Galaxy S24`() {
+        // Hehehe -> [laughter], without period artifact
+        val playful = ExpressiveSpeechRenderer.render(
+            rawResponseText = "Hehehe... that's so cuteeee!",
+            emotion = TentativeEmotion.PLAYFUL,
+            personalityMode = AmePersonalityMode.PLAYFUL,
+            expressivenessIntensity = 0.78f,
+            forKokoroBackend = false,
+            forOmniVoiceBackend = true
+        )
+        assertTrue(playful.normalizedSpokenText.startsWith("[laughter]"))
+        assertTrue(playful.normalizedSpokenText.contains("cute"))
+        assertFalse(playful.normalizedSpokenText.contains("Hehehe"))
+        assertFalse(playful.normalizedSpokenText.contains("cuteeee"))
+
+        // Warm gratitude does NOT force [laughter] when gratitude emotion/cues dominate
+        val gratitude = ExpressiveSpeechRenderer.render(
+            rawResponseText = "Awwww... really? Thank youuuu, Zarrooo!",
+            emotion = TentativeEmotion.GRATITUDE,
+            personalityMode = AmePersonalityMode.CARING,
+            expressivenessIntensity = 0.78f,
+            forKokoroBackend = false,
+            forOmniVoiceBackend = true
+        )
+        assertFalse(gratitude.normalizedSpokenText.contains("[laughter]"))
+        assertTrue(gratitude.normalizedSpokenText.contains("Awwww"))
+        assertTrue(gratitude.normalizedSpokenText.contains("youuuu"))
+        assertFalse(gratitude.normalizedSpokenText.contains("Zarrooo"))
+
+        // Multi-word surprise triggers [surprise-oh]; 1-word "Ohhhh! Reallyyyy?!" keeps spoken anchor "Oh, Really?!"
+        val multiSurprise = ExpressiveSpeechRenderer.render(
+            rawResponseText = "Ohhhh! Wait, really?!",
+            emotion = TentativeEmotion.SURPRISE,
+            personalityMode = AmePersonalityMode.PLAYFUL,
+            expressivenessIntensity = 0.78f,
+            forKokoroBackend = false,
+            forOmniVoiceBackend = true
+        )
+        assertTrue(multiSurprise.normalizedSpokenText.startsWith("[surprise-oh]"))
+
+        val shortSurprise = ExpressiveSpeechRenderer.render(
+            rawResponseText = "Ohhhh! Reallyyyy?!",
+            emotion = TentativeEmotion.SURPRISE,
+            personalityMode = AmePersonalityMode.PLAYFUL,
+            expressivenessIntensity = 0.78f,
+            forKokoroBackend = false,
+            forOmniVoiceBackend = true
+        )
+        assertFalse(shortSurprise.normalizedSpokenText.contains("[surprise-oh]"))
+        assertFalse(shortSurprise.normalizedSpokenText.contains("Reallyyyy"))
+
+        // Hmmmm. waittt -> Hmmmm, wait
+        val hesitation = ExpressiveSpeechRenderer.render(
+            rawResponseText = "Hmmmm... waittt, let me think.",
+            emotion = TentativeEmotion.NEUTRAL,
+            personalityMode = AmePersonalityMode.THOUGHTFUL,
+            expressivenessIntensity = 0.78f,
+            forKokoroBackend = false,
+            forOmniVoiceBackend = true
+        )
+        assertEquals("Hmmmm, wait, let me think.", hesitation.normalizedSpokenText)
+
+        // OmniVoice C++ boundary phonetics preserve UI & Zarro while fixing Ameila/AME/Galaxy S24
+        val spoken = VoicePronunciationGuard.applyOmniVoiceSpokenPhonetics(
+            "Hi Zarro, I'm Ameila inside AME on your Galaxy S24!"
+        )
+        assertEquals("Hi Zarro, I'm Uh may luh inside A M E on your Galaxy S twenty-four!", spoken)
     }
 }

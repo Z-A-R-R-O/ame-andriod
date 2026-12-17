@@ -121,6 +121,8 @@ class RoutedNeuralTtsEngine(
     ): KokoroStreamSession? {
         val ov = omniVoiceEngine ?: return null
         if (!ov.isModelAvailable()) return null
+        // Hard thermal/RAM safety blocks ALL OmniVoice sessions, including explicit modes and Audition Studio.
+        if (ov.isHardThermalSafetyBlocked()) return null
         if (explicitMode == null && ov.shouldYieldToKokoroAtTurnStart()) {
             return null
         }
@@ -253,9 +255,18 @@ class RoutedNeuralTtsEngine(
 
     private fun selectKokoroRoute(): Route {
         val apiSupportsMediaPipe = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        val gpuReady = apiSupportsMediaPipe && liteRtEngine.isBackendAvailable(preferGpu = true)
+        val gpuEmergency = omniVoiceEngine?.isGpuThermalEmergency() == true
+        val gpuReady = !gpuEmergency && apiSupportsMediaPipe && liteRtEngine.isBackendAvailable(preferGpu = true)
         val cpuLiteRtReady = apiSupportsMediaPipe && liteRtEngine.isBackendAvailable(preferGpu = false)
         val sherpaReady = sherpaEngine.isArchitectureAvailable(TtsModelArchitecture.KOKORO_82M)
+
+        if (gpuEmergency) {
+            return when {
+                sherpaReady -> Route.SHERPA_CPU
+                cpuLiteRtReady -> Route.LITERT_CPU
+                else -> Route.NONE
+            }
+        }
 
         return when (backendMode) {
             KokoroBackendMode.SHERPA_CPU -> when {
