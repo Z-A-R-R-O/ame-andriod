@@ -1,0 +1,245 @@
+name: AME Genesis original baseline
+
+on:
+  push:
+    branches: [feat/ame-000-genesis]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ame-genesis-v2-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: upstream/opendroid
+    shell: bash
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        with:
+          cache-read-only: true
+      - name: Preflight
+        run: |
+          uname -a
+          java -version
+          df -h .
+          upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
+          test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
+          test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
+          sha256sum gradle/wrapper/gradle-wrapper.jar
+          cat gradle/wrapper/gradle-wrapper.properties
+          printf 'ANDROID_HOME=%s\n' "$ANDROID_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed
+          ./gradlew --version
+      - name: Install SDK 36
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Assemble original debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Baseline APK receipt
+        run: |
+          mkdir -p ../../genesis-artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk ../../genesis-artifacts/opendroid-v1.0.9-debug.apk
+          sha256sum ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/SHA256SUMS
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/apk-badging.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/signing.txt
+          echo "::notice title=Original OpenDroid APK SHA-256::$(cat ../../genesis-artifacts/SHA256SUMS)"
+          echo "::notice title=Original OpenDroid package::$(grep '^package:' ../../genesis-artifacts/apk-badging.txt | head -1)"
+          echo "::notice title=Original OpenDroid SDK::$(grep -E '^(sdkVersion|targetSdkVersion):' ../../genesis-artifacts/apk-badging.txt | tr '\n' ' ')"
+          echo "::notice title=Original OpenDroid certificate::$(grep 'Signer #1 certificate SHA-256 digest:' ../../genesis-artifacts/signing.txt | head -1)"
+          printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nAme commit: %s\n' "$GITHUB_SHA" > ../../genesis-artifacts/source-receipt.txt
+          java -version 2> ../../genesis-artifacts/java-version.txt
+          ./gradlew --version > ../../genesis-artifacts/gradle-version.txt
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Summarize unit results
+        if: always()
+        run: python3 ../../.github/scripts/summarize-junit.py 'app/build/test-results/testDebugUnitTest/TEST-*.xml' "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: genesis-debug-and-tests
+          path: |
+            genesis-artifacts/
+            upstream/opendroid/app/build/test-results/testDebugUnitTest/
+            upstream/opendroid/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
+
+  reproduce-auto-reply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        with:
+          cache-read-only: true
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Verify original source and prepare isolated fixture candidate
+        run: |
+          upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
+          test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
+          test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
+          python3 ../../.github/scripts/prepare-autoreply-fixture.py
+          git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
+          echo "Experimental test fixture only; production and committed upstream source unchanged." >> "$GITHUB_STEP_SUMMARY"
+      - name: Repeat corrected fixture without relaxing assertions
+        run: |
+          failed=0
+          mkdir -p ../../genesis-fixture-experiment
+          for attempt in 1 2 3; do
+            echo "Candidate attempt $attempt" >> "$GITHUB_STEP_SUMMARY"
+            ./gradlew :app:testDebugUnitTest --rerun --tests 'com.opendroid.ai.ui.screens.AutoReplySettingsScreenTest' --stacktrace || failed=1
+            python3 ../../.github/scripts/summarize-junit.py 'app/build/test-results/testDebugUnitTest/TEST-*.xml' "$GITHUB_STEP_SUMMARY"
+            mkdir -p "../../genesis-fixture-experiment/attempt-$attempt"
+            cp -r app/build/test-results/testDebugUnitTest/. "../../genesis-fixture-experiment/attempt-$attempt/" || failed=1
+          done
+          exit "$failed"
+      - name: Full candidate regression (only after all targeted repeats pass)
+        run: ./gradlew :app:testDebugUnitTest --rerun --stacktrace
+      - name: Summarize final candidate results
+        if: always()
+        run: python3 ../../.github/scripts/summarize-junit.py 'app/build/test-results/testDebugUnitTest/TEST-*.xml' "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: genesis-auto-reply-fixture-experiment
+          path: |
+            genesis-fixture-experiment/
+            upstream/opendroid/app/build/test-results/testDebugUnitTest/
+            upstream/opendroid/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        with:
+          cache-read-only: true
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - run: ./gradlew :app:lintDebug --stacktrace 2>&1 | tee ../../genesis-lint.log
+      - if: failure()
+        run: |
+          cat app/build/reports/lint-results-debug.txt || true
+          if test -f ../../genesis-lint.log; then
+            grep -m 1 -E '^> (Could not|Execution failed|A failure occurred)' ../../genesis-lint.log | while IFS= read -r line; do echo "::error title=Gradle lint failure::$line"; done
+          fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: genesis-lint
+          path: |
+            upstream/opendroid/app/build/reports/lint-results-debug.*
+            genesis-lint.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [26, 36]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        with:
+          cache-read-only: true
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Prebuild app and test APK before starting emulator
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2 --stacktrace
+          ./gradlew --stop
+          free -h
+          df -h .
+      - name: Check emulator acceleration
+        run: |
+          ls -l /dev/kvm || true
+          df -h .
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed | grep -E 'emulator|system-images|platforms;android-36' || true
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          target: ${{ matrix.api-level >= 30 && 'google_apis' || 'default' }}
+          working-directory: upstream/opendroid
+          disable-animations: true
+          script: bash ../../.github/scripts/genesis-emulator-smoke.sh ${{ matrix.api-level }}
+      - name: Summarize instrumentation results
+        if: always()
+        run: python3 ../../.github/scripts/summarize-junit.py 'app/build/outputs/androidTest-results/connected/**/*.xml' "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: genesis-emulator-api${{ matrix.api-level }}
+          path: |
+            genesis-emulator-api${{ matrix.api-level }}/
+            upstream/opendroid/app/build/reports/androidTests/connected/
+            upstream/opendroid/app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
+          retention-days: 14
+
+  release-compilation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        with:
+          cache-read-only: true
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - run: ./gradlew :app:assembleRelease -PallowUnsignedRelease --stacktrace

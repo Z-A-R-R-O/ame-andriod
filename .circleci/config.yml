@@ -1,0 +1,312 @@
+version: 2.1
+
+executors:
+  android_medium:
+    machine:
+      image: android:current
+    resource_class: medium.gen2
+    working_directory: ~/project
+  android_large:
+    machine:
+      image: android:current
+    resource_class: large.gen2
+    working_directory: ~/project
+
+commands:
+  verify_source:
+    steps:
+      - run:
+          name: Verify pinned, untouched OpenDroid source
+          command: |
+            test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
+            upstream_tree="$(git rev-parse 'd2e5f32c82243b371c0cd6aafdb3a860b50e8f67^{tree}')"
+            test "$upstream_tree" = '4a3c91e0d9770c28036a52c192c97f72fd11d8ab'
+            test "$(git rev-parse HEAD:upstream/opendroid)" = "$upstream_tree"
+            git diff --exit-code HEAD -- upstream/opendroid
+            printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nUpstream tree: %s\nAme commit: %s\nCircleCI pipeline: %s\n' "$upstream_tree" "$CIRCLE_SHA1" "$CIRCLE_PIPELINE_ID"
+  install_sdk_36:
+    steps:
+      - run:
+          name: Install SDK 36 and build tools
+          command: |
+            : "${ANDROID_HOME:?Android machine image must set ANDROID_HOME}"
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+            test -x "$ANDROID_HOME/build-tools/36.0.0/aapt"
+            test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+  summarize_unit:
+    steps:
+      - run:
+          name: Summarize JUnit results
+          when: always
+          command: |
+            python3 .github/scripts/summarize-junit.py 'upstream/opendroid/app/build/test-results/testDebugUnitTest/TEST-*.xml' circleci-unit-summary.txt
+
+jobs:
+  preflight:
+    executor: android_medium
+    steps:
+      - checkout
+      - verify_source
+      - run:
+          name: Check free-plan toolchain and emulator prerequisites
+          command: |
+            set -euo pipefail
+            java -version
+            java -version 2>&1 | head -1 | grep -E 'version "21[.\"]|openjdk 21|java 21'
+            : "${ANDROID_HOME:?Android machine image must set ANDROID_HOME}"
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            test -x "$sdkmanager"
+            "$sdkmanager" --list | tee circleci-sdk-availability.txt
+            grep -F 'platforms;android-36' circleci-sdk-availability.txt
+            grep -F 'build-tools;36.0.0' circleci-sdk-availability.txt
+            grep -F 'system-images;android-26;default;x86_64' circleci-sdk-availability.txt
+            grep -F 'system-images;android-36;google_apis;x86_64' circleci-sdk-availability.txt
+            test -c /dev/kvm
+            ls -l /dev/kvm
+            "$sdkmanager" 'emulator'
+            "$ANDROID_HOME/emulator/emulator" -accel-check
+            df -h .
+            free -h
+      - store_artifacts:
+          path: circleci-sdk-availability.txt
+          destination: preflight/sdk-availability.txt
+
+  debug:
+    executor: android_medium
+    steps:
+      - checkout
+      - verify_source
+      - install_sdk_36
+      - run:
+          name: Assemble original debug APK
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: ./gradlew :app:assembleDebug --stacktrace
+      - run:
+          name: Record original APK and source receipts
+          working_directory: ~/project/upstream/opendroid
+          command: |
+            mkdir -p ../../genesis-artifacts
+            cp app/build/outputs/apk/debug/app-debug.apk ../../genesis-artifacts/opendroid-v1.0.9-debug.apk
+            sha256sum ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/SHA256SUMS
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/apk-badging.txt
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs ../../genesis-artifacts/opendroid-v1.0.9-debug.apk > ../../genesis-artifacts/signing.txt
+            printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nUpstream tree: 4a3c91e0d9770c28036a52c192c97f72fd11d8ab\nAme commit: %s\nCircleCI pipeline: %s\n' "$CIRCLE_SHA1" "$CIRCLE_PIPELINE_ID" > ../../genesis-artifacts/source-receipt.txt
+            java -version 2> ../../genesis-artifacts/java-version.txt
+            ./gradlew --version > ../../genesis-artifacts/gradle-version.txt
+            cat ../../genesis-artifacts/SHA256SUMS
+            grep '^package:' ../../genesis-artifacts/apk-badging.txt
+            grep 'Signer #1 certificate SHA-256 digest:' ../../genesis-artifacts/signing.txt
+      - run:
+          name: Run untouched original unit tests
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: ./gradlew :app:testDebugUnitTest --stacktrace
+      - summarize_unit
+      - store_test_results:
+          path: upstream/opendroid/app/build/test-results/testDebugUnitTest
+      - store_artifacts:
+          path: genesis-artifacts
+          destination: original-baseline
+      - store_artifacts:
+          path: upstream/opendroid/app/build/test-results/testDebugUnitTest
+          destination: original-baseline/junit
+      - store_artifacts:
+          path: upstream/opendroid/app/build/reports/tests/testDebugUnitTest
+          destination: original-baseline/unit-report
+      - store_artifacts:
+          path: circleci-unit-summary.txt
+          destination: original-baseline/unit-summary.txt
+
+  reproduce_auto_reply:
+    executor: android_medium
+    steps:
+      - checkout
+      - verify_source
+      - install_sdk_36
+      - run:
+          name: Prepare isolated AutoReply test fixture
+          working_directory: ~/project/upstream/opendroid
+          command: |
+            python3 ../../.github/scripts/prepare-autoreply-fixture.py
+            test "$(git -C ../.. diff --name-only -- upstream/opendroid)" = 'upstream/opendroid/app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt'
+            git diff -- app/src/test/java/com/opendroid/ai/ui/screens/AutoReplySettingsScreenTest.kt
+      - run:
+          name: Repeat targeted fixture test three times
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: |
+            failed=0
+            mkdir -p ../../genesis-fixture-experiment
+            for attempt in 1 2 3; do
+              ./gradlew :app:testDebugUnitTest --rerun --tests 'com.opendroid.ai.ui.screens.AutoReplySettingsScreenTest' --stacktrace || failed=1
+              python3 ../../.github/scripts/summarize-junit.py 'app/build/test-results/testDebugUnitTest/TEST-*.xml' "../../genesis-fixture-experiment/attempts-summary.txt"
+              mkdir -p "../../genesis-fixture-experiment/attempt-$attempt"
+              cp -r app/build/test-results/testDebugUnitTest/. "../../genesis-fixture-experiment/attempt-$attempt/" || failed=1
+            done
+            exit "$failed"
+      - run:
+          name: Run full experimental fixture regression
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: ./gradlew :app:testDebugUnitTest --rerun --stacktrace
+      - summarize_unit
+      - store_test_results:
+          path: upstream/opendroid/app/build/test-results/testDebugUnitTest
+      - store_artifacts:
+          path: genesis-fixture-experiment
+          destination: experimental-fixture/repetitions
+      - store_artifacts:
+          path: upstream/opendroid/app/build/test-results/testDebugUnitTest
+          destination: experimental-fixture/full-regression-junit
+      - store_artifacts:
+          path: upstream/opendroid/app/build/reports/tests/testDebugUnitTest
+          destination: experimental-fixture/full-regression-report
+      - store_artifacts:
+          path: circleci-unit-summary.txt
+          destination: experimental-fixture/full-regression-summary.txt
+
+  lint:
+    executor: android_medium
+    steps:
+      - checkout
+      - verify_source
+      - install_sdk_36
+      - run:
+          name: Lint original debug build
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: ./gradlew :app:lintDebug --stacktrace 2>&1 | tee ../../genesis-lint.log
+      - store_artifacts:
+          path: upstream/opendroid/app/build/reports/lint-results-debug.html
+          destination: original-baseline/lint-results-debug.html
+      - store_artifacts:
+          path: upstream/opendroid/app/build/reports/lint-results-debug.txt
+          destination: original-baseline/lint-results-debug.txt
+      - store_artifacts:
+          path: genesis-lint.log
+          destination: original-baseline/lint.log
+
+  emulator:
+    parameters:
+      api_level:
+        type: integer
+    executor: android_large
+    steps:
+      - checkout
+      - verify_source
+      - install_sdk_36
+      - run:
+          name: Install API << parameters.api_level >> emulator image
+          no_output_timeout: 30m
+          command: |
+            mkdir -p genesis-emulator-api<< parameters.api_level >>
+            printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nUpstream tree: 4a3c91e0d9770c28036a52c192c97f72fd11d8ab\nAme commit: %s\nCircleCI pipeline: %s\nAPI level: << parameters.api_level >>\n' "$CIRCLE_SHA1" "$CIRCLE_PIPELINE_ID" > genesis-emulator-api<< parameters.api_level >>/source-receipt.txt
+            if [ '<< parameters.api_level >>' = 26 ]; then
+              image='system-images;android-26;default;x86_64'
+            else
+              image='system-images;android-36;google_apis;x86_64'
+            fi
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'emulator' "$image"
+            printf '%s\n' "$image" > emulator-image.txt
+      - run:
+          name: Prebuild original app and instrumentation APKs
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: |
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2 --stacktrace
+            ./gradlew --stop
+      - run:
+          name: Start API << parameters.api_level >> emulator with KVM
+          command: |
+            set -euo pipefail
+            test -c /dev/kvm
+            sudo chmod a+rw /dev/kvm
+            "$ANDROID_HOME/emulator/emulator" -accel-check
+            image="$(cat emulator-image.txt)"
+            echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name genesis-api<< parameters.api_level >> --package "$image" --device pixel_2 --force
+            nohup "$ANDROID_HOME/emulator/emulator" -avd genesis-api<< parameters.api_level >> -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on > emulator-api<< parameters.api_level >>.log 2>&1 < /dev/null &
+            timeout 5m adb wait-for-device
+            timeout 12m bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 5; done'
+            adb shell input keyevent 82
+            adb shell getprop ro.build.version.sdk
+      - run:
+          name: Smoke and instrument original app on API << parameters.api_level >>
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 35m
+          command: bash ../../.github/scripts/genesis-emulator-smoke.sh << parameters.api_level >>
+      - run:
+          name: Summarize instrumentation JUnit results
+          when: always
+          command: python3 .github/scripts/summarize-junit.py 'upstream/opendroid/app/build/outputs/androidTest-results/connected/**/*.xml' circleci-instrumentation-summary.txt
+      - store_test_results:
+          path: upstream/opendroid/app/build/outputs/androidTest-results/connected
+      - store_artifacts:
+          path: genesis-emulator-api<< parameters.api_level >>
+          destination: original-baseline/emulator-api<< parameters.api_level >>/diagnostics
+      - store_artifacts:
+          path: emulator-api<< parameters.api_level >>.log
+          destination: original-baseline/emulator-api<< parameters.api_level >>/emulator.log
+      - store_artifacts:
+          path: upstream/opendroid/app/build/outputs/androidTest-results/connected
+          destination: original-baseline/emulator-api<< parameters.api_level >>/junit
+      - store_artifacts:
+          path: upstream/opendroid/app/build/reports/androidTests/connected
+          destination: original-baseline/emulator-api<< parameters.api_level >>/report
+      - store_artifacts:
+          path: circleci-instrumentation-summary.txt
+          destination: original-baseline/emulator-api<< parameters.api_level >>/summary.txt
+
+  release_compilation:
+    executor: android_medium
+    steps:
+      - checkout
+      - verify_source
+      - install_sdk_36
+      - run:
+          name: Compile original unsigned release
+          working_directory: ~/project/upstream/opendroid
+          no_output_timeout: 30m
+          command: ./gradlew :app:assembleRelease -PallowUnsignedRelease --stacktrace
+      - run:
+          name: Record unsigned release receipt
+          command: |
+            mkdir -p genesis-release
+            cp upstream/opendroid/app/build/outputs/apk/release/app-release-unsigned.apk genesis-release/
+            sha256sum genesis-release/app-release-unsigned.apk > genesis-release/SHA256SUMS
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging genesis-release/app-release-unsigned.apk > genesis-release/apk-badging.txt
+            printf 'Upstream commit: d2e5f32c82243b371c0cd6aafdb3a860b50e8f67\nUpstream tree: 4a3c91e0d9770c28036a52c192c97f72fd11d8ab\nAme commit: %s\nCircleCI pipeline: %s\nUnsigned release compilation only\n' "$CIRCLE_SHA1" "$CIRCLE_PIPELINE_ID" > genesis-release/source-receipt.txt
+            cat genesis-release/SHA256SUMS
+      - store_artifacts:
+          path: genesis-release
+          destination: original-baseline/unsigned-release
+
+workflows:
+  genesis_qualification:
+    jobs:
+      - preflight:
+          filters: &feature_branch
+            branches:
+              only: feat/ame-000-genesis
+      - debug:
+          requires: [preflight]
+          filters: *feature_branch
+      - reproduce_auto_reply:
+          requires: [preflight]
+          filters: *feature_branch
+      - lint:
+          requires: [preflight]
+          filters: *feature_branch
+      - emulator:
+          name: emulator_api26
+          api_level: 26
+          requires: [preflight]
+          filters: *feature_branch
+      - emulator:
+          name: emulator_api36
+          api_level: 36
+          requires: [preflight]
+          filters: *feature_branch
+      - release_compilation:
+          requires: [preflight]
+          filters: *feature_branch
