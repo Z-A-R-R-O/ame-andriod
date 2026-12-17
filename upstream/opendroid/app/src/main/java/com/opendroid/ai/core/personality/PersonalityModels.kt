@@ -172,6 +172,7 @@ data class PersonalityProfileConfig(
     val laughterFrequency: Float = 0.65f,
     val naturalPausesEnabled: Boolean = true,
     val hybridExpressionsEnabled: Boolean = true,
+    val cadenceEnabled: Boolean = true,
     val conversationalPacing: ConversationalPacing = ConversationalPacing.BALANCED,
     val expressionPreset: ExpressionPresetProfile = ExpressionPresetProfile.NATURAL,
     val responseLengthPreference: ResponseLengthPreference = ResponseLengthPreference.BALANCED,

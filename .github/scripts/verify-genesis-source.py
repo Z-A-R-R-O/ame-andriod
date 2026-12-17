@@ -201,6 +201,10 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/data/repository/SettingsRepository.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/ProjectAliveQualificationTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/ProjectAliveBenchmarkInstrumentedTest.kt",
+        # WHITE VI x RESONANCE x CADENCE x VELOCITY
+        "app/src/main/java/com/opendroid/ai/core/voice/CadencePacingEngine.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/White6VelocityCadenceTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/VelocityQualificationInstrumentedTest.kt",
         # Local build-speed & hardware optimization
         "gradle.properties",
     }

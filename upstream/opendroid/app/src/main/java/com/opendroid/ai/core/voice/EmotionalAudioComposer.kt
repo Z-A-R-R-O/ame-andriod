@@ -111,18 +111,30 @@ object EmotionalAudioComposer {
             !profileConfig.hybridExpressionsEnabled ||
             profileConfig.vocalExpressiveness < 0.15f
         ) {
-            val speechEvents = perfPlan.segments.mapIndexed { idx, seg ->
-                buildList {
-                    add(AudioComposerEvent.Speech(seg.clauseText, seg.speakingRateMultiplier))
+            val speechEvents = mutableListOf<AudioComposerEvent>()
+            perfPlan.segments.forEachIndexed { idx, seg ->
+                if (mode != WhiteExpressionMode.ORIGINAL_WHITE && profileConfig.cadenceEnabled) {
+                    appendCadencedClause(
+                        events = speechEvents,
+                        spokenText = seg.clauseText,
+                        emotion = emotion,
+                        personalityMode = personalityMode,
+                        clauseIndex = idx,
+                        totalClauses = perfPlan.segments.size,
+                        profileConfig = profileConfig
+                    )
+                } else {
+                    val steadyRate = if (mode == WhiteExpressionMode.ORIGINAL_WHITE) 1.0f else seg.speakingRateMultiplier
+                    speechEvents += AudioComposerEvent.Speech(seg.clauseText, steadyRate)
                     if (profileConfig.naturalPausesEnabled &&
                         mode != WhiteExpressionMode.ORIGINAL_WHITE &&
                         idx < perfPlan.segments.lastIndex &&
                         seg.pauseAfterMs >= MIN_PAUSE_MS
                     ) {
-                        add(AudioComposerEvent.NaturalPause(seg.pauseAfterMs.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS)))
+                        speechEvents += AudioComposerEvent.NaturalPause(seg.pauseAfterMs.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS))
                     }
                 }
-            }.flatten()
+            }
             return EmotionalCompositionPlan(
                 displayedText = perfPlan.displayedText,
                 events = speechEvents,
@@ -192,18 +204,15 @@ object EmotionalAudioComposer {
                     forKokoroBackend = true,
                     expressionMode = mode
                 )
-                if (renderedClause.normalizedSpokenText.isNotBlank()) {
-                    val segSpeed = perfPlan.segments.getOrNull(idx)?.speakingRateMultiplier ?: 1.0f
-                    events += AudioComposerEvent.Speech(
-                        text = renderedClause.normalizedSpokenText,
-                        speedMultiplier = segSpeed,
-                        spokenFallback = renderedClause.normalizedSpokenText
-                    )
-                    val segPause = perfPlan.segments.getOrNull(idx)?.pauseAfterMs ?: 80
-                    if (profileConfig.naturalPausesEnabled && idx < scanSources.lastIndex && segPause >= MIN_PAUSE_MS) {
-                        events += AudioComposerEvent.NaturalPause(segPause.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS))
-                    }
-                }
+                appendCadencedClause(
+                    events = events,
+                    spokenText = renderedClause.normalizedSpokenText,
+                    emotion = emotion,
+                    personalityMode = personalityMode,
+                    clauseIndex = idx,
+                    totalClauses = scanSources.size,
+                    profileConfig = profileConfig
+                )
             }
         }
 
@@ -215,6 +224,38 @@ object EmotionalAudioComposer {
             personalityMode = personalityMode,
             fallbackSpokenText = perfPlan.spokenText
         )
+    }
+
+    private fun appendCadencedClause(
+        events: MutableList<AudioComposerEvent>,
+        spokenText: String,
+        emotion: TentativeEmotion,
+        personalityMode: AmePersonalityMode,
+        clauseIndex: Int,
+        totalClauses: Int,
+        profileConfig: PersonalityProfileConfig
+    ) {
+        val cadence = CadencePacingEngine.planClauseCadence(
+            clauseText = spokenText,
+            emotion = emotion,
+            personalityMode = personalityMode,
+            clauseIndex = clauseIndex,
+            totalClauses = totalClauses,
+            profileConfig = profileConfig
+        )
+        if (cadence.prePauseMs >= MIN_PAUSE_MS && events.lastOrNull() !is AudioComposerEvent.NaturalPause) {
+            events += AudioComposerEvent.NaturalPause(cadence.prePauseMs.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS))
+        }
+        if (cadence.shapedClauseText.isNotBlank()) {
+            events += AudioComposerEvent.Speech(
+                text = cadence.shapedClauseText,
+                speedMultiplier = cadence.targetVocalRate,
+                spokenFallback = cadence.shapedClauseText
+            )
+            if (profileConfig.naturalPausesEnabled && clauseIndex < totalClauses - 1 && cadence.postPauseMs >= MIN_PAUSE_MS) {
+                events += AudioComposerEvent.NaturalPause(cadence.postPauseMs.coerceIn(MIN_PAUSE_MS, MAX_PAUSE_MS))
+            }
+        }
     }
 
     /**
@@ -258,7 +299,7 @@ object EmotionalAudioComposer {
                 }
                 is AudioComposerEvent.Speech -> {
                     if (event.text.isNotBlank()) {
-                        session.enqueueClause(event.text)
+                        session.enqueueClause(event.text, event.speedMultiplier)
                     }
                 }
             }

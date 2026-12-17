@@ -9,8 +9,8 @@ package com.opendroid.ai.core.voice
  * while follow-up clauses group smoothly up to sentence endings to avoid choppy stalls.
  */
 class SpokenClauseSegmenter(
-    private val firstClauseMinChars: Int = 10,
-    private val followUpClauseMinChars: Int = 36,
+    private val firstClauseMinChars: Int = 14,
+    private val followUpClauseMinChars: Int = 40,
     private val maxClauseChars: Int = 160
 ) {
     private val rawBuffer = StringBuilder()
@@ -139,13 +139,21 @@ class SpokenClauseSegmenter(
                 val hasTrailingBoundary = next == null || next.isWhitespace() || next == '"' || next == '\'' || next == ')'
                 val isAbbrev = ch == '.' && isCommonAbbreviation(text, i)
                 if (!isDecimal && !isMoreDots && hasTrailingBoundary && !isAbbrev && next != null && endPos >= minChars) {
-                    return endPos
+                    // Keep short single-word emotional interjections ("Oh!", "Hey!", "Yes!", "Haha!") grouped
+                    // with the immediately following linked clause when concise, preserving natural rhythm.
+                    val sliceWordCount = text.substring(0, endPos).trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
+                    if (sliceWordCount >= 2 || endPos >= 24) {
+                        return endPos
+                    }
                 }
             } else if (allowCommaPause && (ch == ',' || ch == ';' || ch == ':' || ch == '—')) {
                 val next = text.getOrNull(i + 1)
                 if (next != null && next.isWhitespace() && endPos >= minChars + 10) {
-                    lastSoftBoundary = endPos
-                    if (!hasEmittedClause) return endPos
+                    val sliceWordCount = text.substring(0, endPos).trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
+                    if (sliceWordCount >= 3 || endPos >= 28) {
+                        lastSoftBoundary = endPos
+                        if (!hasEmittedClause) return endPos
+                    }
                 }
             } else if (ch.isWhitespace() && endPos >= maxChars) {
                 return if (lastSoftBoundary > 0) lastSoftBoundary else endPos
@@ -163,6 +171,7 @@ class SpokenClauseSegmenter(
     }
 
     private companion object {
+        val WHITESPACE_REGEX = Regex("""\s+""")
         val ABBREVIATIONS = setOf("dr.", "mr.", "mrs.", "ms.", "prof.", "e.g.", "i.e.", "vs.", "etc.", "st.")
     }
 }

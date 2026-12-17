@@ -485,14 +485,18 @@ class MediaPipeKokoroTtsEngine(
     }
 
     private sealed interface ClauseItem {
-        data class Text(val text: String) : ClauseItem
+        data class Text(val text: String, val cadenceRate: Float = 1.0f) : ClauseItem
         data class PrecomputedPcm(val samples: FloatArray, val sampleRateHz: Int) : ClauseItem
         data class Silence(val durationMs: Int) : ClauseItem
         data object Finish : ClauseItem
     }
 
     private sealed interface PcmItem {
-        data class Chunk(val samples: FloatArray, val sampleRateHz: Int) : PcmItem
+        data class Chunk(
+            val samples: FloatArray,
+            val sampleRateHz: Int,
+            val isCachedReaction: Boolean = false
+        ) : PcmItem
         data object EndOfStream : PcmItem
     }
 
@@ -525,12 +529,16 @@ class MediaPipeKokoroTtsEngine(
         }
 
         override fun enqueueClause(text: String) {
+            enqueueClause(text, cadenceRate = 1.0f)
+        }
+
+        override fun enqueueClause(text: String, cadenceRate: Float) {
             if (stopped.get() || finishedPushing.get()) return
             val cleaned = SpokenTextPreparer.applyKokoroCustomPronunciations(text).trim()
             if (cleaned.isBlank()) return
             pipelineTracer?.markClauseQueued()
             while (!stopped.get() && playbackGeneration.get() == sessionGen) {
-                if (clauseQueue.offer(ClauseItem.Text(cleaned), 50, TimeUnit.MILLISECONDS)) {
+                if (clauseQueue.offer(ClauseItem.Text(cleaned, cadenceRate), 50, TimeUnit.MILLISECONDS)) {
                     break
                 }
             }
@@ -567,10 +575,13 @@ class MediaPipeKokoroTtsEngine(
         }
 
         override fun abort() {
+            val t0 = SystemClock.elapsedRealtimeNanos()
             if (playbackGeneration.get() == sessionGen) {
                 playbackGeneration.incrementAndGet()
             }
             signalStopInternal(dispatchCallback = true)
+            val stopMs = ((SystemClock.elapsedRealtimeNanos() - t0).coerceAtLeast(0L)) / 1_000_000L
+            pipelineTracer?.recordCancellationMs(stopMs)
         }
 
         fun signalStopWithoutCallback() {
@@ -618,22 +629,24 @@ class MediaPipeKokoroTtsEngine(
                         val resampled = PcmAudioUtils.resampleLinear(item.samples, item.sampleRateHz, targetRate)
                         val faded = PcmAudioUtils.applyRaisedCosineEdgeFades(resampled, targetRate, fadeMs = 12)
                         if (faded.isNotEmpty()) {
-                            enqueuePcmSafely(PcmItem.Chunk(faded, targetRate))
+                            enqueuePcmSafely(PcmItem.Chunk(faded, targetRate, isCachedReaction = true))
                         }
                         continue
                     }
                     if (item is ClauseItem.Silence) {
                         val targetRate = DEFAULT_SAMPLE_RATE_HZ
                         val frames = ((targetRate.toLong() * item.durationMs) / 1000L).toInt().coerceAtLeast(1)
-                        enqueuePcmSafely(PcmItem.Chunk(FloatArray(frames), targetRate))
+                        enqueuePcmSafely(PcmItem.Chunk(FloatArray(frames), targetRate, isCachedReaction = true))
                         continue
                     }
-                    var text = (item as ClauseItem.Text).text
+                    val firstItem = item as ClauseItem.Text
+                    var text = firstItem.text
+                    val clauseRate = firstItem.cadenceRate
                     while (text.length < COALESCE_MIN_CHARS && clauseQueue.peek() is ClauseItem.Text) {
                         val next = clauseQueue.poll() as? ClauseItem.Text ?: break
                         text = "$text ${next.text}"
                     }
-                    synthesizeClauseStreaming(text)
+                    synthesizeClauseStreaming(text, clauseRate)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "LiteRT producer error", t)
@@ -643,18 +656,25 @@ class MediaPipeKokoroTtsEngine(
             }
         }
 
-        private fun synthesizeClauseStreaming(clauseText: String) {
+        private fun synthesizeClauseStreaming(clauseText: String, cadenceRate: Float = 1.0f) {
             val res = ensureLoaded(preferGpu = preferGpu, speakingRate = speakingRate)
             if (res.isFailure) return
             val engine = bridge ?: return
 
+            pipelineTracer?.markTtsSynthStart()
             engine.synthesizeStream(clauseText, voiceKey) { rawSamples, sampleRateHz ->
                 if (stopped.get() || playbackGeneration.get() != sessionGen) {
                     return@synthesizeStream false
                 }
                 val trimmed = trimChunkEdges(rawSamples, sampleRateHz)
                 if (trimmed.isNotEmpty()) {
-                    enqueuePcmSafely(PcmItem.Chunk(trimmed, sampleRateHz))
+                    pipelineTracer?.markFirstGeneratedAudio()
+                    val paced = CadenceAudioTimeScaler.applyPitchPreservingRate(
+                        samples = trimmed,
+                        sampleRateHz = sampleRateHz,
+                        targetRate = cadenceRate
+                    )
+                    enqueuePcmSafely(PcmItem.Chunk(paced, sampleRateHz, isCachedReaction = false))
                 }
                 true
             }
@@ -695,7 +715,11 @@ class MediaPipeKokoroTtsEngine(
                     trackStarted = true
                 }
                 if (!trackStarted) return false
-                pipelineTracer?.markAudioTrackStart()
+                if (firstChunk.isCachedReaction) {
+                    pipelineTracer?.markCachedReactionPlaybackStart()
+                } else {
+                    pipelineTracer?.markMeaningfulSpeechPlaybackStart()
+                }
                 onPlaybackStarted?.invoke()
                 if (prefillMax < firstChunk.samples.size) {
                     totalFramesWritten += writeRemainingSafely(
@@ -706,6 +730,9 @@ class MediaPipeKokoroTtsEngine(
                 }
                 for (i in 1 until stagedChunks.size) {
                     if (stopped.get() || playbackGeneration.get() != sessionGen) break
+                    if (!stagedChunks[i].isCachedReaction) {
+                        pipelineTracer?.markMeaningfulSpeechPlaybackStart()
+                    }
                     totalFramesWritten += writeRemainingSafely(
                         track = targetTrack,
                         samples = stagedChunks[i].samples,
@@ -737,7 +764,7 @@ class MediaPipeKokoroTtsEngine(
                     if (stopped.get() || playbackGeneration.get() != sessionGen) break
 
                     chunkIndex++
-                    if (chunkIndex == 1) {
+                    if (!chunk.isCachedReaction) {
                         pipelineTracer?.markFirstGeneratedAudio()
                     }
 
@@ -749,6 +776,9 @@ class MediaPipeKokoroTtsEngine(
                             if (!startAndDrainStaged(chunk.sampleRateHz)) break
                         }
                     } else {
+                        if (!chunk.isCachedReaction) {
+                            pipelineTracer?.markMeaningfulSpeechPlaybackStart()
+                        }
                         val activeOut = track ?: break
                         totalFramesWritten += writeRemainingSafely(
                             track = activeOut,

@@ -352,6 +352,17 @@ fun VoiceAuditionScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text("CADENCE Dynamic Vocal Pacing", fontSize = 12.sp, color = TextPrimary)
+                            Switch(
+                                checked = pCfg.cadenceEnabled,
+                                onCheckedChange = { enabled -> viewModel.updatePersonalityProfile { it.copy(cadenceEnabled = enabled) } }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("Expressive Spelling in Chat", fontSize = 12.sp, color = TextPrimary)
                             Switch(
                                 checked = pCfg.allowExpressiveSpelling,

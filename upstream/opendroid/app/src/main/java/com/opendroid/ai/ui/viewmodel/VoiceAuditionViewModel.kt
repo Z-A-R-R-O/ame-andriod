@@ -290,7 +290,8 @@ class VoiceAuditionViewModel @Inject constructor(
                     voiceProfileId = slot.profile.id,
                     personalityProfile = cur.personalityProfile.copy(
                         hybridExpressionsEnabled = slot.expressionMode == WhiteExpressionMode.WHITE_ALIVE_HYBRID,
-                        naturalPausesEnabled = slot.expressionMode != WhiteExpressionMode.ORIGINAL_WHITE
+                        naturalPausesEnabled = slot.expressionMode != WhiteExpressionMode.ORIGINAL_WHITE,
+                        cadenceEnabled = slot.expressionMode != WhiteExpressionMode.ORIGINAL_WHITE
                     )
                 )
             }

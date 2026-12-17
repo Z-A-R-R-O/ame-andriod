@@ -403,7 +403,7 @@ class TextToSpeechEngine(
             }
 
             if (kokoroSession != null) {
-                kokoroSession?.finish()
+                kokoroSession.finish()
                 return@launch
             }
 
@@ -566,20 +566,14 @@ class TextToSpeechEngine(
                     mode = effectiveMode,
                     capabilityProfile = capProfile
                 )
-                val perfPlan = EmotionalPerformancePlanner.plan(
-                    rawText = rawText,
-                    emotion = activeEmotion,
-                    personalityMode = activePersonalityMode,
-                    expressivenessIntensity = turnProfile.vocalExpressiveness,
-                    capabilityProfile = capProfile,
-                    expressionMode = effectiveMode
-                )
-                val rateBias = if (effectiveMode == WhiteExpressionMode.ORIGINAL_WHITE) {
+                val baseRateBias = if (effectiveMode == WhiteExpressionMode.ORIGINAL_WHITE ||
+                    config.personalityProfile.cadenceEnabled
+                ) {
                     1.0f
                 } else {
-                    config.personalityProfile.conversationalPacing.rateBias * perfPlan.recommendedRateMultiplier
+                    config.personalityProfile.conversationalPacing.rateBias
                 }
-                val effectiveSpeed = (config.ttsSpeechRate * rateBias).coerceIn(0.75f, 1.30f)
+                val effectiveSpeed = (config.ttsSpeechRate * baseRateBias).coerceIn(0.75f, 1.30f)
                 val session = kokoroTts.openStreamingSessionForProfile(
                     profile = targetProfile,
                     speed = effectiveSpeed

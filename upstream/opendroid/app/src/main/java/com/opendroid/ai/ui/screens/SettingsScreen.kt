@@ -2392,6 +2392,34 @@ fun SettingsScreen(
                             )
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "CADENCE Dynamic Vocal Pacing",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Slows gently when comforting and lifts warmly when excited without pitch shift",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.personalityProfile.cadenceEnabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.updatePersonalityProfile {
+                                        it.copy(cadenceEnabled = enabled)
+                                    }
+                                }
+                            )
+                        }
+
                         // Speech Pace at top level
                         Text(
                             text = "Speech Pace · ${String.format(Locale.US, "%.2fx", config.ttsSpeechRate)}",
