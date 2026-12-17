@@ -351,12 +351,30 @@ class SettingsRepository internal constructor(
 
     private fun decodeConfig(configStr: String?): LLMConfig = if (configStr != null) {
         try {
-            json.decodeFromString<LLMConfig>(configStr)
+            migrateAngelicIdentityIfNeeded(json.decodeFromString<LLMConfig>(configStr))
         } catch (_: Exception) {
             LLMConfig()
         }
     } else {
         LLMConfig()
+    }
+
+    /**
+     * One-shot HARMONY migration: promotes persisted legacy `res_01_sweet_spark` defaults to the
+     * owner-selected ANGELIC (`res_07_soft_angelic`) voice once while preserving manual switch-back.
+     */
+    private fun migrateAngelicIdentityIfNeeded(config: LLMConfig): LLMConfig {
+        if (config.angelicIdentityMigrated) return config
+        val needsUpgrade = config.omniVoiceIdentityId.isBlank() ||
+            config.omniVoiceIdentityId == com.opendroid.ai.core.voice.ResonanceIdentityCatalog.SWEET_SPARK_PREVIOUS_ID
+        return if (needsUpgrade) {
+            config.copy(
+                omniVoiceIdentityId = com.opendroid.ai.core.voice.ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID,
+                angelicIdentityMigrated = true
+            )
+        } else {
+            config.copy(angelicIdentityMigrated = true)
+        }
     }
 
     suspend fun saveModelCache(provider: String, models: List<com.opendroid.ai.core.llm.AIModel>) {

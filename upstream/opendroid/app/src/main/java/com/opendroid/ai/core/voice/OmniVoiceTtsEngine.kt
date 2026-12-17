@@ -970,31 +970,32 @@ class OmniVoiceTtsEngine(
 
     internal fun trimChunkEdges(samples: FloatArray, sampleRateHz: Int): FloatArray {
         if (samples.isEmpty()) return samples
+        val cleaned = PcmAudioUtils.removeDcOffsetIfNeeded(samples)
         var firstSpeech = 0
-        while (firstSpeech < samples.size && abs(samples[firstSpeech]) < SPEECH_SILENCE_THRESHOLD) {
+        while (firstSpeech < cleaned.size && abs(cleaned[firstSpeech]) < SPEECH_SILENCE_THRESHOLD) {
             firstSpeech++
         }
-        var lastSpeech = samples.lastIndex
-        while (lastSpeech > firstSpeech && abs(samples[lastSpeech]) < SPEECH_SILENCE_THRESHOLD) {
+        var lastSpeech = cleaned.lastIndex
+        while (lastSpeech > firstSpeech && abs(cleaned[lastSpeech]) < SPEECH_SILENCE_THRESHOLD) {
             lastSpeech--
         }
-        if (firstSpeech >= lastSpeech) return samples
+        if (firstSpeech >= lastSpeech) return PcmAudioUtils.applyRaisedCosineEdgeFades(cleaned, sampleRateHz, fadeMs = 10)
         val leadPad = (sampleRateHz * 18) / 1000
         val tailPad = (sampleRateHz * 28) / 1000
         val start = (firstSpeech - leadPad).coerceAtLeast(0)
-        val end = (lastSpeech + tailPad).coerceAtMost(samples.lastIndex)
-        val sliced = samples.copyOfRange(start, end + 1)
+        val end = (lastSpeech + tailPad).coerceAtMost(cleaned.lastIndex)
+        val sliced = cleaned.copyOfRange(start, end + 1)
         return PcmAudioUtils.applyRaisedCosineEdgeFades(sliced, sampleRateHz, fadeMs = 10)
     }
 
     private fun applySimplePaceStretchIfNeeded(samples: FloatArray, pace: Float): FloatArray {
         val ratio = pace.coerceIn(0.85f, 1.18f)
         if (abs(ratio - 1.0f) < 0.03f || samples.size < 400) return samples
-        // Lightweight linear time-scale only for minor pace bias without introducing artifacts.
-        return PcmAudioUtils.resampleLinear(
+        // Pitch-preserving WSOLA time-scale preserves ANGELIC fundamental frequency F0 across speed settings.
+        return CadenceAudioTimeScaler.applyPitchPreservingRate(
             samples = samples,
-            fromRateHz = (DEFAULT_SAMPLE_RATE_HZ * ratio).toInt(),
-            toRateHz = DEFAULT_SAMPLE_RATE_HZ
+            sampleRateHz = DEFAULT_SAMPLE_RATE_HZ,
+            targetRate = ratio
         )
     }
 

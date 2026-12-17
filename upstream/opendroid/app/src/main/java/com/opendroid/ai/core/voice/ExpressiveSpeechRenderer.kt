@@ -227,15 +227,27 @@ object ExpressiveSpeechRenderer {
         expressionMode: WhiteExpressionMode
     ): RenderedSpeechUtterance {
         var spoken = SpokenTextPreparer.prepareForSpeech(cleanDisplay)
-        // Simplify stretched vowels so OmniVoice 4-8 step MaskGIT maintains clean intelligibility.
-        for ((pattern, replacement) in EXPRESSIVE_SPEECH_RULES) {
-            val cleanReplacement = replacement
-                .replace("uh-may-la", "Ameila")
-                .replace("Zah-roh", "Zarro")
-                .replace("Ah-meh", "Ame")
-            spoken = pattern.replace(spoken, cleanReplacement)
+        // HARMONY vowel preservation: keep gentle 3-4 letter expressive stretches ("Awwww", "youuuu", "Yesss")
+        // matching Golden ANGELIC delivery when expressiveness is enabled; only clamp extreme 5+ letter runs
+        // down to 3-4 letters or flatten when FOCUSED / ORIGINAL_WHITE.
+        val keepExpressiveVowels = expressionMode != WhiteExpressionMode.ORIGINAL_WHITE &&
+            personalityMode != AmePersonalityMode.FOCUSED &&
+            expressivenessIntensity >= 0.40f
+        if (!keepExpressiveVowels) {
+            for ((pattern, replacement) in EXPRESSIVE_SPEECH_RULES) {
+                val cleanReplacement = replacement
+                    .replace("uh-may-la", "Ameila")
+                    .replace("Zah-roh", "Zarro")
+                    .replace("Ah-meh", "Ame")
+                spoken = pattern.replace(spoken, cleanReplacement)
+            }
+            spoken = TRIPLE_LETTER_RUN.replace(spoken) { m -> m.groupValues[1] }
+        } else {
+            spoken = Regex("""([A-Za-z])\1{4,}""").replace(spoken) { m ->
+                val ch = m.groupValues[1]
+                ch + ch + ch + ch
+            }
         }
-        spoken = TRIPLE_LETTER_RUN.replace(spoken) { m -> m.groupValues[1] }
         spoken = VoicePronunciationGuard.applyValidatedPronunciations(spoken)
         spoken = spoken.replace("..", ".")
         spoken = spoken.replace("!.", "!").replace("?.", "?").replace(".!", "!")

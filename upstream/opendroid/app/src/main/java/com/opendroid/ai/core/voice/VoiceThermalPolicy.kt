@@ -54,15 +54,15 @@ enum class OmniVoiceGenerationMode(
     EXPRESSIVE(
         id = "expressive",
         label = "Expressive",
-        summary = "10 steps Even/Odd CFG for richer prosodic emotion",
-        defaultSteps = 10,
-        cfgMode = CfgScheduleMode.EVEN_ODD
+        summary = "8 steps Full CFG for maximum emotional nuance & speaker match",
+        defaultSteps = 8,
+        cfgMode = CfgScheduleMode.FULL
     ),
     ULTRA(
         id = "ultra",
-        label = "Ultra (Audition)",
-        summary = "24 steps Full CFG maximum fidelity for studio auditions",
-        defaultSteps = 24,
+        label = "Ultra (Golden)",
+        summary = "16 steps Full CFG matching ANGELIC golden signature quality",
+        defaultSteps = 16,
         cfgMode = CfgScheduleMode.FULL
     ),
     PROTECTION(
@@ -247,9 +247,10 @@ class VoiceThermalPolicy(
         const val CRITICAL_MIN_FREE_RAM_MB = 480L
         const val SAFE_RECOVERY_FREE_RAM_MB = 720L
         const val WARM_FREE_RAM_MB = 950L
-        const val SUSTAINED_SLOW_RTF_THRESHOLD = 1.05f
-        const val CRITICAL_RTF_THRESHOLD = 1.40f
-        const val RECOVERY_RTF_THRESHOLD = 0.88f
+        // S24 ANGELIC compact 6-step baseline runs ~1.06–1.44x RTF when cool; only escalate when thermally degraded.
+        const val SUSTAINED_SLOW_RTF_THRESHOLD = 1.65f
+        const val CRITICAL_RTF_THRESHOLD = 2.25f
+        const val RECOVERY_RTF_THRESHOLD = 1.35f
         const val CONSECUTIVE_FALLBACK_TURNS = 3
 
         const val WARM_COOLDOWN_MS = 20_000L

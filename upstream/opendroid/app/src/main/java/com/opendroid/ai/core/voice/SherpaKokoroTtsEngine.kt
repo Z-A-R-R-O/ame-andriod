@@ -29,6 +29,21 @@ import kotlin.math.min
  * Shared PCM helpers for inline ALIVE expression playback on 24 kHz AudioTrack sessions.
  */
 internal object PcmAudioUtils {
+    fun removeDcOffsetIfNeeded(
+        samples: FloatArray,
+        threshold: Float = 0.0015f
+    ): FloatArray {
+        if (samples.isEmpty()) return samples
+        var sum = 0.0
+        for (s in samples) sum += s.toDouble()
+        val mean = sum / samples.size.toDouble()
+        if (kotlin.math.abs(mean) <= threshold.toDouble()) return samples
+        val dc = mean.toFloat()
+        return FloatArray(samples.size) { idx ->
+            (samples[idx] - dc).coerceIn(-1.0f, 1.0f)
+        }
+    }
+
     fun applyRaisedCosineEdgeFades(
         samples: FloatArray,
         sampleRateHz: Int,

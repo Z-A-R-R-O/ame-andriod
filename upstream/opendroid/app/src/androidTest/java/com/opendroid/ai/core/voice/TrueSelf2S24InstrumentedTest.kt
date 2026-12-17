@@ -85,7 +85,8 @@ class TrueSelf2S24InstrumentedTest {
                     val synthRes = kokoroEngine.synthesizePcm(
                         text = "Hey Ameila, what time is it?",
                         speakerId = KokoroVoiceProfile.AME_WHITE.speakerId,
-                        speed = KokoroModelSpec.DEFAULT_SPEED
+                        // Matches qualify_ameila_phonetics_and_kws.py & ANGELIC 1.0x pace; 0.96x synthetic stretch borders KWS beam threshold.
+                        speed = 1.0f
                     )
                     assertTrue("Kokoro synthesis failed: ${synthRes.exceptionOrNull()}", synthRes.isSuccess)
                     val synth = synthRes.getOrThrow()

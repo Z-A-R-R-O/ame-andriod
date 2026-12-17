@@ -195,7 +195,12 @@ class OmniVoiceArchitectureTest {
             val mgr = VoiceIdentityManager(dir)
             val profiles = mgr.listProfiles()
             assertEquals(8, profiles.size)
-            assertEquals(IdentityApprovalStatus.PROVISIONAL, profiles.first().approvalStatus)
+            assertEquals(ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID, profiles.first().identityId)
+            assertEquals("ANGELIC", profiles.first().displayName)
+            assertEquals(IdentityApprovalStatus.APPROVED, profiles.first().approvalStatus)
+            assertEquals(718L, profiles.first().generationSeed)
+            assertEquals(1.0f, profiles.first().defaultPace, 0.001f)
+            assertEquals(IdentityApprovalStatus.PROVISIONAL, mgr.getActiveProfile(ResonanceIdentityCatalog.SWEET_SPARK_PREVIOUS_ID).approvalStatus)
 
             val tokens = IntArray(8 * 51) { it % 700 }
             val active = mgr.getActiveProfile("res_01_sweet_spark")
@@ -293,9 +298,27 @@ class OmniVoiceArchitectureTest {
             cool,
             explicitAudition = true
         )
-        assertEquals(24, ultraAudition.steps)
+        assertEquals(16, ultraAudition.steps)
         assertEquals(CfgScheduleMode.FULL, ultraAudition.cfgScheduleMode)
         assertFalse(ultraAudition.preferCompactAnchor)
+
+        val expressiveAudition = controller.evaluateForTurn(
+            "Thank youuuu!",
+            OmniVoiceGenerationMode.EXPRESSIVE,
+            cool,
+            explicitAudition = true
+        )
+        assertEquals(8, expressiveAudition.steps)
+        assertEquals(CfgScheduleMode.FULL, expressiveAudition.cfgScheduleMode)
+        assertFalse(expressiveAudition.preferCompactAnchor)
+
+        // S24-calibrated thermal policy keeps C06_EO compact baseline (~1.21x) cool, escalating once rolling mean >= 1.65x
+        val s24Policy = VoiceThermalPolicy(clockMs = { now })
+        s24Policy.recordSynthesisTurn(1.21f)
+        assertEquals(ThermalZone.COOL, s24Policy.evaluate(cool, autoAdaptEnabled = true))
+        s24Policy.recordSynthesisTurn(1.90f)
+        s24Policy.recordSynthesisTurn(1.90f)
+        assertEquals(ThermalZone.HOT, s24Policy.evaluate(cool, autoAdaptEnabled = true))
     }
 
     @Suppress("DEPRECATION")
@@ -405,7 +428,9 @@ class OmniVoiceArchitectureTest {
         assertFalse(omniRendered.displayedText.contains("[laughter]"))
         assertTrue(omniRendered.normalizedSpokenText.contains("[laughter]"))
         assertTrue(omniRendered.normalizedSpokenText.contains("Zarro"))
-        assertFalse(omniRendered.normalizedSpokenText.contains("youuuu"))
+        assertTrue(omniRendered.normalizedSpokenText.contains("Awwww"))
+        assertTrue(omniRendered.normalizedSpokenText.contains("youuuu"))
+        assertFalse(omniRendered.normalizedSpokenText.contains("Awwwwww"))
         assertTrue(omniRendered.metadata.usedNativeExpressionTags)
 
         val composerPlan = EmotionalAudioComposer.composePlan(
@@ -450,5 +475,43 @@ class OmniVoiceArchitectureTest {
         val identityHeader = AmeIdentityCore.buildIdentityHeader(compact = false)
         assertTrue(identityHeader.contains("ZARRO FIRST. ALWAYS. ZARRO FIRST."))
         assertTrue(identityHeader.contains("Never use guilt, jealousy, possessiveness"))
+    }
+
+    @Test
+    fun `harmony angelic migration upgrades legacy sweet spark store while preserving sweet spark recovery`() {
+        val dir = Files.createTempDirectory("ame-harmony-migrate").toFile()
+        try {
+            val identitiesFile = File(dir, "voice_identities.json")
+            identitiesFile.writeText(
+                """{"activeIdentityId":"res_01_sweet_spark","approvedIdentityId":null,"profiles":[{"identityId":"res_01_sweet_spark","displayName":"Sweet Spark (Provisional)","shortLabel":"Sweet Spark","subtitle":"legacy","instructHint":"female","approvalStatus":"PROVISIONAL"},{"identityId":"res_07_soft_angelic","displayName":"Soft Angelic","shortLabel":"Soft Angelic","subtitle":"legacy","instructHint":"female","approvalStatus":"PROVISIONAL"}]}"""
+            )
+            val mgr = VoiceIdentityManager(dir)
+            val migratedActive = mgr.getActiveProfile()
+            assertEquals(ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID, migratedActive.identityId)
+            assertEquals("ANGELIC", migratedActive.displayName)
+            assertEquals(IdentityApprovalStatus.APPROVED, migratedActive.approvalStatus)
+
+            // User can still recover Sweet Spark explicitly without re-migrating back
+            val recovered = mgr.selectActiveIdentity(ResonanceIdentityCatalog.SWEET_SPARK_PREVIOUS_ID)
+            assertEquals("res_01_sweet_spark", recovered.identityId)
+            assertEquals("res_01_sweet_spark", mgr.getActiveProfile().identityId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `harmony dc offset guard and pitch preserving pace scaler preserve waveform cleanliness`() {
+        val sr = 24_000
+        val drifted = FloatArray(sr / 2) { idx ->
+            0.25f * kotlin.math.sin(2.0 * kotlin.math.PI * 220.0 * idx / sr).toFloat() + 0.04f
+        }
+        val cleaned = PcmAudioUtils.removeDcOffsetIfNeeded(drifted)
+        val meanAfter = cleaned.average()
+        assertTrue("DC mean should drop near zero, was $meanAfter", kotlin.math.abs(meanAfter) < 0.001)
+
+        // Small pace variation uses pitch-preserving WSOLA time-scale and changes duration cleanly
+        val stretched = CadenceAudioTimeScaler.applyPitchPreservingRate(cleaned, sr, targetRate = 1.12f)
+        assertTrue("Rate > 1.0 should shorten output: ${stretched.size} vs ${cleaned.size}", stretched.size < cleaned.size)
     }
 }

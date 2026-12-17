@@ -1494,12 +1494,23 @@ class SettingsViewModel private constructor(
         val chosen = voiceIdentityManager?.selectActiveIdentity(identityId)
             ?: ResonanceIdentityCatalog.findById(identityId)
         voiceIdentityManager?.listProfiles()?.let { _voiceIdentities.value = it }
-        _llmConfig.value = _llmConfig.value.copy(omniVoiceIdentityId = chosen.identityId)
+        _llmConfig.value = _llmConfig.value.copy(
+            omniVoiceIdentityId = chosen.identityId,
+            angelicIdentityMigrated = true
+        )
         viewModelScope.launch {
             configSaver.save(
-                revert = { stored -> copy(omniVoiceIdentityId = stored.omniVoiceIdentityId) }
+                revert = { stored ->
+                    copy(
+                        omniVoiceIdentityId = stored.omniVoiceIdentityId,
+                        angelicIdentityMigrated = stored.angelicIdentityMigrated
+                    )
+                }
             ) { current ->
-                current.copy(omniVoiceIdentityId = chosen.identityId)
+                current.copy(
+                    omniVoiceIdentityId = chosen.identityId,
+                    angelicIdentityMigrated = true
+                )
             }
         }
     }

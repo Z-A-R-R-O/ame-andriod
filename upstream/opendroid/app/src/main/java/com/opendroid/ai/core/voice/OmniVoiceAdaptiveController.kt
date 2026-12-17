@@ -107,12 +107,13 @@ class OmniVoiceAdaptiveController(
         val steps = when (resolvedMode) {
             OmniVoiceGenerationMode.INSTANT, OmniVoiceGenerationMode.PROTECTION -> 5
             OmniVoiceGenerationMode.NATURAL -> if (hasExpressiveTags && zone == ThermalZone.COOL) 8 else 6
-            OmniVoiceGenerationMode.EXPRESSIVE -> if (zone == ThermalZone.WARM) 8 else 10
-            OmniVoiceGenerationMode.ULTRA -> 24
+            OmniVoiceGenerationMode.EXPRESSIVE -> if (zone == ThermalZone.WARM) 6 else 8
+            OmniVoiceGenerationMode.ULTRA -> 16
             OmniVoiceGenerationMode.AUTO -> 6
         }
 
         val cfgMode = when (resolvedMode) {
+            OmniVoiceGenerationMode.EXPRESSIVE,
             OmniVoiceGenerationMode.ULTRA -> CfgScheduleMode.FULL
             else -> CfgScheduleMode.EVEN_ODD
         }

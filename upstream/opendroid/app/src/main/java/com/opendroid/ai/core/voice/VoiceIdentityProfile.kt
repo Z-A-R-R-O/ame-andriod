@@ -84,8 +84,9 @@ private data class RvqCacheSidecar(
 
 @Serializable
 data class VoiceIdentityStoreSnapshot(
-    val activeIdentityId: String = ResonanceIdentityCatalog.PROVISIONAL_DEFAULT_ID,
-    val approvedIdentityId: String? = null,
+    val activeIdentityId: String = ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID,
+    val approvedIdentityId: String? = ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID,
+    val angelicIdentityMigrated: Boolean = false,
     val profiles: List<VoiceIdentityProfile> = ResonanceIdentityCatalog.CANDIDATES
 )
 
@@ -146,16 +147,36 @@ object VoicePronunciationGuard {
  */
 object ResonanceIdentityCatalog {
 
-    const val PROVISIONAL_DEFAULT_ID = "res_01_sweet_spark"
+    const val ANGELIC_IDENTITY_ID = "res_07_soft_angelic"
+    const val SWEET_SPARK_PREVIOUS_ID = "res_01_sweet_spark"
+    const val PROVISIONAL_DEFAULT_ID = ANGELIC_IDENTITY_ID
     const val ANCHOR_TEXT = "Hey Zarro! I am Ame, and everything is ready whenever you want to begin."
     const val COMPACT_ANCHOR_TEXT = "Hey Zarro, ready when you are."
 
+    const val ANGELIC_REFERENCE_WAV = "res_07_soft_angelic_01_anchor.wav"
+    const val ANGELIC_REFERENCE_SHA256 = "0cfd813988f1d563c69fb50e2fff3460d95ed9a5779b83708be70dcc4abbbac5"
+
     val CANDIDATES: List<VoiceIdentityProfile> = listOf(
         VoiceIdentityProfile(
-            identityId = "res_01_sweet_spark",
-            displayName = "Sweet Spark (Provisional)",
+            identityId = ANGELIC_IDENTITY_ID,
+            displayName = "ANGELIC",
+            shortLabel = "ANGELIC",
+            subtitle = "Ameila signature · Soft, warm British angelic grace",
+            instructHint = "female, young adult, moderate pitch, british accent",
+            generationSeed = 718L,
+            approvalStatus = IdentityApprovalStatus.APPROVED,
+            referenceWavName = ANGELIC_REFERENCE_WAV,
+            referenceSha256 = ANGELIC_REFERENCE_SHA256,
+            defaultPace = 1.0f,
+            provenanceNote = "Runtime: omnivoice.cpp (MIT) + k2-fsa/OmniVoice (Apache-2.0); Weights: k2-fsa/OmniVoice (CC-BY-NC); Golden Ref: Soft-Angelic-gratitude.wav (H_res_07_soft_angelic_s02, 16 steps FULL CFG, seed 718).",
+            rvqFileName = "res_07_soft_angelic_01_anchor.rvq",
+            compactRvqFileName = "res_07_soft_angelic_compact.rvq"
+        ),
+        VoiceIdentityProfile(
+            identityId = SWEET_SPARK_PREVIOUS_ID,
+            displayName = "Sweet Spark (Previous)",
             shortLabel = "Sweet Spark",
-            subtitle = "Warm, crisp, high pitch · Bright caring companion tone",
+            subtitle = "Previous provisional identity · Bright youthful spark (recoverable)",
             instructHint = "female, young adult, high pitch",
             generationSeed = 101L,
             approvalStatus = IdentityApprovalStatus.PROVISIONAL,
@@ -217,17 +238,7 @@ object ResonanceIdentityCatalog {
             rvqFileName = "res_06_crisp_sunny_01_anchor.rvq",
             compactRvqFileName = "res_06_crisp_sunny_compact.rvq"
         ),
-        VoiceIdentityProfile(
-            identityId = "res_07_soft_angelic",
-            displayName = "Soft Angelic",
-            shortLabel = "Soft Angelic",
-            subtitle = "Moderate pitch · Poised, soothing British softness",
-            instructHint = "female, young adult, moderate pitch, british accent",
-            generationSeed = 718L,
-            approvalStatus = IdentityApprovalStatus.PROVISIONAL,
-            rvqFileName = "res_07_soft_angelic_01_anchor.rvq",
-            compactRvqFileName = "res_07_soft_angelic_compact.rvq"
-        ),
+        // Recoverable Sweet Spark remains selectable; ANGELIC is promoted as primary approved signature identity above.
         VoiceIdentityProfile(
             identityId = "res_08_warm_calm",
             displayName = "Warm Calm",
@@ -273,11 +284,30 @@ class VoiceIdentityManager(
         val parsed = runCatching { json.decodeFromString<VoiceIdentityStoreSnapshot>(raw) }.getOrNull()
             ?: return@synchronized VoiceIdentityStoreSnapshot()
         val mergedProfiles = mergeWithCatalog(parsed.profiles)
-        parsed.copy(
-            activeIdentityId = mergedProfiles.firstOrNull { it.identityId == parsed.activeIdentityId }?.identityId
-                ?: ResonanceIdentityCatalog.PROVISIONAL_DEFAULT_ID,
+        val shouldMigrateAngelic = !parsed.angelicIdentityMigrated && (
+            parsed.activeIdentityId == ResonanceIdentityCatalog.SWEET_SPARK_PREVIOUS_ID ||
+                parsed.activeIdentityId.isBlank() ||
+                parsed.approvedIdentityId == null
+            )
+        val resolvedActive = when {
+            shouldMigrateAngelic -> ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID
+            else -> mergedProfiles.firstOrNull { it.identityId == parsed.activeIdentityId }?.identityId
+                ?: ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID
+        }
+        val resolvedApproved = when {
+            shouldMigrateAngelic -> ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID
+            else -> parsed.approvedIdentityId
+        }
+        val upgraded = parsed.copy(
+            activeIdentityId = resolvedActive,
+            approvedIdentityId = resolvedApproved,
+            angelicIdentityMigrated = true,
             profiles = mergedProfiles
         )
+        if (!parsed.angelicIdentityMigrated) {
+            persistSnapshotLocked(upgraded)
+        }
+        upgraded
     }
 
     fun getActiveProfile(preferredId: String? = null): VoiceIdentityProfile {
@@ -314,6 +344,7 @@ class VoiceIdentityManager(
             current.copy(
                 activeIdentityId = chosen.identityId,
                 approvedIdentityId = chosen.identityId,
+                angelicIdentityMigrated = true,
                 profiles = updated
             )
         )
@@ -324,7 +355,12 @@ class VoiceIdentityManager(
         val current = loadSnapshot()
         val chosen = current.profiles.firstOrNull { it.identityId == identityId }
             ?: ResonanceIdentityCatalog.findById(identityId)
-        persistSnapshotLocked(current.copy(activeIdentityId = chosen.identityId))
+        persistSnapshotLocked(
+            current.copy(
+                activeIdentityId = chosen.identityId,
+                angelicIdentityMigrated = true
+            )
+        )
         chosen
     }
 
@@ -467,7 +503,30 @@ class VoiceIdentityManager(
             if (stored == null) {
                 canonical
             } else {
+                val upgradedDisplayName = when (canonical.identityId) {
+                    ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID ->
+                        if (stored.displayName == "Soft Angelic") canonical.displayName else stored.displayName
+                    ResonanceIdentityCatalog.SWEET_SPARK_PREVIOUS_ID ->
+                        if (stored.displayName == "Sweet Spark (Provisional)") canonical.displayName else stored.displayName
+                    else -> stored.displayName
+                }
+                val upgradedStatus = if (
+                    canonical.identityId == ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID &&
+                    stored.approvalStatus == IdentityApprovalStatus.PROVISIONAL &&
+                    stored.displayName == "Soft Angelic"
+                ) {
+                    IdentityApprovalStatus.APPROVED
+                } else {
+                    stored.approvalStatus
+                }
                 stored.copy(
+                    displayName = upgradedDisplayName,
+                    shortLabel = if (canonical.identityId == ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID) canonical.shortLabel else stored.shortLabel,
+                    subtitle = if (canonical.identityId == ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID || canonical.identityId == ResonanceIdentityCatalog.SWEET_SPARK_PREVIOUS_ID) canonical.subtitle else stored.subtitle,
+                    approvalStatus = upgradedStatus,
+                    referenceWavName = canonical.referenceWavName.ifBlank { stored.referenceWavName },
+                    referenceSha256 = canonical.referenceSha256.ifBlank { stored.referenceSha256 },
+                    defaultPace = if (canonical.identityId == ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID && stored.displayName == "Soft Angelic") canonical.defaultPace else stored.defaultPace,
                     modelRevision = canonical.modelRevision,
                     codecRevision = canonical.codecRevision,
                     provenanceNote = canonical.provenanceNote
