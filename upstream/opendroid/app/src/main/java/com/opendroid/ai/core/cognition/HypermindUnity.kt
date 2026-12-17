@@ -148,6 +148,7 @@ class ResourceOrchestrator(
  */
 @Singleton
 class HypermindCoordinator @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext appContext: android.content.Context,
     private val audioSessionCoordinator: AudioSessionCoordinator,
     private val originLocalEngine: OriginLocalEngine
 ) {
@@ -156,15 +157,17 @@ class HypermindCoordinator @Inject constructor(
     val eventBus = ReflexEventBus()
     val synapse = SynapseProjectContext()
     val chronos = ChronosScheduleContext()
-    val reflect = ReflectEngine()
     val resourceOrchestrator = ResourceOrchestrator(eventBus)
+    val reflexUltra = ReflexUltraEngine(java.io.File(appContext.filesDir, "hypermind_reflex_ledger.json"))
+    val reflect = ReflectEngine()
 
     init {
         scope.launch {
             audioSessionCoordinator.snapshot.collect { snap ->
+                val thermal = originLocalEngine.currentThermalStatus()
                 resourceOrchestrator.onVoiceOrThermalStateChanged(
                     audioState = snap.state,
-                    thermalStatus = originLocalEngine.currentThermalStatus()
+                    thermalStatus = thermal
                 )
             }
         }

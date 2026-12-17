@@ -187,4 +187,41 @@ class PrismAndOriginTest {
         assertEquals("LiteRT-LM (On-device)", result.envelope.providerName)
         assertTrue(result.envelope.displayText.contains("ORIGIN"))
     }
+
+    @Test
+    fun `smart auto hybrid and parallel modes complete cleanly with simulated test doubles`() = runBlocking {
+        // NOTE: Uses explicit FakeProvider test doubles; physical hardware results are verified in NeuralisFullQualificationS24InstrumentedTest.
+        val engine = PrismOrchestrationEngine { name ->
+            when (name) {
+                "LiteRT-LM (On-device)" -> FakeProvider(
+                    name = name,
+                    delayMs = 10L,
+                    reply = "Heeyyy Zarro! Local ORIGIN draft verified."
+                )
+                "Google Gemini" -> FakeProvider(
+                    name = name,
+                    delayMs = 20L,
+                    reply = "Heeyyy Zarro! Cloud Gemini verified with detailed reasoning and safety."
+                )
+                else -> FakeProvider(name = name, delayMs = 25L, reply = "Anthropic verified.")
+            }
+        }
+        val userMsg = listOf(ChatMessage(id = "u_all", text = "Hi Ameila, plan my day cleanly.", sender = ChatMessage.Sender.USER))
+        for (mode in listOf(ModelExecutionMode.SMART_AUTO, ModelExecutionMode.HYBRID, ModelExecutionMode.PARALLEL)) {
+            val cfg = LLMConfig(
+                activeProvider = "Google Gemini",
+                modelExecutionMode = mode,
+                fallbackProviders = listOf("Anthropic Claude", "LiteRT-LM (On-device)")
+            )
+            val res = engine.orchestrateTurn(
+                config = cfg,
+                systemPrompt = "You are Ameila inside AME.",
+                messages = userMsg,
+                catalogOverride = sampleCatalog()
+            )
+            assertEquals(mode, res.modeUsed)
+            assertTrue("Expected non-empty response for [SIMULATED_TEST_DOUBLES] $mode", res.envelope.displayText.isNotBlank())
+            assertTrue("Expected at least 1 candidate outcome for $mode", res.outcomes.isNotEmpty())
+        }
+    }
 }

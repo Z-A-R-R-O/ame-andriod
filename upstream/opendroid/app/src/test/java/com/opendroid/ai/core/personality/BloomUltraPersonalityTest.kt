@@ -62,4 +62,46 @@ class BloomUltraPersonalityTest {
         assertTrue(env.displayText.contains("Heeyyy Zarrooo!"))
         assertFalse(env.spokenText.contains("https://"))
     }
+
+    @Test
+    fun `bloom ultra adapts across all 8 conversation categories without identity drift`() {
+        val emotionEngine = ConversationEmotionEngine()
+        val cfg = PersonalityProfileConfig(allowExpressiveSpelling = true, professionalMode = false)
+
+        val scenarios = listOf(
+            "Greetings" to "Hiiii Ameila! Good morning!",
+            "Gratitude" to "Thank you so much for staying up to fix this with me!",
+            "Playfulness" to "Haha okay okay you win, that was actually pretty clever!",
+            "Caring" to "I'm exhausted and worried I won't finish before tomorrow.",
+            "Humor" to "Wait did my build just fail on a missing semicolon lol",
+            "Constructive disagreement" to "Should we ship without running the regression tests first?",
+            "Technical explanation" to "Explain how Kotlin StateFlow conflates emissions during Room coroutine collection.",
+            "Multi-turn continuation" to "Wait back to what we talked about earlier, should I drink more water first?"
+        )
+
+        var previous: EmotionalContextEstimate? = null
+        val history = mutableListOf<com.opendroid.ai.data.models.ChatMessage>()
+        for ((category, userText) in scenarios) {
+            val estimate = emotionEngine.analyze(
+                userText = userText,
+                recentMessages = history,
+                personalityConfig = cfg,
+                previousEstimate = previous
+            )
+            previous = estimate
+            history.add(com.opendroid.ai.data.models.ChatMessage(id = category, text = userText, sender = com.opendroid.ai.data.models.ChatMessage.Sender.USER))
+
+            val prompt = AmeIdentityCore.buildSimpleConversationPrompt(
+                autoModeLabel = "AUTO",
+                relevantContext = "Category=$category",
+                personalityConfig = cfg,
+                emotionalContext = estimate,
+                activeProvider = "Google Gemini",
+                activeModel = "gemini-2.5-flash"
+            )
+            assertTrue("Missing Ameila identity for $category", prompt.contains("Ameila"))
+            assertTrue("Missing BLOOM ULTRA directive for $category", prompt.contains(BloomUltraPersonalityEngine.MARKER))
+            assertFalse("Must not leak OpenDroid self-naming", prompt.contains("I'm OpenDroid", ignoreCase = true))
+        }
+    }
 }

@@ -90,6 +90,10 @@ interface ResonanceSingletonEntryPoint {
     fun settingsRepository(): SettingsRepository
     fun originLocalEngine(): com.opendroid.ai.core.cognition.OriginLocalEngine
     fun prismOrchestrationEngine(): com.opendroid.ai.core.cognition.PrismOrchestrationEngine
+    fun mnemosyneUltraEngine(): com.opendroid.ai.core.cognition.MnemosyneUltraEngine
+    fun synapseAndChronosEngine(): com.opendroid.ai.core.cognition.SynapseAndChronosEngine
+    fun dreamConsolidator(): com.opendroid.ai.core.cognition.DreamConsolidator
+    fun hypermindCoordinator(): com.opendroid.ai.core.cognition.HypermindCoordinator
 }
 
 @Module

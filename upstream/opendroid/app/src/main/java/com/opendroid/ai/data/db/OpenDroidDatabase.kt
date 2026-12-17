@@ -8,12 +8,16 @@ import com.opendroid.ai.data.db.dao.ChatSessionDao
 import com.opendroid.ai.data.db.dao.ConversationDao
 import com.opendroid.ai.data.db.dao.MacroDao
 import com.opendroid.ai.data.db.dao.MemoryDao
+import com.opendroid.ai.data.db.dao.MnemosyneDao
 import com.opendroid.ai.data.db.dao.PlanDao
 import com.opendroid.ai.data.db.dao.TaskHistoryDao
 import com.opendroid.ai.data.db.entities.ChatSessionEntity
 import com.opendroid.ai.data.db.entities.ConversationEntity
 import com.opendroid.ai.data.db.entities.MacroEntity
 import com.opendroid.ai.data.db.entities.MemoryEntity
+import com.opendroid.ai.data.db.entities.MnemosyneFtsEntity
+import com.opendroid.ai.data.db.entities.MnemosyneMemoryEntity
+import com.opendroid.ai.data.db.entities.MnemosyneSummaryEntity
 import com.opendroid.ai.data.db.entities.PlanEntity
 import com.opendroid.ai.data.db.entities.TaskHistoryEntity
 
@@ -67,9 +71,12 @@ import androidx.room.TypeConverters
         SocialAnalyticsSnapshotEntity::class,
         SocialCampaignEntity::class,
         SocialAutomationRuleEntity::class,
-        SocialAuditLogEntity::class
+        SocialAuditLogEntity::class,
+        MnemosyneMemoryEntity::class,
+        MnemosyneFtsEntity::class,
+        MnemosyneSummaryEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -93,6 +100,7 @@ abstract class OpenDroidDatabase : RoomDatabase() {
     abstract fun socialCampaignDao(): SocialCampaignDao
     abstract fun socialAutomationRuleDao(): SocialAutomationRuleDao
     abstract fun socialAuditLogDao(): SocialAuditLogDao
+    abstract fun mnemosyneDao(): MnemosyneDao
 
     companion object {
         // Id of the single session that pre-existing conversation rows are
@@ -492,6 +500,53 @@ abstract class OpenDroidDatabase : RoomDatabase() {
                 database.execSQL("CREATE INDEX IF NOT EXISTS index_social_audit_logs_actor ON social_audit_logs(actor)")
                 database.execSQL("CREATE INDEX IF NOT EXISTS index_social_audit_logs_platform ON social_audit_logs(platform)")
                 database.execSQL("CREATE INDEX IF NOT EXISTS index_social_audit_logs_action ON social_audit_logs(action)")
+            }
+        }
+
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS mnemosyne_memories (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        category TEXT NOT NULL,
+                        logicalKey TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        entitiesCsv TEXT NOT NULL,
+                        projectTag TEXT,
+                        provenance TEXT NOT NULL,
+                        confidence REAL NOT NULL,
+                        accessScope TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        validFromMs INTEGER NOT NULL,
+                        validUntilMs INTEGER,
+                        dueAtMs INTEGER,
+                        isCurrentValid INTEGER NOT NULL,
+                        supersededById TEXT,
+                        embeddingInt8 BLOB NOT NULL,
+                        sessionId TEXT
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_mnemosyne_memories_category_isCurrentValid ON mnemosyne_memories(category, isCurrentValid)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_mnemosyne_memories_projectTag_isCurrentValid ON mnemosyne_memories(projectTag, isCurrentValid)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_mnemosyne_memories_logicalKey_isCurrentValid ON mnemosyne_memories(logicalKey, isCurrentValid)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_mnemosyne_memories_createdAtMs ON mnemosyne_memories(createdAtMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_mnemosyne_memories_dueAtMs ON mnemosyne_memories(dueAtMs)")
+
+                database.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS mnemosyne_fts USING FTS4(memoryId TEXT NOT NULL, logicalKey TEXT NOT NULL, content TEXT NOT NULL, entitiesCsv TEXT NOT NULL, projectTag TEXT NOT NULL)"
+                )
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS mnemosyne_summaries (
+                        summaryKey TEXT PRIMARY KEY NOT NULL,
+                        projectTag TEXT,
+                        summaryText TEXT NOT NULL,
+                        sourceCount INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        localOnlyRestricted INTEGER NOT NULL
+                    )
+                """)
             }
         }
     }

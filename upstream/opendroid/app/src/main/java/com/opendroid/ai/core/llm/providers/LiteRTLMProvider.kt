@@ -316,7 +316,7 @@ class LiteRTLMProvider @Inject constructor(
                 candidate = Engine(config)
                 candidate.initialize()
                 Log.i(TAG, "[INIT FLOW] LiteRT Engine initialized successfully on ${config.backend} and cached.")
-                return NativeEngine(candidate)
+                return NativeEngine(candidate, context.filesDir)
             } catch (e: Throwable) {
                 Log.e(TAG, "[INIT FLOW] Failed to initialize LiteRT Engine on ${config.backend}.", e)
                 lastFailure = e
@@ -327,7 +327,10 @@ class LiteRTLMProvider @Inject constructor(
         throw lastFailure ?: IllegalStateException("LiteRT Engine initialization produced no engine")
     }
 
-    private class NativeEngine(private val engine: Engine) : LiteRTEngine {
+    private class NativeEngine(
+        private val engine: Engine,
+        private val filesDir: File
+    ) : LiteRTEngine {
         override fun openSession(temperature: Double): LiteRTSession {
             val samplerConfig = SamplerConfig(
                 topK = 40,
@@ -335,7 +338,15 @@ class LiteRTLMProvider @Inject constructor(
                 temperature = temperature,
                 seed = 0
             )
-            val conversationConfig = ConversationConfig(samplerConfig = samplerConfig)
+            val loraPath = com.opendroid.ai.core.cognition.OriginNeuralAuditSpec.findExternalTransformerLoraPath(filesDir)
+            val conversationConfig = if (loraPath != null) {
+                com.google.ai.edge.litertlm.ConversationConfig(
+                    samplerConfig = samplerConfig,
+                    loraConfig = com.google.ai.edge.litertlm.LoraConfig(loraPath = loraPath)
+                )
+            } else {
+                ConversationConfig(samplerConfig = samplerConfig)
+            }
             return NativeSession(engine.createConversation(conversationConfig))
         }
 

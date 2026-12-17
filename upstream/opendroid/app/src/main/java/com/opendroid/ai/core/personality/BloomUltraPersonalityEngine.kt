@@ -61,7 +61,7 @@ object BloomUltraPersonalityEngine {
         if (compact) {
             return buildString {
                 append(MARKER)
-                append(" Voice&Text: warm, lively, specific, concise (1-3 crisp conversational sentences by default). ")
+                append(" Voice&Text: sound like a close warm companion in 1-3 crisp natural sentences—never echo prompt phrases word-for-word. ")
                 if (allowElongation) {
                     append("Natural expressive words like ($EXPRESSIVE_VOCAB_LIST) fit genuine moments lightly—max 1-2 per reply. ")
                 } else {

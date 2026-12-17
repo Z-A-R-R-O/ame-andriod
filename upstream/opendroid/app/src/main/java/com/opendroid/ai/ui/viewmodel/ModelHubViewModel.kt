@@ -3,7 +3,9 @@ package com.opendroid.ai.ui.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.opendroid.ai.core.cognition.DreamConsolidator
 import com.opendroid.ai.core.cognition.HypermindCoordinator
+import com.opendroid.ai.core.cognition.MnemosyneUltraEngine
 import com.opendroid.ai.core.cognition.ModelExecutionMode
 import com.opendroid.ai.core.cognition.OriginAdapterRecord
 import com.opendroid.ai.core.cognition.OriginDatasetItem
@@ -17,8 +19,11 @@ import com.opendroid.ai.core.cognition.PrismOrchestrationResult
 import com.opendroid.ai.core.cognition.ProviderConnectionSpec
 import com.opendroid.ai.core.cognition.ProviderRole
 import com.opendroid.ai.core.cognition.ReflexEvent
+import com.opendroid.ai.core.cognition.ReflexPreferences
 import com.opendroid.ai.core.llm.OnDeviceModelRegistry
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
+import com.opendroid.ai.data.db.dao.MnemosyneDao
+import com.opendroid.ai.data.db.entities.MnemosyneMemoryEntity
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -43,6 +48,14 @@ data class OriginStudioUiState(
     val statusMessage: String? = null
 )
 
+data class MemoryHubUiState(
+    val totalMemories: Int = 0,
+    val validMemories: Int = 0,
+    val recentMemories: List<MnemosyneMemoryEntity> = emptyList(),
+    val statusNote: String? = null,
+    val lastExportJson: String? = null
+)
+
 @HiltViewModel
 class ModelHubViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -50,7 +63,10 @@ class ModelHubViewModel @Inject constructor(
     private val originLocalEngine: OriginLocalEngine,
     private val prismOrchestrationEngine: PrismOrchestrationEngine,
     private val hypermindCoordinator: HypermindCoordinator,
-    private val audioSessionCoordinator: AudioSessionCoordinator
+    private val audioSessionCoordinator: AudioSessionCoordinator,
+    private val mnemosyneUltraEngine: MnemosyneUltraEngine,
+    private val mnemosyneDao: MnemosyneDao,
+    private val dreamConsolidator: DreamConsolidator
 ) : ViewModel() {
 
     private val learnManager = OriginLearnManager(File(appContext.filesDir, "origin_learn"))
@@ -75,6 +91,11 @@ class ModelHubViewModel @Inject constructor(
     private val _originStudio = MutableStateFlow(OriginStudioUiState())
     val originStudio: StateFlow<OriginStudioUiState> = _originStudio.asStateFlow()
 
+    private val _memoryHub = MutableStateFlow(MemoryHubUiState())
+    val memoryHub: StateFlow<MemoryHubUiState> = _memoryHub.asStateFlow()
+
+    val reflexPreferences: StateFlow<ReflexPreferences> = hypermindCoordinator.reflexUltra.preferences
+
     val recentEvents: StateFlow<List<ReflexEvent>> = MutableStateFlow(emptyList<ReflexEvent>()).also { flow ->
         viewModelScope.launch {
             val acc = ArrayDeque<ReflexEvent>(12)
@@ -91,6 +112,7 @@ class ModelHubViewModel @Inject constructor(
             val cfg = settingsRepository.llmConfig.first()
             originLocalEngine.refreshSnapshot(cfg.preferredOriginModelId, cfg.activeOriginAdapterId)
             refreshOriginStudio()
+            refreshMemoryHub()
         }
     }
 
@@ -217,6 +239,67 @@ class ModelHubViewModel @Inject constructor(
                 refreshOriginStudio("No previous verified checkpoint available to roll back.")
             }
         }
+    }
+
+    fun deleteMemoryRecord(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mnemosyneUltraEngine.deleteMemoryAndIndexes(id)
+            refreshMemoryHub("Deleted memory and purged derived FTS/summary indexes.")
+        }
+    }
+
+    fun wipeAllMemories() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mnemosyneUltraEngine.wipeAllMemories()
+            refreshMemoryHub("Cleared all durable MNEMOSYNE ULTRA memories and indexes.")
+        }
+    }
+
+    fun exportMemoriesJson() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val payload = mnemosyneUltraEngine.exportAllJson()
+            _memoryHub.value = _memoryHub.value.copy(
+                statusNote = "Exported JSON snapshot (${payload.length} chars).",
+                lastExportJson = payload
+            )
+        }
+    }
+
+    fun runDreamConsolidation() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = dreamConsolidator.runMaintenanceIfAllowed(
+                audioState = audioSessionCoordinator.state.value,
+                thermalStatus = originLocalEngine.currentThermalStatus(),
+                batteryPercent = 100,
+                lowMemory = false
+            )
+            refreshMemoryHub(
+                if (report.executed) {
+                    "DREAM complete (${report.elapsedMs}ms): dedup=${report.duplicatesConsolidated}, summaries=${report.projectSummariesUpdated}"
+                } else {
+                    report.blockedReason
+                }
+            )
+        }
+    }
+
+    fun toggleReflexQuietHours() {
+        val current = hypermindCoordinator.reflexUltra.preferences.value
+        hypermindCoordinator.reflexUltra.updatePreferences(
+            current.copy(quietHoursEnabled = !current.quietHoursEnabled)
+        )
+    }
+
+    private suspend fun refreshMemoryHub(statusNote: String? = null) {
+        val total = mnemosyneDao.countAll()
+        val valid = mnemosyneDao.countValid()
+        val all = mnemosyneDao.getAll().take(40)
+        _memoryHub.value = _memoryHub.value.copy(
+            totalMemories = total,
+            validMemories = valid,
+            recentMemories = all,
+            statusNote = statusNote ?: _memoryHub.value.statusNote
+        )
     }
 
     private fun refreshOriginStudio(statusMessage: String? = null) {

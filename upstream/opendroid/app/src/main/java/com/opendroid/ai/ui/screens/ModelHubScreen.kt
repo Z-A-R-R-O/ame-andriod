@@ -31,6 +31,7 @@ private enum class ModelHubTab(val title: String) {
     PROVIDERS("Providers"),
     ORIGIN("ORIGIN"),
     TRAINING("Learn"),
+    MEMORY("Memory"),
     BUDGET("Budgets")
 }
 
@@ -44,6 +45,8 @@ fun ModelHubScreen(
     val connections by viewModel.connections.collectAsState()
     val originSnap by viewModel.originSnapshot.collectAsState()
     val studio by viewModel.originStudio.collectAsState()
+    val memoryHub by viewModel.memoryHub.collectAsState()
+    val reflexPrefs by viewModel.reflexPreferences.collectAsState()
     val lastOrch by viewModel.lastOrchestration.collectAsState()
     val events by viewModel.recentEvents.collectAsState()
 
@@ -291,6 +294,69 @@ fun ModelHubScreen(
                                     }
                                     IconButton(onClick = { viewModel.deleteTrainingSample(item.id) }) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete sample", tint = AccentRed, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ModelHubTab.MEMORY -> {
+                        item {
+                            AmeCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("MNEMOSYNE ULTRA Privacy & Control", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Durable SQLite + FTS4 + INT8 Vectors: ${memoryHub.validMemories} active / ${memoryHub.totalMemories} total",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("REFLEX Quiet Hours (23:00–07:00)", color = TextSecondary, fontSize = 12.sp)
+                                        Switch(
+                                            checked = reflexPrefs.quietHoursEnabled,
+                                            onCheckedChange = { viewModel.toggleReflexQuietHours() }
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { viewModel.runDreamConsolidation() }) {
+                                            Text("Run DREAM", fontSize = 11.sp, color = TextPrimary)
+                                        }
+                                        OutlinedButton(onClick = { viewModel.exportMemoriesJson() }) {
+                                            Text("Export JSON", fontSize = 11.sp, color = TextPrimary)
+                                        }
+                                        OutlinedButton(onClick = { viewModel.wipeAllMemories() }) {
+                                            Text("Wipe All", fontSize = 11.sp, color = AccentRed)
+                                        }
+                                    }
+                                    memoryHub.statusNote?.let { note ->
+                                        Text(note, color = AccentCyan, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                        items(memoryHub.recentMemories, key = { it.id }) { mem ->
+                            AmeCard {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "${mem.category} · ${mem.provenance}${if (!mem.isCurrentValid) " [SUPERSEDED]" else ""}",
+                                            color = TextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(mem.content, color = TextSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("Scope: ${mem.accessScope}", color = TextSecondary, fontSize = 10.sp)
+                                    }
+                                    IconButton(onClick = { viewModel.deleteMemoryRecord(mem.id) }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete memory", tint = AccentRed, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }

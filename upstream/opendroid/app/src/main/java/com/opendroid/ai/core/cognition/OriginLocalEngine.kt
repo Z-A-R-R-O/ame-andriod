@@ -114,6 +114,31 @@ class OriginLocalEngine @Inject constructor(
         )
     }
 
+    fun resolveLearnedStyleGuidance(
+        queryText: String,
+        learnRootDir: File = File(context.filesDir, "origin_learn")
+    ): String? {
+        val learnManager = OriginLearnManager(learnRootDir)
+        val active = learnManager.adapterRegistry.getActiveAdapter() ?: return null
+        val ckptFile = File(active.ckptPath)
+        if (!ckptFile.exists()) return null
+        val probs = OriginNativeTrainer.scoreFeatures(ckptFile, OriginNativeTrainer.featurizeText(queryText))
+        var bestIdx = 0
+        for (i in 1 until probs.size) if (probs[i] > probs[bestIdx]) bestIdx = i
+        val predicted = OriginTrainingClass.fromIndex(bestIdx)
+        val matchingHint = learnManager.datasetStore.listItems()
+            .firstOrNull { it.targetClass == predicted }
+            ?.preferredResponseHint
+            ?.take(80)
+        return buildString {
+            append("[ORIGIN Neural Adapter ${active.adapterId} · class=${predicted.label} · conf=${"%.2f".format(probs[bestIdx])}] ")
+            append(predicted.guidanceSnippet)
+            if (!matchingHint.isNullOrBlank()) {
+                append(" Owner example cue: \"$matchingHint\"")
+            }
+        }
+    }
+
     suspend fun streamAndMeasure(
         promptText: String,
         systemPrompt: String,
@@ -122,6 +147,7 @@ class OriginLocalEngine @Inject constructor(
         personalityConfig: PersonalityProfileConfig = PersonalityProfileConfig(),
         adapterStylePrefix: String? = null,
         activeAdapterId: String? = null,
+        learnRootDir: File = File(context.filesDir, "origin_learn"),
         providerOverride: LLMProvider? = null
     ): Pair<ValidatedResponseEnvelope, OriginBenchmarkReport> {
         val spec = OnDeviceModelRegistry.findById(modelId)
@@ -132,8 +158,9 @@ class OriginLocalEngine @Inject constructor(
             throw IllegalStateException("Thermal safety pause active (status=$thermal); skipping heavy ORIGIN inference.")
         }
 
-        val combinedSystem = if (!adapterStylePrefix.isNullOrBlank()) {
-            "$systemPrompt\n\n[ORIGIN Learned Style]\n${adapterStylePrefix.take(260)}"
+        val resolvedAdapter = adapterStylePrefix ?: resolveLearnedStyleGuidance(promptText, learnRootDir)
+        val combinedSystem = if (!resolvedAdapter.isNullOrBlank()) {
+            "$systemPrompt\n\n$resolvedAdapter"
         } else {
             systemPrompt
         }

@@ -7,6 +7,7 @@ import com.opendroid.ai.data.db.dao.ChatSessionDao
 import com.opendroid.ai.data.db.dao.ConversationDao
 import com.opendroid.ai.data.db.dao.MacroDao
 import com.opendroid.ai.data.db.dao.MemoryDao
+import com.opendroid.ai.data.db.dao.MnemosyneDao
 import com.opendroid.ai.data.db.dao.PlanDao
 import com.opendroid.ai.data.db.dao.NotificationDao
 import com.opendroid.ai.data.db.dao.TaskHistoryDao
@@ -46,7 +47,8 @@ object DatabaseModule {
             OpenDroidDatabase.MIGRATION_7_8,
             OpenDroidDatabase.MIGRATION_8_9,
             OpenDroidDatabase.MIGRATION_9_10,
-            OpenDroidDatabase.MIGRATION_10_11
+            OpenDroidDatabase.MIGRATION_10_11,
+            OpenDroidDatabase.MIGRATION_11_12
         )
         .build()
     }
@@ -66,6 +68,10 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideMemoryDao(db: OpenDroidDatabase): MemoryDao = db.memoryDao()
+
+    @Provides
+    @Singleton
+    fun provideMnemosyneDao(db: OpenDroidDatabase): MnemosyneDao = db.mnemosyneDao()
 
     @Provides
     @Singleton

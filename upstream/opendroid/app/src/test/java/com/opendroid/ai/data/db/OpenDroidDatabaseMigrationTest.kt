@@ -267,7 +267,7 @@ class OpenDroidDatabaseMigrationTest {
         val database = DatabaseModule.provideDatabase(context)
         try {
             val db = database.openHelper.writableDatabase
-            assertEquals(11, db.version)
+            assertEquals(12, db.version)
             db.query("SELECT `text`, `sessionId` FROM conversations WHERE `id` = 'msg-1'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("hello", cursor.getString(0))
@@ -280,6 +280,21 @@ class OpenDroidDatabaseMigrationTest {
         } finally {
             database.close()
             context.deleteDatabase(APP_DATABASE)
+        }
+    }
+
+    @Test
+    fun `migration 11 to 12 creates mnemosyne tables and matches the exported 12 schema`() {
+        helper.createDatabase(databasePath, 11).close()
+        val migrated = helper.runMigrationsAndValidate(databasePath, 12, true, OpenDroidDatabase.MIGRATION_11_12)
+        migrated.query("SELECT name FROM sqlite_master WHERE type='table' AND name='mnemosyne_memories'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+        }
+        migrated.query("SELECT name FROM sqlite_master WHERE type='table' AND name='mnemosyne_fts'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+        }
+        migrated.query("SELECT name FROM sqlite_master WHERE type='table' AND name='mnemosyne_summaries'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
         }
     }
 

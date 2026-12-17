@@ -106,12 +106,44 @@ interface CognitiveOrchestrator {
  * - Authoritative identity + constitution injection ([AmeIdentityCore], [NexusConstitution])
  */
 @Singleton
-class NexusCognitiveOrchestrator @Inject constructor(
+class NexusCognitiveOrchestrator private constructor(
     private val speechUnderstandingEngine: SpeechUnderstandingEngine,
     private val conversationEmotionEngine: ConversationEmotionEngine,
     private val emotionalReactionEngine: EmotionalReactionEngine,
-    private val diagnosticsRecorder: NexusDiagnosticsRecorder
+    private val diagnosticsRecorder: NexusDiagnosticsRecorder,
+    private val mnemosyneUltraEngine: MnemosyneUltraEngine?,
+    @Suppress("UNUSED_PARAMETER") hasMnemosyne: Boolean
 ) : CognitiveOrchestrator {
+
+    @Inject
+    constructor(
+        speechUnderstandingEngine: SpeechUnderstandingEngine,
+        conversationEmotionEngine: ConversationEmotionEngine,
+        emotionalReactionEngine: EmotionalReactionEngine,
+        diagnosticsRecorder: NexusDiagnosticsRecorder,
+        mnemosyneUltraEngine: MnemosyneUltraEngine
+    ) : this(
+        speechUnderstandingEngine,
+        conversationEmotionEngine,
+        emotionalReactionEngine,
+        diagnosticsRecorder,
+        mnemosyneUltraEngine,
+        true
+    )
+
+    constructor(
+        speechUnderstandingEngine: SpeechUnderstandingEngine,
+        conversationEmotionEngine: ConversationEmotionEngine,
+        emotionalReactionEngine: EmotionalReactionEngine,
+        diagnosticsRecorder: NexusDiagnosticsRecorder
+    ) : this(
+        speechUnderstandingEngine,
+        conversationEmotionEngine,
+        emotionalReactionEngine,
+        diagnosticsRecorder,
+        null,
+        false
+    )
 
     private val _executionState = MutableStateFlow(CognitiveExecutionState.IDLE)
     override val executionState: StateFlow<CognitiveExecutionState> = _executionState.asStateFlow()
@@ -205,6 +237,55 @@ class NexusCognitiveOrchestrator @Inject constructor(
             else -> 1800
         }
 
+        val mnemosyneEngine = mnemosyneUltraEngine
+        val mnemosyneHits = if (mnemosyneEngine != null) {
+            runCatching {
+                mnemosyneEngine.ingestUserTurn(rawInput, conversationId)
+                mnemosyneEngine.queryHybrid(
+                    queryText = understanding.normalizedTranscript,
+                    maxResults = 4,
+                    allowLocalOnlyMemories = capabilities.runsLocally,
+                    nowMs = nowMs
+                ).items
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val retrievedSlices = buildList {
+            for (hit in mnemosyneHits) {
+                val tag = if (hit.isHistoricalSuperseded) "HISTORICAL_SUPERSEDED" else hit.entity.category
+                add(
+                    ContextSlice(
+                        domain = if (hit.entity.category == com.opendroid.ai.data.db.entities.MnemosyneCategory.PREFERENCE.name ||
+                            hit.entity.category == com.opendroid.ai.data.db.entities.MnemosyneCategory.EXPLICIT_CORRECTION.name
+                        ) {
+                            MemoryDomain.EXPLICIT_PREFERENCE
+                        } else {
+                            MemoryDomain.LONG_TERM_FACTUAL
+                        },
+                        sourceId = hit.entity.id,
+                        trustLevel = TrustLevel.RETRIEVED_MEMORY,
+                        timestampMs = hit.entity.updatedAtMs,
+                        summary = "[$tag] ${hit.entity.content}",
+                        provenance = hit.entity.provenance.lowercase()
+                    )
+                )
+            }
+            if (memoryContextText.isNotBlank()) {
+                add(
+                    ContextSlice(
+                        domain = MemoryDomain.LONG_TERM_FACTUAL,
+                        sourceId = "relevant_memory",
+                        trustLevel = TrustLevel.RETRIEVED_MEMORY,
+                        timestampMs = nowMs,
+                        summary = memoryContextText,
+                        provenance = "memory_manager"
+                    )
+                )
+            }
+        }
+
         val contextEnvelope = UnifiedContextEnvelope(
             recentConversation = recentMessages.takeLast(decision.selectedProfile.historyLimit).mapIndexed { idx, msg ->
                 ContextSlice(
@@ -216,20 +297,7 @@ class NexusCognitiveOrchestrator @Inject constructor(
                     provenance = "session_$conversationId"
                 )
             },
-            explicitlyRetrievedMemories = if (memoryContextText.isNotBlank()) {
-                listOf(
-                    ContextSlice(
-                        domain = MemoryDomain.LONG_TERM_FACTUAL,
-                        sourceId = "relevant_memory",
-                        trustLevel = TrustLevel.RETRIEVED_MEMORY,
-                        timestampMs = nowMs,
-                        summary = memoryContextText,
-                        provenance = "memory_manager"
-                    )
-                )
-            } else {
-                emptyList()
-            },
+            explicitlyRetrievedMemories = retrievedSlices,
             currentTask = activePlanGoal?.takeIf { it.isNotBlank() }?.let {
                 ContextSlice(
                     domain = MemoryDomain.WORKING,
@@ -290,7 +358,11 @@ class NexusCognitiveOrchestrator @Inject constructor(
             personalityConfig = llmConfig.personalityProfile
         )
 
-        val relevantContextStr = memoryContextText.ifBlank { contextEnvelope.toPromptContext(maxContextBudget) }
+        val mnemosyneSummary = mnemosyneHits.joinToString(" | ") { "${it.entity.category}: ${it.entity.content}" }
+        val relevantContextStr = listOf(mnemosyneSummary, memoryContextText)
+            .filter { it.isNotBlank() && !it.equals("No specific user facts stored yet.", ignoreCase = true) }
+            .joinToString("\n")
+            .ifBlank { contextEnvelope.toPromptContext(maxContextBudget) }
         val autoModeLabel = approvalSettings.mode.name
         val useCompactPrompt = decision.selectedProfile == AiResponseProfile.INSTANT || capabilities.runsLocally
         val systemPrompt = if (useCompactPrompt) {

@@ -165,6 +165,10 @@ object PrismModelHub {
             ModelExecutionMode.LOCAL_ONLY -> {
                 eligible.filter { it.isLocalPrivate }
                     .ifEmpty { catalog.filter { it.providerName == "LiteRT-LM (On-device)" || it.providerName == "On-Device AI" } }
+                    .sortedWith(
+                        compareByDescending<ProviderConnectionSpec> { it.providerName == activeCanonical }
+                            .thenByDescending { it.providerName == "LiteRT-LM (On-device)" && it.healthy }
+                    )
                     .take(budgetMax)
             }
             ModelExecutionMode.SMART_AUTO -> {
