@@ -109,6 +109,9 @@ class AudioSessionCoordinator(
     private var audioRouteMonitorStarted = false
     private var ttsPlaybackActive = false
     private var ttsResourcesReleased = true
+    private var ttsPausedForFocus = false
+    private var ttsPausedUtteranceId: String? = null
+    private var ttsPausedAtMs: Long = 0L
     private var postSpeechAction: PostSpeechAction? = null
 
     private var lastAgentState: AgentState = AgentState.Idle
@@ -810,8 +813,15 @@ class AudioSessionCoordinator(
     fun onAudioFocusChanged(focusStatus: AudioFocusStatus) = runSerialized {
         lastAudioFocusStatus = focusStatus
         when (focusStatus) {
-            AudioFocusStatus.LOST,
-            AudioFocusStatus.LOST_TRANSIENT -> {
+            AudioFocusStatus.LOST_TRANSIENT_DUCK -> {
+                if (_state.value == AudioSessionState.SPEAKING && ttsPlaybackActive) {
+                    ttsEngine.setTransientDucking(true)
+                }
+                publishSnapshotLocked()
+            }
+            AudioFocusStatus.LOST -> {
+                ttsPausedForFocus = false
+                ttsPausedUtteranceId = null
                 if (_state.value in setOf(
                         AudioSessionState.STANDBY,
                         AudioSessionState.WAKE_DETECTED,
@@ -821,12 +831,12 @@ class AudioSessionCoordinator(
                     )
                 ) {
                     interruptAllInternalLocked(
-                        reason = if (focusStatus == AudioFocusStatus.LOST) "audio_focus_lost" else "audio_focus_lost_transient",
+                        reason = "audio_focus_lost",
                         enterDisabledImmediately = false,
                         preserveEmergencyStop = emergencyStopped,
-                        abandonFocus = focusStatus == AudioFocusStatus.LOST
+                        abandonFocus = true
                     )
-                    if (focusStatus == AudioFocusStatus.LOST && _state.value == AudioSessionState.INTERRUPTED) {
+                    if (_state.value == AudioSessionState.INTERRUPTED) {
                         transitionToLocked(
                             target = AudioSessionState.DISABLED,
                             reason = "audio_focus_lost_permanent",
@@ -840,8 +850,73 @@ class AudioSessionCoordinator(
                     publishSnapshotLocked()
                 }
             }
+            AudioFocusStatus.LOST_TRANSIENT -> {
+                if (_state.value == AudioSessionState.SPEAKING &&
+                    ttsPlaybackActive &&
+                    activeTtsUtteranceId != null &&
+                    ttsEngine.supportsFocusPauseResume() &&
+                    ttsEngine.pauseForTransientFocus()
+                ) {
+                    ttsPausedForFocus = true
+                    ttsPausedUtteranceId = activeTtsUtteranceId
+                    ttsPausedAtMs = clockMs()
+                    transitionToLocked(
+                        target = AudioSessionState.INTERRUPTED,
+                        reason = "audio_focus_lost_transient",
+                        logicalOwner = LogicalAudioOwner.TTS_PLAYBACK,
+                        micOwner = MicOwner.NONE,
+                        listeningMode = null,
+                        priority = AudioPriority.SPEECH_OUTPUT
+                    )
+                } else if (_state.value in setOf(
+                        AudioSessionState.STANDBY,
+                        AudioSessionState.WAKE_DETECTED,
+                        AudioSessionState.LISTENING,
+                        AudioSessionState.TRANSCRIBING,
+                        AudioSessionState.SPEAKING
+                    )
+                ) {
+                    ttsPausedForFocus = false
+                    ttsPausedUtteranceId = null
+                    interruptAllInternalLocked(
+                        reason = "audio_focus_lost_transient",
+                        enterDisabledImmediately = false,
+                        preserveEmergencyStop = emergencyStopped,
+                        abandonFocus = false
+                    )
+                } else {
+                    publishSnapshotLocked()
+                }
+            }
             AudioFocusStatus.GRANTED -> {
-                if (_state.value == AudioSessionState.INTERRUPTED) {
+                ttsEngine.setTransientDucking(false)
+                if (ttsPausedForFocus) {
+                    val pausedUtterance = ttsPausedUtteranceId
+                    val pausedElapsedMs = clockMs() - ttsPausedAtMs
+                    ttsPausedForFocus = false
+                    ttsPausedUtteranceId = null
+                    val canResume = !emergencyStopped &&
+                        ttsPlaybackActive &&
+                        pausedUtterance != null &&
+                        pausedUtterance == activeTtsUtteranceId &&
+                        pausedElapsedMs in 0L..TRANSIENT_FOCUS_RESUME_WINDOW_MS &&
+                        _state.value == AudioSessionState.INTERRUPTED &&
+                        ttsEngine.resumeAfterTransientFocus()
+                    if (canResume) {
+                        transitionToLocked(
+                            target = AudioSessionState.SPEAKING,
+                            reason = "tts_resumed_after_focus",
+                            logicalOwner = LogicalAudioOwner.TTS_PLAYBACK,
+                            micOwner = MicOwner.NONE,
+                            listeningMode = null,
+                            priority = AudioPriority.SPEECH_OUTPUT
+                        )
+                    } else {
+                        stopTtsInternalLocked(abandonFocus = true)
+                        lastAudioFocusStatus = AudioFocusStatus.NONE
+                        settleIdleOrStandbyLocked("audio_focus_regained")
+                    }
+                } else if (_state.value == AudioSessionState.INTERRUPTED) {
                     audioFocusController.abandonFocus()
                     lastAudioFocusStatus = AudioFocusStatus.NONE
                     settleIdleOrStandbyLocked("audio_focus_regained")
@@ -1603,6 +1678,9 @@ class AudioSessionCoordinator(
     }
 
     private fun stopTtsInternalLocked(abandonFocus: Boolean = true) {
+        ttsPausedForFocus = false
+        ttsPausedUtteranceId = null
+        ttsEngine.setTransientDucking(false)
         activeTtsUtteranceId = null
         ttsPlaybackActive = false
         ttsResourcesReleased = true
@@ -1735,6 +1813,7 @@ class AudioSessionCoordinator(
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
         const val DEFAULT_WAKE_GREETING = ""
         const val POST_TTS_ECHO_GUARD_MS = 240L
+        private const val TRANSIENT_FOCUS_RESUME_WINDOW_MS = 15_000L
         private const val MAX_TRANSITION_HISTORY = 64
 
         val VALID_TRANSITIONS: Map<AudioSessionState, Set<AudioSessionState>> = mapOf(

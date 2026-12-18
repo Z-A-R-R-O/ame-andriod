@@ -46,6 +46,13 @@ internal class LiteRTEngineHost(
      */
     fun holds(modelPath: String): Boolean = cachedModelPath == modelPath
 
+    /** Pre-loads [modelPath] into the cached engine without starting a decode session. */
+    suspend fun prewarm(modelPath: String, spec: OnDeviceModelSpec) {
+        mutex.withLock {
+            engineFor(modelPath, spec)
+        }
+    }
+
     /**
      * Closes the cached engine if it was loaded from a file directly in [modelDir]. Waits for a
      * running session first, like a model switch does.

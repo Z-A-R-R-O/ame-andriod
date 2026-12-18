@@ -86,6 +86,9 @@ import javax.inject.Singleton
 interface ResonanceSingletonEntryPoint {
     fun agentLoop(): AgentLoop
     fun audioCoordinator(): AudioSessionCoordinator
+    fun omniVoiceTtsEngine(): OmniVoiceTtsEngine
+    fun speechModelManager(): SpeechModelManager
+    fun voicePipelineTracer(): VoicePipelineTracer
     fun conversationRepository(): ConversationRepository
     fun settingsRepository(): SettingsRepository
     fun originLocalEngine(): com.opendroid.ai.core.cognition.OriginLocalEngine

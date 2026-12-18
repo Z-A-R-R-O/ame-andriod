@@ -70,18 +70,18 @@ object ExpressiveSpeechRenderer {
         Regex("""\byou{3,}\b""", RegexOption.IGNORE_CASE) to "youuuu",
         Regex("""\bh+m{2,}\b""", RegexOption.IGNORE_CASE) to "Hmmmm",
         Regex("""\bso{3,}\b""", RegexOption.IGNORE_CASE) to "sooo",
-        Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Hey",
-        Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hi",
+        Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Heyyy",
+        Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hiii",
         Regex("""\bo+h{2,}\b""", RegexOption.IGNORE_CASE) to "Oh",
         Regex("""\bz+a+r+o{2,}\b""", RegexOption.IGNORE_CASE) to "Zarro",
         Regex("""\bameila+\b""", RegexOption.IGNORE_CASE) to "Ameila",
         Regex("""\bcute{2,}\b""", RegexOption.IGNORE_CASE) to "cute",
         Regex("""\breall+y{2,}\b""", RegexOption.IGNORE_CASE) to "Really",
         Regex("""\bwait{2,}\b""", RegexOption.IGNORE_CASE) to "wait",
-        Regex("""\bgood\s*night{2,}\b""", RegexOption.IGNORE_CASE) to "Goodnight",
-        Regex("""\bnight{2,}\b""", RegexOption.IGNORE_CASE) to "night",
-        Regex("""\by+e+s{2,}\b""", RegexOption.IGNORE_CASE) to "Yes",
-        Regex("""\bno{3,}\b""", RegexOption.IGNORE_CASE) to "No"
+        Regex("""\bgood\s*night{2,}\b""", RegexOption.IGNORE_CASE) to "Goodniiight",
+        Regex("""\bnight{2,}\b""", RegexOption.IGNORE_CASE) to "niiight",
+        Regex("""\by+e+s{2,}\b""", RegexOption.IGNORE_CASE) to "Yesss",
+        Regex("""\bno{3,}\b""", RegexOption.IGNORE_CASE) to "Nooo"
     )
 
     // Smooth sustained-vowel rules verified against Whisper pilot benchmarks (zero distorted tokens).

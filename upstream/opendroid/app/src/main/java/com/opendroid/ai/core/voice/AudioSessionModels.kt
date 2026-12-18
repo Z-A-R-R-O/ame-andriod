@@ -65,6 +65,7 @@ enum class AudioFocusStatus {
     NONE,
     GRANTED,
     LOST_TRANSIENT,
+    LOST_TRANSIENT_DUCK,
     LOST
 }
 
@@ -138,6 +139,7 @@ interface WakeWordEnginePort {
  * Port around foreground speech recognition sessions.
  */
 interface SpeechRecognitionPort {
+    fun prewarm() {}
     fun acceptWakePreRoll(pcm16k: FloatArray?) {}
     fun startListening(
         onResult: (String) -> Unit,
@@ -200,6 +202,10 @@ interface TextToSpeechPort {
         utteranceId: String = java.util.UUID.randomUUID().toString()
     ): String = speak(text, utteranceId)
     suspend fun listInstalledLocalVoices(): List<InstalledVoiceDescriptor> = emptyList()
+    fun supportsFocusPauseResume(): Boolean = false
+    fun pauseForTransientFocus(): Boolean = false
+    fun resumeAfterTransientFocus(): Boolean = false
+    fun setTransientDucking(ducked: Boolean) {}
     fun warmUp() {}
     fun stop()
     fun destroy()

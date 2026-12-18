@@ -40,8 +40,8 @@ class AndroidAudioFocusController(context: Context) : AudioFocusController {
             AudioManager.AUDIOFOCUS_GAIN,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> AudioFocusStatus.GRANTED
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> AudioFocusStatus.LOST_TRANSIENT
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> AudioFocusStatus.LOST_TRANSIENT
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> AudioFocusStatus.LOST_TRANSIENT_DUCK
             AudioManager.AUDIOFOCUS_LOSS -> AudioFocusStatus.LOST
             else -> return@OnAudioFocusChangeListener
         }

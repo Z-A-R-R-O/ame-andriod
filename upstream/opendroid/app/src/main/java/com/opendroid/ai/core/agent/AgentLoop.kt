@@ -1135,10 +1135,10 @@ class AgentLoop @Inject constructor(
         val startNs = System.nanoTime()
         var prep: com.opendroid.ai.core.cognition.NexusTurnPreparation? = null
         try {
-            voicePipelineTracer?.markPromptBuildStart()
             val llmConfig = settingsRepository.llmConfig.first()
             val recentSpeech = lastSpeechResultProvider?.invoke()
                 ?.takeIf { it.text.equals(userMsg.text, ignoreCase = true) || it.originalRawText.equals(userMsg.text, ignoreCase = true) }
+            voicePipelineTracer?.markPromptBuildStart(isVoiceTurn = recentSpeech != null)
             val shouldSpeakHint = com.opendroid.ai.core.cognition.NexusVoiceCommandRouter.shouldSpeakAutoResponse(
                 policy = llmConfig.responseModalityPolicy,
                 muted = llmConfig.voiceOutputMuted,

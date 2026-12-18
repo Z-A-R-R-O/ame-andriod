@@ -407,16 +407,29 @@ class NexusCognitiveOrchestrator private constructor(
         )
 
         val mnemosyneSummary = mnemosyneHits.joinToString(" | ") { "${it.entity.category}: ${it.entity.content}" }
-        val relevantContextStr = listOf(mnemosyneSummary, memoryContextText)
+        val memConfirmCue = if (com.opendroid.ai.core.agent.IntentClassifier.isConversationalMemoryStatement(rawInput.lowercase()) &&
+            !com.opendroid.ai.core.agent.AliasResolver.isReadAndRememberRequest(rawInput)
+        ) {
+            "[Owner memory saved just now: \"$rawInput\" — confirm warmly that you've remembered it.]"
+        } else {
+            ""
+        }
+        val relevantContextStr = listOf(memConfirmCue, mnemosyneSummary, memoryContextText)
             .filter { it.isNotBlank() && !it.equals("No specific user facts stored yet.", ignoreCase = true) }
             .joinToString("\n")
             .ifBlank { contextEnvelope.toPromptContext(maxContextBudget) }
         val autoModeLabel = approvalSettings.mode.name
+        val isTinyLocalModel = capabilities.runsLocally && resolvedModel.contains("0.5b", ignoreCase = true)
         val useCompactPrompt = decision.selectedProfile == AiResponseProfile.INSTANT || capabilities.runsLocally
-        val systemPrompt = if (useCompactPrompt) {
-            AmeIdentityCore.buildFastConversationPrompt(
+        val systemPrompt = when {
+            isTinyLocalModel && useCompactPrompt -> AmeIdentityCore.buildTinyLocalConversationPrompt(
+                relevantContext = relevantContextStr.take(360),
+                userName = userName,
+                emotionalContext = emotionalContext
+            )
+            useCompactPrompt -> AmeIdentityCore.buildFastConversationPrompt(
                 autoModeLabel = autoModeLabel,
-                relevantContext = relevantContextStr.take(280),
+                relevantContext = relevantContextStr.take(360),
                 userName = userName,
                 activeProvider = canonicalProvider,
                 activeModel = resolvedModel,
@@ -425,8 +438,7 @@ class NexusCognitiveOrchestrator private constructor(
                 understanding = understanding,
                 reactionPlan = reactionPlan
             )
-        } else {
-            AmeIdentityCore.buildSimpleConversationPrompt(
+            else -> AmeIdentityCore.buildSimpleConversationPrompt(
                 autoModeLabel = autoModeLabel,
                 relevantContext = relevantContextStr,
                 userName = userName,

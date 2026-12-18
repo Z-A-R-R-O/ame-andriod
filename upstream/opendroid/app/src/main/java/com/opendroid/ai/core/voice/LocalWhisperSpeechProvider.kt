@@ -67,6 +67,14 @@ class LocalWhisperSpeechProvider(
                 ""
         }
 
+    fun prewarmStreamingCompanion() {
+        val sr = streamingAsr ?: return
+        if (!sr.isModelInstalled || sr.isLoaded) return
+        workerExecutor.execute {
+            runCatching { sr.ensureLoaded(numThreads = 2) }
+        }
+    }
+
     override fun startCapture(
         options: SpeechRecognitionOptions,
         preBufferedPcm: FloatArray?,
@@ -94,8 +102,14 @@ class LocalWhisperSpeechProvider(
             options
         }
 
+        // Configure underlying VAD internal silence shorter so adaptiveHangoverSamples controls
+        // the exact end-of-speech cutoff without double-waiting (target < 500 ms for FAST/BALANCED).
         vadPort.configure(
-            minSilenceDurationSec = effectiveOptions.qualityProfile.endpointSilenceSeconds,
+            minSilenceDurationSec = when (effectiveOptions.qualityProfile) {
+                SpeechRecognitionQualityProfile.FAST -> 0.24f
+                SpeechRecognitionQualityProfile.BALANCED -> 0.28f
+                SpeechRecognitionQualityProfile.ACCURATE -> 0.42f
+            },
             speechThreshold = SherpaSileroVad.DEFAULT_SPEECH_THRESHOLD
         )
         val vadInit = vadPort.initialize()
@@ -455,8 +469,9 @@ class LocalWhisperSpeechProvider(
                 val preferStreamingFinal =
                     optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN ||
                         (hadStreamingSession &&
-                            optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST &&
-                            optionsSnapshot.languageCode.equals("en", ignoreCase = true))
+                            (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST ||
+                                optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.BALANCED) &&
+                            (optionsSnapshot.languageCode.isBlank() || optionsSnapshot.languageCode.equals("en", ignoreCase = true)))
 
                 var streamFormattedCandidate = ""
                 var streamingFailureReason: String? = null
@@ -741,19 +756,21 @@ class LocalWhisperSpeechProvider(
         speechSamplesAccumulated: Int,
         profile: SpeechRecognitionQualityProfile
     ): Int {
-        val baseHangoverSec = when (profile) {
-            SpeechRecognitionQualityProfile.FAST -> 0.56f
-            SpeechRecognitionQualityProfile.BALANCED -> 0.72f
-            SpeechRecognitionQualityProfile.ACCURATE -> 0.96f
+        // Total end-of-speech pause target: < 500 ms for normal utterances (FAST=320ms, BALANCED=440ms),
+        // with slightly wider multi-pause tolerance (<= 780ms) during brief (< 1.05s) openings like "Hey Ame...".
+        val baseTotalSec = when (profile) {
+            SpeechRecognitionQualityProfile.FAST -> 0.32f
+            SpeechRecognitionQualityProfile.BALANCED -> 0.44f
+            SpeechRecognitionQualityProfile.ACCURATE -> 0.66f
         }
-        // Grant extra thinking-pause tolerance when speaker has only spoken briefly (< 1.1 s)
-        // so hesitations after "Hey Ame..." never sever the command prematurely.
-        val effectiveSec = if (speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES) {
-            (baseHangoverSec + 0.34f).coerceAtMost(1.25f)
+        val targetTotalSec = if (speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES) {
+            maxOf(baseTotalSec, 0.78f).coerceAtMost(0.92f)
         } else {
-            baseHangoverSec
+            baseTotalSec
         }
-        return (effectiveSec * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
+        val alreadyWaitedSec = (vadPort.internalSilenceMs / 1000f).coerceAtLeast(0f)
+        val remainingSec = (targetTotalSec - alreadyWaitedSec).coerceAtLeast(0.06f)
+        return (remainingSec * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
     }
 
     private fun extractUtteranceWindowLocked(): FloatArray {
@@ -944,7 +961,7 @@ class LocalWhisperSpeechProvider(
         const val MAX_UTTERANCE_SAMPLES = 16000 * 25 // 25s volatile cap (~1.6 MB)
         private const val INITIAL_BUFFER_CAPACITY = 16000 * 4
         private const val MAX_INITIAL_SILENCE_SAMPLES = 16000 * 6
-        private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 11 / 10 // 1.1s
+        private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 105 / 100 // 1.05s
         private const val SPEECH_LEAD_MARGIN_SAMPLES = 16000 * 380 / 1000 // 380 ms preserves quiet initial consonants
         private const val SPEECH_TAIL_MARGIN_SAMPLES = 16000 * 360 / 1000 // 360 ms preserves soft ending syllables
     }

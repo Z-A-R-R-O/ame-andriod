@@ -68,6 +68,8 @@ class TextToSpeechEngine(
         var useKokoro: Boolean = false,
         var finishedRequested: Boolean = false,
         var playbackStartedNotified: Boolean = false,
+        var emittedFirstClause: Boolean = false,
+        var fallbackDispatched: Boolean = false,
         var streamedExpressionCount: Int = 0,
         val bufferedFallbackClauses: MutableList<String> = mutableListOf(),
         val pendingAndroidClauseIds: MutableSet<String> = mutableSetOf(),
@@ -298,15 +300,39 @@ class TextToSpeechEngine(
                     var androidClauseId: String? = null
 
                     val onTurnCompleted: (Boolean) -> Unit = { natural ->
-                        synchronized(streamLock) {
-                            if (activeStream === turn) activeStream = null
+                        val fallbackTextToSpeak: String? = synchronized(streamLock) {
+                            val shouldFallback = !natural &&
+                                !turn.playbackStartedNotified &&
+                                !turn.fallbackDispatched &&
+                                generation.get() == turn.speechGeneration &&
+                                turn.useOmniVoice &&
+                                turn.bufferedFallbackClauses.isNotEmpty()
+                            if (shouldFallback) {
+                                turn.fallbackDispatched = true
+                                val joined = turn.bufferedFallbackClauses.joinToString(" ").trim()
+                                if (activeStream === turn) activeStream = null
+                                joined.takeIf { it.isNotBlank() }
+                            } else {
+                                if (activeStream === turn) activeStream = null
+                                null
+                            }
                         }
-                        mainHandler.post {
-                            if (generation.get() == turn.speechGeneration) {
-                                if (!natural && !turn.playbackStartedNotified) {
-                                    failureListener?.invoke(turn.utteranceId, "Speech synthesis interrupted or thermal-paused")
+                        if (fallbackTextToSpeak != null) {
+                            executeSpeak(
+                                rawText = fallbackTextToSpeak,
+                                utteranceId = turn.utteranceId,
+                                forceLocal = false,
+                                voiceOverrideName = null,
+                                forceKokoroFallback = true
+                            )
+                        } else {
+                            mainHandler.post {
+                                if (generation.get() == turn.speechGeneration) {
+                                    if (!natural && !turn.playbackStartedNotified) {
+                                        failureListener?.invoke(turn.utteranceId, "Speech synthesis interrupted or thermal-paused")
+                                    }
+                                    onCompletionListener?.invoke(turn.utteranceId)
                                 }
-                                onCompletionListener?.invoke(turn.utteranceId)
                             }
                         }
                     }
@@ -397,6 +423,17 @@ class TextToSpeechEngine(
                             turn.useOmniVoice && turn.kokoroSession != null -> {
                                 isOmniVoiceTurn = true
                                 directNeuralSession = turn.kokoroSession
+                                val cleanRecovery = ExpressiveSpeechRenderer.render(
+                                    rawResponseText = clauseText,
+                                    emotion = activeEmotion,
+                                    personalityMode = activePersonalityMode,
+                                    expressivenessIntensity = activeExpressiveness,
+                                    forKokoroBackend = false,
+                                    forOmniVoiceBackend = true
+                                ).displayedText
+                                if (cleanRecovery.isNotBlank()) {
+                                    turn.bufferedFallbackClauses += cleanRecovery
+                                }
                             }
                             turn.useKokoro && turn.kokoroSession != null -> {
                                 isOmniVoiceTurn = false
@@ -428,6 +465,11 @@ class TextToSpeechEngine(
                             WhiteExpressionMode.ENHANCED_PROSODY
                         }
                         if (isOmniVoiceTurn) {
+                            val isFirstClause = synchronized(streamLock) {
+                                val first = !turn.emittedFirstClause
+                                turn.emittedFirstClause = true
+                                first
+                            }
                             val omniRendered = ExpressiveSpeechRenderer.render(
                                 rawResponseText = clauseText,
                                 emotion = activeEmotion,
@@ -442,11 +484,11 @@ class TextToSpeechEngine(
                                     clauseText = omniRendered.normalizedSpokenText,
                                     emotion = activeEmotion,
                                     personalityMode = activePersonalityMode,
-                                    clauseIndex = 0,
+                                    clauseIndex = if (isFirstClause) 0 else 1,
                                     totalClauses = 2,
                                     profileConfig = config.personalityProfile
                                 )
-                                if (config.personalityProfile.naturalPausesEnabled && cadence.prePauseMs >= EmotionalAudioComposer.MIN_PAUSE_MS) {
+                                if (!isFirstClause && config.personalityProfile.naturalPausesEnabled && cadence.prePauseMs >= EmotionalAudioComposer.MIN_PAUSE_MS) {
                                     directNeuralSession.enqueueSilenceMs(cadence.prePauseMs)
                                 }
                                 directNeuralSession.enqueueClause(cadence.shapedClauseText, cadence.targetVocalRate)
@@ -670,7 +712,8 @@ class TextToSpeechEngine(
         rawText: String,
         utteranceId: String,
         forceLocal: Boolean,
-        voiceOverrideName: String?
+        voiceOverrideName: String?,
+        forceKokoroFallback: Boolean = false
     ): String {
         val rendered = ExpressiveSpeechRenderer.render(
             rawResponseText = rawText,
@@ -719,7 +762,8 @@ class TextToSpeechEngine(
             }
 
             // Primary Next-Gen Adaptive Voice: OmniVoice Vulkan GPU (response-boundary safe)
-            if (!isExplicitAndroidPreview &&
+            if (!forceKokoroFallback &&
+                !isExplicitAndroidPreview &&
                 requestedKokoroProfile == null &&
                 detectedLang == null &&
                 kokoroTts != null &&
@@ -742,20 +786,32 @@ class TextToSpeechEngine(
                     mode = effectiveMode,
                     capabilityProfile = VoiceCapabilityRegistry.OMNIVOICE_ADAPTIVE
                 )
+                var omniStarted = false
                 val omniSession = kokoroTts.openOmniVoiceTurnSession(
                     identityId = config.omniVoiceIdentityId,
                     speed = config.ttsSpeechRate,
                     explicitMode = null,
                     onPlaybackStarted = {
+                        omniStarted = true
                         notifyPlaybackStarted(utteranceId, "ANGELIC (OmniVoice)")
                     }
                 ) { natural ->
-                    mainHandler.post {
-                        if (generation.get() == speechGeneration) {
-                            if (!natural) {
-                                notifyFailure(utteranceId, "ANGELIC synthesis aborted or thermal-blocked")
+                    if (!natural && !omniStarted && generation.get() == speechGeneration) {
+                        executeSpeak(
+                            rawText = rawText,
+                            utteranceId = utteranceId,
+                            forceLocal = forceLocal,
+                            voiceOverrideName = voiceOverrideName,
+                            forceKokoroFallback = true
+                        )
+                    } else {
+                        mainHandler.post {
+                            if (generation.get() == speechGeneration) {
+                                if (!natural) {
+                                    notifyFailure(utteranceId, "ANGELIC synthesis aborted or thermal-blocked")
+                                }
+                                onCompletionListener?.invoke(utteranceId)
                             }
-                            onCompletionListener?.invoke(utteranceId)
                         }
                     }
                 }
@@ -1040,6 +1096,20 @@ class TextToSpeechEngine(
             VoiceOutputProvider.ELEVENLABS -> if (hasKokoro) configured else null
             VoiceOutputProvider.LOCAL_ANDROID -> null
         }
+    }
+
+    override fun supportsFocusPauseResume(): Boolean = synchronized(streamLock) {
+        activeStream?.useOmniVoice == true
+    }
+
+    override fun pauseForTransientFocus(): Boolean =
+        kokoroTts?.pausePlayback() ?: false
+
+    override fun resumeAfterTransientFocus(): Boolean =
+        kokoroTts?.resumePlayback() ?: false
+
+    override fun setTransientDucking(ducked: Boolean) {
+        kokoroTts?.setTransientDucking(ducked)
     }
 
     override fun warmUp() {

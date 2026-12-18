@@ -147,6 +147,9 @@ interface OfflineKokoroTtsPort {
         speed: Float,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): Boolean = speakStreaming(text, profile.speakerId, speed, onCompleted)
+    fun pausePlayback(): Boolean = false
+    fun resumePlayback(): Boolean = false
+    fun setTransientDucking(ducked: Boolean) {}
     fun stop()
     fun unload()
     fun onTrimMemory(level: Int) {}

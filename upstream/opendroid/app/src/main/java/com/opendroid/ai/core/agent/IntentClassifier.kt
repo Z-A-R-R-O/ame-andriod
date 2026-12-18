@@ -35,10 +35,20 @@ class IntentClassifier @Inject constructor(
         if (trimmed.isEmpty()) return false
         val lower = trimmed.lowercase()
 
+        // Conversational memory statements ("Remember my workspace code is LAB-7",
+        // "Please remember I prefer oat milk") are personal memory updates handled
+        // cleanly by conversational MNEMOSYNE ingestion, NOT device UI action plans.
+        if (isConversationalMemoryStatement(lower) &&
+            !AliasResolver.isReadAndRememberRequest(lower) &&
+            classifyComplexity(trimmed) == QueryComplexity.SIMPLE
+        ) {
+            return false
+        }
+
         val forcedActionPatterns = listOf(
             "weather", "search", "search for", "google", "look up", "find",
-            "call", "dial", "ring", "phone",
-            "message", "text", "sms", "whatsapp", "send",
+            "call", "dial", "ring",
+            "sms", "whatsapp", "send",
             "open", "launch",
             "navigate", "directions", "take me to",
             "play", "music", "youtube",
@@ -244,20 +254,20 @@ class IntentClassifier @Inject constructor(
             "pay", "check", "split", "run", "create", "schedule", "list", "read", "write", "delete", "click",
             "type", "scroll", "get", "show", "whatsapp", "call", "sms", "email", "alarm", "timer", "reminder",
             "note", "notes", "calendar", "weather", "news", "flashlight", "flash", "wifi", "bluetooth",
-            "brightness", "volume", "screenshot", "dnd", "mute", "unmute", "remember", "save", "extract",
+            "brightness", "volume", "screenshot", "dnd", "mute", "unmute", "save", "extract",
             "post", "tweet", "social", "campaign"
         )
         private val ACTION_WORD_REGEX = Regex("""\b(${ACTION_WORDS.joinToString("|")})\b""")
         private val CONVERSATIONAL_STARTERS = Regex(
-            """^\s*(what|why|who|where|when|how|explain|tell me|can you explain|do you|are you|hi|hello|hey|good morning|good afternoon|good evening|thanks|thank you)\b"""
+            """^\s*(what|why|who|where|when|how|explain|tell me|can you explain|do you|are you|hi|hello|hey|good morning|good afternoon|good evening|thanks|thank you|give a)\b"""
         )
         private val IMPERATIVE_ACTION_START = Regex(
             """^\s*(please\s+)?(${ACTION_WORDS.joinToString("|")})\b"""
         )
         private val ACTION_WORD_BOUNDARY_CACHE: Map<String, Regex> = listOf(
             "weather", "search", "search for", "google", "look up", "find",
-            "call", "dial", "ring", "phone",
-            "message", "text", "sms", "whatsapp", "send",
+            "call", "dial", "ring",
+            "sms", "whatsapp", "send",
             "open", "launch",
             "navigate", "directions", "take me to",
             "play", "music", "youtube",
@@ -283,5 +293,22 @@ class IntentClassifier @Inject constructor(
             if (markers.isEmpty()) return false
             return markers.any { it != "when" } || !WHEN_QUESTION.containsMatchIn(lowercaseQuery)
         }
+
+        /**
+         * Returns true for personal memory-storage conversational statements such as
+         * "Remember my workspace code is LAB-7" or "Please remember that I take black coffee",
+         * while excluding device screen-capture commands ("remember this screen") and questions
+         * ("what did I remember?").
+         */
+        fun isConversationalMemoryStatement(lowercaseQuery: String): Boolean {
+            val q = lowercaseQuery.trim()
+            if (q.endsWith("?")) return false
+            if (q.contains("screen") || q.contains("to my notes") || q.contains("to notes")) return false
+            return CONVERSATIONAL_MEMORY_REGEX.containsMatchIn(q)
+        }
+
+        private val CONVERSATIONAL_MEMORY_REGEX = Regex(
+            """^\s*(?:(?:hey|hi|ameila|ame|amy)[,\s]+)*(?:please\s+)?remember\s+(?:that\s+|my\s+|i\s+|we\s+|our\s+|this\s*:\s*|[a-z0-9_'"]+\s+(?:is|are|was|will)\b)"""
+        )
     }
 }

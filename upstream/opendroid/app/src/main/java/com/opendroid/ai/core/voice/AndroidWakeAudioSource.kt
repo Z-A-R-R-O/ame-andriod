@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
@@ -25,6 +26,7 @@ import kotlin.math.sqrt
 data class AudioCaptureStats(
     val audioSourceLabel: String = "VOICE_RECOGNITION",
     val noiseSuppressorAttached: Boolean = false,
+    val echoCancelerAttached: Boolean = false,
     val clippedFrames: Long = 0L,
     val seamlessWakeHandoffUsed: Boolean = false,
     val peakAmplitude: Float = 0f,
@@ -43,6 +45,7 @@ class WakeAudioHandoffBridge {
         val sampleRateHz: Int,
         val audioRecord: AudioRecord,
         val noiseSuppressor: NoiseSuppressor?,
+        val echoCanceler: AcousticEchoCanceler? = null,
         val running: AtomicBoolean,
         val threadRef: Thread,
         val chunkSink: AtomicReference<(FloatArray, Int) -> Unit>,
@@ -180,6 +183,7 @@ class AndroidWakeAudioSource(
     private var workerRunningFlag: AtomicBoolean? = null
     private var audioRecord: AudioRecord? = null
     private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
     private var captureThread: Thread? = null
     private var activeSampleRateHz = 16000
     private var activeChunkSink: AtomicReference<(FloatArray, Int) -> Unit>? = null
@@ -226,6 +230,7 @@ class AndroidWakeAudioSource(
             activeSampleRateHz = sampleRateHz
             audioRecord = parked.audioRecord
             noiseSuppressor = parked.noiseSuppressor
+            echoCanceler = parked.echoCanceler
             workerRunningFlag = parked.running
             running.set(true)
             captureThread = parked.threadRef
@@ -233,6 +238,7 @@ class AndroidWakeAudioSource(
             activeErrorSink = parked.errorSink
             captureStats = captureStats.copy(
                 noiseSuppressorAttached = parked.noiseSuppressor != null,
+                echoCancelerAttached = parked.echoCanceler != null,
                 seamlessWakeHandoffUsed = true
             )
             // Deliver the few milliseconds buffered while coordinator transitioned to LISTENING.
@@ -301,9 +307,22 @@ class AndroidWakeAudioSource(
             null
         }
 
+        val aec = if (preferredSourceMode != VoiceInputSourceMode.MIC_UNPROCESSED &&
+            runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+        ) {
+            runCatching {
+                AcousticEchoCanceler.create(record.audioSessionId)?.apply {
+                    enabled = true
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
         return try {
             record.startRecording()
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                runCatching { aec?.release() }
                 runCatching { ns?.release() }
                 runCatching { record.release() }
                 onError("AudioRecord failed to enter recording state")
@@ -312,6 +331,7 @@ class AndroidWakeAudioSource(
             activeSampleRateHz = sampleRateHz
             audioRecord = record
             noiseSuppressor = ns
+            echoCanceler = aec
             val localRunning = AtomicBoolean(true)
             workerRunningFlag = localRunning
             running.set(true)
@@ -322,6 +342,7 @@ class AndroidWakeAudioSource(
             captureStats = AudioCaptureStats(
                 audioSourceLabel = selectedSourceLabel,
                 noiseSuppressorAttached = ns != null,
+                echoCancelerAttached = aec != null,
                 clippedFrames = 0L,
                 seamlessWakeHandoffUsed = false
             )
@@ -387,6 +408,7 @@ class AndroidWakeAudioSource(
             true
         } catch (e: SecurityException) {
             running.set(false)
+            runCatching { aec?.release() }
             runCatching { ns?.release() }
             runCatching { record.release() }
             onError("Microphone permission denied")
@@ -412,10 +434,12 @@ class AndroidWakeAudioSource(
             return
         }
         val ns = noiseSuppressor
+        val aec = echoCanceler
         val parked = WakeAudioHandoffBridge.ParkedCapture(
             sampleRateHz = activeSampleRateHz,
             audioRecord = record,
             noiseSuppressor = ns,
+            echoCanceler = aec,
             running = sharedRun,
             threadRef = thread,
             chunkSink = sinkRef,
@@ -424,6 +448,7 @@ class AndroidWakeAudioSource(
             cleanupCallback = {
                 sharedRun.set(false)
                 running.set(false)
+                runCatching { aec?.release() }
                 runCatching { ns?.release() }
                 runCatching { record.stop() }
                 runCatching { record.release() }
@@ -436,6 +461,7 @@ class AndroidWakeAudioSource(
         // while keeping bridge watchdog ownership to force-close within 180 ms if unclaimed.
         audioRecord = null
         noiseSuppressor = null
+        echoCanceler = null
         captureThread = null
         workerRunningFlag = null
         activeChunkSink = null
@@ -457,6 +483,11 @@ class AndroidWakeAudioSource(
         workerRunningFlag?.set(false)
         workerRunningFlag = null
         running.set(false)
+        val aec = echoCanceler
+        echoCanceler = null
+        if (aec != null) {
+            runCatching { aec.release() }
+        }
         val ns = noiseSuppressor
         noiseSuppressor = null
         if (ns != null) {
@@ -483,6 +514,7 @@ class AndroidWakeAudioSource(
             workerRunningFlag?.set(false)
             workerRunningFlag = null
             running.set(false)
+            runCatching { echoCanceler?.release() }
             runCatching { noiseSuppressor?.release() }
             runCatching { oldRecord.stop() }
             runCatching { oldRecord.release() }
@@ -491,6 +523,7 @@ class AndroidWakeAudioSource(
                 runCatching { oldThread.join(STOP_JOIN_TIMEOUT_MS) }
             }
         }
+        echoCanceler = null
         noiseSuppressor = null
         audioRecord = null
         captureThread = null

@@ -645,7 +645,14 @@ class MnemosyneUltraEngine @Inject constructor(
                     supersedeSameKey = true
                 )
             }
-            lower.contains("my favorite") || lower.contains("i prefer") || lower.contains("call me ") || lower.contains("remember that") || lower.contains("i always ") -> {
+            lower.contains("my favorite") ||
+                lower.contains("i prefer") ||
+                lower.contains("call me ") ||
+                lower.contains("remember that") ||
+                lower.contains("remember my ") ||
+                lower.startsWith("remember ") ||
+                lower.startsWith("please remember ") ||
+                lower.contains("i always ") -> {
                 val key = extractTopicKey(lower)
                 recordMemory(
                     category = MnemosyneCategory.PREFERENCE,

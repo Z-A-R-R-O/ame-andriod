@@ -110,6 +110,20 @@ class LiteRTLMProvider @Inject constructor(
     /** Closes the cached engine, whichever model it holds, once its session ends. */
     suspend fun releaseEngine() = engineHost.close()
 
+    /** Safely pre-loads the active on-device LiteRT model into resident RAM if already downloaded. */
+    suspend fun prewarmIfConfigured(): Boolean = withContext(Dispatchers.IO) {
+        val modelId = settingsRepository.llmConfig.first().selectedModelFor(name)
+        val spec = modelRepository.get().resolveLiteRTSpec(modelId) ?: return@withContext false
+        val modelPath = getModelFilePath(spec)
+        if (engineHost.holds(modelPath)) return@withContext true
+        runCatching {
+            checkSdkCompatibility(spec)
+            checkModelReady(modelPath, spec)
+            engineHost.prewarm(modelPath, spec)
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * Deletes a downloaded model to free storage.
      */
@@ -359,21 +373,33 @@ class LiteRTLMProvider @Inject constructor(
          * avoiding `litertlm-android`'s Flow wrapper calling binary-incompatible `SendChannel.close$default`.
          */
         override fun textChunks(prompt: String): Flow<String> = callbackFlow {
+            val bpeDecoder = Gpt2BpeStreamDecoder()
             val callback = object : MessageCallback {
                 override fun onMessage(message: Message) {
-                    val delta = message.contents.contents
+                    val rawDelta = message.contents.contents
                         .filterIsInstance<Content.Text>()
                         .joinToString("") { it.text }
-                    if (delta.isNotEmpty()) {
-                        trySend(delta)
+                    if (rawDelta.isNotEmpty()) {
+                        val delta = bpeDecoder.decodeChunk(rawDelta)
+                        if (delta.isNotEmpty()) {
+                            trySend(delta)
+                        }
                     }
                 }
 
                 override fun onDone() {
+                    val tail = bpeDecoder.flush()
+                    if (tail.isNotEmpty()) {
+                        trySend(tail)
+                    }
                     close()
                 }
 
                 override fun onError(throwable: Throwable) {
+                    val tail = bpeDecoder.flush()
+                    if (tail.isNotEmpty()) {
+                        trySend(tail)
+                    }
                     close(throwable)
                 }
             }

@@ -17,10 +17,14 @@ object BloomUltraPersonalityEngine {
     const val MARKER = "[$VERSION]"
 
     private val EXPRESSIVE_VOCAB_LIST =
-        "Heeyyy, Hiiii, Awwww, Ohhh, Hmmmm, Waittt, Yesssss, Thank youuuu, Hehehe, Zarrooo"
+        "Heeyyy, Heyyyyyyy, Zarrooooo, Awwwwww, Thank youuuu, Hehehe, Hahahaha, Yesssssss, Reallyyyy, Ohhhhh, Hmmmm, Goodnightttt"
 
     private val STOCK_OPENER_REGEX = Regex(
         """^(?:Certainly!?|Sure thing!?|Of course!?|Absolutely!?|As an AI(?: language model| assistant)?(?: created by [^.!\n]+)?[,.]?|I'm (?:just )?an AI[^.!\n]*[.!]?)\s+""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TRAILING_STOCK_OFFER_REGEX = Regex(
+        """\s*(?:How (?:can|may) I (?:help|assist) you(?: today)?\??|Let me know if you need anything else[!.]?)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -153,6 +157,11 @@ object BloomUltraPersonalityEngine {
         if (openerMatch != null && openerMatch.range.last + 1 < cleaned.length - 8) {
             cleaned = cleaned.removeRange(openerMatch.range).trimStart()
                 .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+        // Strip robotic trailing customer-support filler when real conversational content precedes it
+        val trailingMatch = TRAILING_STOCK_OFFER_REGEX.find(cleaned)
+        if (trailingMatch != null && trailingMatch.range.first >= 16) {
+            cleaned = cleaned.removeRange(trailingMatch.range).trimEnd()
         }
         // Avoid repetitive consecutive-turn greetings when substantive text follows
         if (!previousAssistantText.isNullOrBlank() && REPEATED_GREETING_OPENER_REGEX.containsMatchIn(previousAssistantText.trim())) {

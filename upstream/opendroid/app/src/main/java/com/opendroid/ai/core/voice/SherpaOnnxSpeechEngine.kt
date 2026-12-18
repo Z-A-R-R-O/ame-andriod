@@ -38,9 +38,12 @@ class SherpaSileroVad(
     override var isInitialized: Boolean = false
         private set
 
+    override val internalSilenceMs: Int
+        get() = (configuredMinSilenceSec * 1000f).toInt()
+
     override fun configure(minSilenceDurationSec: Float, speechThreshold: Float) {
         synchronized(lock) {
-            val clampedSilence = minSilenceDurationSec.coerceIn(0.32f, 1.50f)
+            val clampedSilence = minSilenceDurationSec.coerceIn(0.22f, 1.50f)
             val clampedThreshold = speechThreshold.coerceIn(0.22f, 0.75f)
             if (kotlin.math.abs(configuredMinSilenceSec - clampedSilence) > 0.02f ||
                 kotlin.math.abs(configuredThreshold - clampedThreshold) > 0.02f
@@ -136,7 +139,7 @@ class SherpaSileroVad(
     }
 
     companion object {
-        const val DEFAULT_MIN_SILENCE_SEC = 0.55f
+        const val DEFAULT_MIN_SILENCE_SEC = 0.42f
         const val DEFAULT_SPEECH_THRESHOLD = 0.36f
     }
 }

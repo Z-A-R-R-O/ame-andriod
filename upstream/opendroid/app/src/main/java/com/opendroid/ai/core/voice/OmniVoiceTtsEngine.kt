@@ -62,6 +62,7 @@ class OmniVoiceTtsEngine(
 ) : OfflineKokoroTtsPort {
 
     private val engineLock = Any()
+    private val nativeExecLock = Any()
     private val streamLock = Any()
 
     @Volatile
@@ -99,6 +100,8 @@ class OmniVoiceTtsEngine(
 
     private val playbackGeneration = AtomicLong(0L)
     private val isSynthesizing = AtomicBoolean(false)
+    private val pausedByFocus = AtomicBoolean(false)
+    private val pauseLock = Object()
 
     @Volatile
     private var activeTrack: AudioTrack? = null
@@ -363,9 +366,51 @@ class OmniVoiceTtsEngine(
      * 1. Flushes & releases active [AudioTrack] FIRST (< 15 ms audible silence).
      * 2. Signals native `cancel_requested` so `maskgit_generate` terminates on next step boundary.
      */
+    override fun pausePlayback(): Boolean {
+        val hasSession = synchronized(streamLock) { activeSession != null || activeTrack != null }
+        if (!hasSession) return false
+        pausedByFocus.set(true)
+        synchronized(streamLock) {
+            activeTrack?.let { tr ->
+                runCatching {
+                    if (tr.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        tr.pause()
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    override fun resumePlayback(): Boolean {
+        val hasSession = synchronized(streamLock) { activeSession != null || activeTrack != null }
+        pausedByFocus.set(false)
+        synchronized(streamLock) {
+            activeTrack?.let { tr ->
+                runCatching {
+                    if (hasSession && tr.state == AudioTrack.STATE_INITIALIZED) {
+                        tr.play()
+                    }
+                }
+            }
+        }
+        synchronized(pauseLock) { pauseLock.notifyAll() }
+        return hasSession
+    }
+
+    override fun setTransientDucking(ducked: Boolean) {
+        synchronized(streamLock) {
+            activeTrack?.let { tr ->
+                runCatching { tr.setVolume(if (ducked) 0.25f else 1.0f) }
+            }
+        }
+    }
+
     override fun stop() {
         val stopStartNs = System.nanoTime()
         playbackGeneration.incrementAndGet()
+        pausedByFocus.set(false)
+        synchronized(pauseLock) { pauseLock.notifyAll() }
         synchronized(streamLock) {
             activeSession?.signalStopWithoutCallback()
             activeSession = null
@@ -505,21 +550,27 @@ class OmniVoiceTtsEngine(
         _engineState.value = OmniVoiceEngineState.SYNTHESIZING
         val t0 = elapsedMsClock()
         val rawSamples = try {
-            nativePort.synthesize(
-                handle = handle,
-                text = normalizedText,
-                lang = "en",
-                instruct = if (cachedRef != null) "" else profile.instructHint,
-                refTokens = cachedRef?.tokens,
-                refT = cachedRef?.refT ?: 0,
-                refText = cachedRef?.refText,
-                steps = decision.steps,
-                guidanceScale = decision.guidanceScale,
-                cfgScheduleMode = decision.cfgScheduleMode.nativeCode,
-                seed = seedOverride ?: profile.generationSeed,
-                denoise = cachedRef != null,
-                tOverride = 0
-            )
+            synchronized(nativeExecLock) {
+                if (nativeHandle != handle || handle == 0L || cancelCheck()) {
+                    null
+                } else {
+                    nativePort.synthesize(
+                        handle = handle,
+                        text = normalizedText,
+                        lang = "en",
+                        instruct = if (cachedRef != null) "" else profile.instructHint,
+                        refTokens = cachedRef?.tokens,
+                        refT = cachedRef?.refT ?: 0,
+                        refText = cachedRef?.refText,
+                        steps = decision.steps,
+                        guidanceScale = decision.guidanceScale,
+                        cfgScheduleMode = decision.cfgScheduleMode.nativeCode,
+                        seed = seedOverride ?: profile.generationSeed,
+                        denoise = cachedRef != null,
+                        tOverride = 0
+                    )
+                }
+            }
         } finally {
             isSynthesizing.set(false)
             _engineState.value = if (nativeHandle != 0L) OmniVoiceEngineState.READY else OmniVoiceEngineState.UNLOADED
@@ -582,8 +633,13 @@ class OmniVoiceTtsEngine(
         if (!ensureInitializedLocked(decodeOnly = false)) return@synchronized null
         val h = nativeHandle
         if (h == 0L) return@synchronized null
-        val k = nativePort.numCodebooks(h).coerceAtLeast(RvqCodecUtils.DEFAULT_NUM_CODEBOOKS)
-        val tokens = nativePort.extractVoiceRef(h, pcm24k) ?: return@synchronized null
+        val (k, tokens) = synchronized(nativeExecLock) {
+            if (nativeHandle != h) return@synchronized (0 to null)
+            val codebooks = nativePort.numCodebooks(h).coerceAtLeast(RvqCodecUtils.DEFAULT_NUM_CODEBOOKS)
+            val refs = nativePort.extractVoiceRef(h, pcm24k)
+            codebooks to refs
+        }
+        if (tokens == null || k <= 0) return@synchronized null
         val refT = tokens.size / k
         if (refT <= 0) return@synchronized null
         identityManager.saveValidatedReference(
@@ -632,13 +688,15 @@ class OmniVoiceTtsEngine(
         val vkCache = voiceModelManager.vkPipelineCacheFile()
         vkCache.parentFile?.mkdirs()
         val t0 = elapsedMsClock()
-        val h = nativePort.init(
-            modelPath = modelFile.absolutePath,
-            codecPath = tokFile.absolutePath,
-            device = "Vulkan0",
-            decodeOnly = decodeOnly,
-            vkCachePath = vkCache.absolutePath
-        )
+        val h = synchronized(nativeExecLock) {
+            nativePort.init(
+                modelPath = modelFile.absolutePath,
+                codecPath = tokFile.absolutePath,
+                device = "Vulkan0",
+                decodeOnly = decodeOnly,
+                vkCachePath = vkCache.absolutePath
+            )
+        }
         val elapsed = (elapsedMsClock() - t0).coerceAtLeast(1L)
         if (h == 0L) {
             Log.e(TAG, "OmniVoice init failed: ${nativePort.lastError()}")
@@ -662,7 +720,10 @@ class OmniVoiceTtsEngine(
         loadedDecodeOnly = true
         loadDurationMsInternal = 0L
         if (h != 0L) {
-            runCatching { nativePort.free(h) }
+            runCatching { nativePort.cancel(h) }
+            synchronized(nativeExecLock) {
+                runCatching { nativePort.free(h) }
+            }
         }
         if (_engineState.value != OmniVoiceEngineState.THERMAL_PAUSED) {
             _engineState.value = OmniVoiceEngineState.UNLOADED
@@ -975,6 +1036,20 @@ class OmniVoiceTtsEngine(
             }
         }
 
+        private fun waitWhilePausedIfActive(): Boolean {
+            if (!pausedByFocus.get()) return true
+            synchronized(pauseLock) {
+                while (pausedByFocus.get() && !stopped.get() && playbackGeneration.get() == sessionGen) {
+                    try {
+                        pauseLock.wait(250L)
+                    } catch (_: InterruptedException) {
+                        return false
+                    }
+                }
+            }
+            return !stopped.get() && playbackGeneration.get() == sessionGen
+        }
+
         private fun writeRemainingSafely(
             track: AudioTrack,
             samples: FloatArray,
@@ -984,6 +1059,7 @@ class OmniVoiceTtsEngine(
             var pos = offset
             val chunkStep = 2048
             while (pos < samples.size && !stopped.get() && playbackGeneration.get() == sessionGen) {
+                if (!waitWhilePausedIfActive()) return writtenTotal
                 val len = minOf(chunkStep, samples.size - pos)
                 val res = try {
                     track.write(samples, pos, len, AudioTrack.WRITE_BLOCKING)
@@ -1101,7 +1177,7 @@ class OmniVoiceTtsEngine(
     companion object {
         private const val TAG = "OmniVoiceTtsEngine"
         const val DEFAULT_SAMPLE_RATE_HZ = 24_000
-        private const val INITIAL_PREFILL_MS = 60
+        private const val INITIAL_PREFILL_MS = 45
         private const val TAIL_CUSHION_MS = 45
         private const val SPEECH_SILENCE_THRESHOLD = 0.008f
         private const val MAX_CLAUSE_QUEUE = 32

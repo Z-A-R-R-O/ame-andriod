@@ -170,7 +170,10 @@ class VoicePipelineTracer(
         publishLocked()
     }
 
-    fun markPromptBuildStart() = synchronized(lock) {
+    fun markPromptBuildStart(isVoiceTurn: Boolean = false) = synchronized(lock) {
+        if (!isVoiceTurn && (activeTurnId == 0L || aiSubmitNs > 0L || promptBuildStartNs > 0L)) {
+            beginTurn(fromWake = false)
+        }
         if (promptBuildStartNs == 0L) {
             promptBuildStartNs = nanoClock()
         }
@@ -201,8 +204,6 @@ class VoicePipelineTracer(
         providerConnectDoneNs = 0L
         firstAiTokenNs = 0L
         firstSpeakableClauseNs = 0L
-        ttsInitStartNs = 0L
-        ttsInitDoneNs = 0L
         ttsSynthStartNs = 0L
         firstGeneratedAudioNs = 0L
         cachedReactionPlaybackNs = 0L
@@ -213,6 +214,7 @@ class VoicePipelineTracer(
         underrunCount.set(0)
         maxInterClauseGapMs = 0L
         clauseCount = 0
+        publishLocked()
     }
 
     fun markFirstAiToken() = synchronized(lock) {
@@ -321,7 +323,9 @@ class VoicePipelineTracer(
         }
     }
 
-    fun snapshot(): VoiceLatencySnapshot? = _latestSnapshot.value
+    fun snapshot(): VoiceLatencySnapshot? = synchronized(lock) {
+        if (activeTurnId == 0L && _latestSnapshot.value == null) null else publishLocked()
+    }
 
     private fun deltaMs(startNs: Long, endNs: Long): Long? =
         if (startNs > 0L && endNs >= startNs) (endNs - startNs) / 1_000_000L else null

@@ -43,20 +43,20 @@ enum class SpeechRecognitionQualityProfile(
 ) {
     FAST(
         label = "Fast",
-        summary = "Snappiest response (~420 ms endpointing, 4 CPU threads).",
-        endpointSilenceSeconds = 0.42f,
+        summary = "Snappiest response (~300 ms endpointing, 4 CPU threads).",
+        endpointSilenceSeconds = 0.30f,
         whisperThreads = 4
     ),
     BALANCED(
         label = "Balanced",
-        summary = "Natural pause tolerance (~550 ms endpointing, 4 CPU threads).",
-        endpointSilenceSeconds = 0.55f,
+        summary = "Natural pause tolerance (~420 ms endpointing, 4 CPU threads).",
+        endpointSilenceSeconds = 0.42f,
         whisperThreads = 4
     ),
     ACCURATE(
         label = "Accurate",
-        summary = "Generous thinking pause (~780 ms endpointing, 6 threads for multilingual speech).",
-        endpointSilenceSeconds = 0.78f,
+        summary = "Generous thinking pause (~650 ms endpointing, 6 threads for multilingual speech).",
+        endpointSilenceSeconds = 0.65f,
         whisperThreads = 6
     )
 }
@@ -482,6 +482,7 @@ interface SpeechRecognitionProvider {
  */
 interface VadPort {
     val isInitialized: Boolean
+    val internalSilenceMs: Int get() = 0
     fun configure(minSilenceDurationSec: Float = 0.55f, speechThreshold: Float = 0.42f) {}
     fun initialize(): Result<Unit>
     fun acceptWaveform(samples: FloatArray)

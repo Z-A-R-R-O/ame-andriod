@@ -220,6 +220,16 @@ class RoutedNeuralTtsEngine(
         return true
     }
 
+    override fun pausePlayback(): Boolean =
+        omniVoiceEngine?.pausePlayback() ?: false
+
+    override fun resumePlayback(): Boolean =
+        omniVoiceEngine?.resumePlayback() ?: false
+
+    override fun setTransientDucking(ducked: Boolean) {
+        omniVoiceEngine?.setTransientDucking(ducked)
+    }
+
     override fun stop() {
         omniVoiceEngine?.stop()
         liteRtEngine.stop()

@@ -29,6 +29,10 @@ class RoutedSpeechRecognitionEngine(
     private val _lastTranscriptResult = MutableStateFlow<SpeechTranscriptResult?>(null)
     val lastTranscriptResult: StateFlow<SpeechTranscriptResult?> = _lastTranscriptResult.asStateFlow()
 
+    override fun prewarm() {
+        (localProvider as? LocalWhisperSpeechProvider)?.prewarmStreamingCompanion()
+    }
+
     override fun acceptWakePreRoll(pcm16k: FloatArray?) {
         lock.lock()
         try {

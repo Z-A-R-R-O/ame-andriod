@@ -56,9 +56,13 @@ class OpenDroidApp : Application() {
     @Volatile
     private var cachedDeviceMetadata: DeviceMetadata? = null
 
-    // The cached LiteRT engine keeps its whole model mapped; drop it when it is not needed.
+    // Keep the cached LiteRT engine warm across alternating cloud/offline turns; unload after
+    // 120s continuously off on-device modes or immediately on OS memory pressure.
     private val engineReleaseMonitor by lazy {
-        OnDeviceEngineReleaseMonitor(appScope) { liteRTProvider.get().releaseEngine() }
+        OnDeviceEngineReleaseMonitor(
+            scope = appScope,
+            releaseDelayMs = 120_000L
+        ) { liteRTProvider.get().releaseEngine() }
     }
 
     override fun onCreate() {
@@ -83,7 +87,19 @@ class OpenDroidApp : Application() {
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to collapse duplicate routine memories", e)
             }
-            engineReleaseMonitor.watch(settingsRepository.get().llmConfig.map { it.activeProvider })
+            engineReleaseMonitor.watch(
+                settingsRepository.get().llmConfig.map { cfg ->
+                    val usesOnDevicePool = cfg.modelExecutionMode in setOf(
+                        com.opendroid.ai.core.cognition.ModelExecutionMode.SMART_AUTO,
+                        com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
+                        com.opendroid.ai.core.cognition.ModelExecutionMode.PARALLEL,
+                        com.opendroid.ai.core.cognition.ModelExecutionMode.COUNCIL,
+                        com.opendroid.ai.core.cognition.ModelExecutionMode.RACE,
+                        com.opendroid.ai.core.cognition.ModelExecutionMode.FAILOVER
+                    )
+                    if (usesOnDevicePool) "LiteRT-LM (On-device)" else cfg.activeProvider
+                }
+            )
         }
     }
 
