@@ -54,6 +54,7 @@ import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
 import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
 import com.opendroid.ai.core.aora.AoraState
+import com.opendroid.ai.ui.lovq.EdgeStudioSection
 import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroModelSpec
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
@@ -739,10 +740,14 @@ fun SettingsScreen(
 
             if (selectedCategory == SettingsCategory.APPEARANCE) {
                 item {
+                    val aoraExp by viewModel.aoraExperience.collectAsState()
+                    LaunchedEffect(Unit) {
+                        viewModel.refreshAoraHardwareReport()
+                    }
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
                         AmeSwitchRow(
                             title = if (config.isDarkMode) "Dark Appearance" else "Light Appearance",
-                            subtitle = "Soft neutral surfaces calibrated for comfortable day and night readability.",
+                            subtitle = "MONO 08 neutral surfaces calibrated for comfortable day and night readability.",
                             checked = config.isDarkMode,
                             onCheckedChange = { viewModel.updateDarkMode(it) }
                         )
@@ -753,6 +758,15 @@ fun SettingsScreen(
                             color = TextSecondary
                         )
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    EdgeStudioSection(
+                        config = config.aoraEdgeConfig,
+                        overlayPermitted = aoraExp.overlayPermitted,
+                        lovqController = viewModel.lovqController,
+                        assetStore = viewModel.lovqAssetStore,
+                        onConfigChange = { viewModel.updateAoraEdgeConfig(it) },
+                        onResetDefaults = { viewModel.resetAoraEdgeConfig() }
+                    )
                 }
             }
 

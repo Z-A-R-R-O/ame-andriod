@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -380,60 +381,77 @@ fun MainDashboard(
 
     Scaffold(
         bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AppTheme.colors.background)
+            ) {
                 HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = AppTheme.colors.borderColor.copy(alpha = 0.7f)
+                    thickness = 0.75.dp,
+                    color = AppTheme.colors.borderColor.copy(alpha = 0.75f)
                 )
-                NavigationBar(
-                    containerColor = AppTheme.colors.surface,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                    tonalElevation = 0.dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(54.dp)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                tabs.forEach { tab ->
-                    val isSelected = currentTab == tab
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected && !reducedMotion) 1.08f else 1.0f,
-                        animationSpec = if (reducedMotion) {
-                            tween(0)
-                        } else {
-                            spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        },
-                        label = "tabIconScale"
-                    )
-                    NavigationBarItem(
-                        selected = isSelected,
-                        onClick = { currentTab = tab },
-                        icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.title,
-                                modifier = Modifier.scale(iconScale),
-                                tint = if (isSelected) AppTheme.colors.accentPrimary else AppTheme.colors.textSecondary
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = tab.title,
-                                fontSize = 11.sp,
-                                color = if (isSelected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = AppTheme.colors.accentSoft,
-                            selectedIconColor = AppTheme.colors.accentPrimary,
-                            unselectedIconColor = AppTheme.colors.textSecondary,
-                            selectedTextColor = AppTheme.colors.textPrimary,
-                            unselectedTextColor = AppTheme.colors.textSecondary
+                    tabs.forEach { tab ->
+                        val isSelected = currentTab == tab
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected && !reducedMotion) 1.08f else 1.0f,
+                            animationSpec = if (reducedMotion) {
+                                tween(0)
+                            } else {
+                                spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            },
+                            label = "tabIconScale"
                         )
-                    )
+                        IconButton(
+                            onClick = { currentTab = tab },
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .background(
+                                                brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                                    colors = listOf(
+                                                        AppTheme.colors.textPrimary.copy(alpha = 0.24f),
+                                                        Color.Transparent
+                                                    )
+                                                ),
+                                                shape = androidx.compose.foundation.shape.CircleShape
+                                            )
+                                    )
+                                }
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.title,
+                                    modifier = Modifier
+                                        .size(23.dp)
+                                        .scale(iconScale),
+                                    tint = if (isSelected) {
+                                        AppTheme.colors.textPrimary
+                                    } else {
+                                        AppTheme.colors.textSecondary.copy(alpha = 0.72f)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
-            }
             }
         },
         containerColor = AppTheme.colors.background

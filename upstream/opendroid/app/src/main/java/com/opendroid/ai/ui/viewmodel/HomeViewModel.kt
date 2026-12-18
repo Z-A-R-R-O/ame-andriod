@@ -5,9 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opendroid.ai.core.agent.AgentLoop
 import com.opendroid.ai.core.agent.AgentState
+import com.opendroid.ai.core.aora.AoraExperienceController
+import com.opendroid.ai.core.aora.AoraExperienceState
+import com.opendroid.ai.core.lovq.LovqSharedController
 import com.opendroid.ai.core.security.ProfileStoreResult
 import com.opendroid.ai.core.security.UserProfileStore
 import com.opendroid.ai.core.service.OpenDroidService
+import com.opendroid.ai.ui.lovq.LovqAssetStore
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionSnapshot
 import com.opendroid.ai.core.voice.AudioSessionState
@@ -41,11 +45,16 @@ class HomeViewModel @Inject constructor(
     private val userProfileStore: UserProfileStore,
     private val speechModelManager: SpeechModelManager,
     private val agentLoop: AgentLoop,
-    private val conversationRepository: ConversationRepository
+    private val conversationRepository: ConversationRepository,
+    val lovqController: LovqSharedController,
+    val lovqAssetStore: LovqAssetStore,
+    private val aoraExperienceController: AoraExperienceController
 ) : ViewModel() {
 
     val audioSnapshot: StateFlow<AudioSessionSnapshot> = audioSessionCoordinator.snapshot
+    val experienceState: StateFlow<AoraExperienceState> = aoraExperienceController.experience
     val micRmsLevel: StateFlow<Float> = audioSessionCoordinator.micRmsLevel
+    val playbackRmsLevel: StateFlow<Float> = audioSessionCoordinator.playbackRmsLevel
     val agentState: StateFlow<AgentState> = agentLoop.agentState
     val speechModelAvailability: StateFlow<Map<SpeechModelId, SpeechModelAvailability>> =
         speechModelManager.availability

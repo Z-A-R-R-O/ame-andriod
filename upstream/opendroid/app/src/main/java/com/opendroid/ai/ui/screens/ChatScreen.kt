@@ -275,16 +275,18 @@ fun ChatScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = if (llmConfig.continuousConversationEnabled) AccentCyan else TextSecondary
                         ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         modifier = Modifier
                             .height(26.dp)
-                            .padding(end = 4.dp)
+                            .padding(end = 3.dp)
                     ) {
                         Text(
                             text = if (llmConfig.continuousConversationEnabled) "LIVE" else "PTT",
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     OutlinedButton(
@@ -296,10 +298,10 @@ fun ChatScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = if (voiceMuted) TextSecondary else TextPrimary
                         ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         modifier = Modifier
                             .height(26.dp)
-                            .padding(end = 4.dp)
+                            .padding(end = 3.dp)
                     ) {
                         Text(
                             text = when {
@@ -310,7 +312,9 @@ fun ChatScreen(
                             },
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     val autoMode = llmConfig.resolvedAutoMode()
@@ -323,8 +327,8 @@ fun ChatScreen(
                         onClick = { viewModel.cycleAutoMode() },
                         border = BorderStroke(1.dp, chipColor.copy(alpha = 0.6f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = chipColor),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
                     ) {
                         Text(
                             text = when (autoMode) {
@@ -332,24 +336,28 @@ fun ChatScreen(
                                 AutoMode.AUTO -> "AUTO"
                                 AutoMode.YOLO -> "YOLO"
                             },
-                            fontSize = 10.sp,
+                            fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    IconButton(onClick = { viewModel.newChat() }) {
+                    IconButton(onClick = { viewModel.newChat() }, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "New chat",
-                            tint = TextSecondary
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Box {
-                        IconButton(onClick = { showChatMenu = true }) {
+                        IconButton(onClick = { showChatMenu = true }, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 imageVector = Icons.Default.Forum,
                                 contentDescription = "Chats",
-                                tint = TextSecondary
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         DropdownMenu(
@@ -441,14 +449,17 @@ fun ChatScreen(
                             }
                         }
                     }
-                    TextButton(onClick = { viewModel.clearChat() }) {
-                        Text("Clear", color = TextSecondary, fontSize = 12.sp)
+                    TextButton(
+                        onClick = { viewModel.clearChat() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Clear", color = TextSecondary, fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkBackground)
             )
         },
-        containerColor = DarkBackground,
+        containerColor = if (AppTheme.colors.isDark) Color(0xFF000000) else DarkBackground,
         modifier = modifier
     ) { padding ->
         Box(
@@ -767,11 +778,9 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp, max = 112.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(CardBackground)
-                                .border(0.75.dp, BorderColor.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
-                                .padding(horizontal = 14.dp),
+                                .heightIn(min = 44.dp, max = 104.dp)
+                                .border(0.75.dp, Color.Transparent)
+                                .padding(horizontal = 4.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (isListening) {
@@ -792,7 +801,15 @@ fun ChatScreen(
                                         voiceError = null
                                         viewModel.clearVoiceError()
                                     },
-                                    placeholder = { Text("Ask Ameila anything...", color = TextSecondary, fontSize = 14.sp) },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                    placeholder = {
+                                        Text(
+                                            text = "Ask Ame anything...",
+                                            color = TextSecondary,
+                                            fontSize = 14.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    },
                                     colors = TextFieldDefaults.colors(
                                         focusedContainerColor = Color.Transparent,
                                         unfocusedContainerColor = Color.Transparent,
@@ -957,17 +974,6 @@ fun ChatBubble(
 ) {
     val isAgent = message.sender == ChatMessage.Sender.AGENT
     val alignment = if (isAgent) Alignment.Start else Alignment.End
-    val bubbleColor = if (isAgent) {
-        CardBackground
-    } else {
-        if (AppTheme.colors.isDark) Color(0xFF182130) else Color(0xFFEAF2FF)
-    }
-    val bubbleShape = RoundedCornerShape(
-        topStart = 18.dp,
-        topEnd = 18.dp,
-        bottomStart = if (isAgent) 6.dp else 18.dp,
-        bottomEnd = if (isAgent) 18.dp else 6.dp
-    )
     val textColor = TextPrimary
     val timeFormat = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
 
@@ -1015,18 +1021,19 @@ fun ChatBubble(
             }
             Column(
                 modifier = Modifier
-                    .widthIn(max = 296.dp)
-                    .clip(bubbleShape)
-                    .background(bubbleColor)
-                    .then(
-                        if (isAgent) {
-                            Modifier.border(0.5.dp, BorderColor.copy(alpha = 0.65f), bubbleShape)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .widthIn(max = 312.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
+                val timeStr = timeFormat.format(Date(message.timestamp))
+                Text(
+                    text = if (isAgent) "AME >" else "$timeStr · ZARRO >",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = if (isAgent) 12.sp else 10.sp,
+                    color = if (isAgent) TextPrimary else TextSecondary,
+                    modifier = Modifier
+                        .align(if (isAgent) Alignment.Start else Alignment.End)
+                        .padding(bottom = 4.dp)
+                )
                 val clipboardManager = LocalClipboardManager.current
                 val renderedText = if (isAgent) {
                     AmeMarkdown.parse(
@@ -1039,9 +1046,9 @@ fun ChatBubble(
                 }
                 Text(
                     text = renderedText,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     color = textColor,
-                    lineHeight = 20.sp
+                    lineHeight = 21.sp
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -1058,7 +1065,9 @@ fun ChatBubble(
                             color = TextSecondary.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 8.dp)
                         )
                     } else {
                         Spacer(modifier = Modifier.width(1.dp))
@@ -1115,6 +1124,8 @@ fun ChatBubble(
                                         "Speak"
                                     },
                                     fontSize = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = if (isActiveForMessage) AccentCyan else TextSecondary.copy(alpha = 0.85f)
                                 )
                             }
@@ -1192,18 +1203,20 @@ fun ThinkingBubble() {
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.Start
     ) {
-        Column(
-            modifier = Modifier
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 16.dp))
-                .background(CardBackground)
-                .border(1.dp, BorderColor, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 16.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(TextPrimary.copy(alpha = dot1)))
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(TextPrimary.copy(alpha = dot2)))
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(TextPrimary.copy(alpha = dot3)))
-            }
+        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
+            Text(
+                text = "AME >",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                color = TextPrimary,
+                modifier = Modifier.padding(bottom = 5.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .width(7.dp)
+                    .height(13.dp)
+                    .background(TextPrimary.copy(alpha = dot1))
+            )
         }
     }
 }

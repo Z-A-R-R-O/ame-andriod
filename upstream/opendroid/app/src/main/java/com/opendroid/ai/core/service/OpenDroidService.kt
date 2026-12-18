@@ -251,6 +251,7 @@ class OpenDroidService : Service() {
         unregisterPowerAndLockReceiver()
         unregisterAoraTelemetryReceiver()
         AoraSentinelService.stop(this)
+        runCatching { stopService(Intent(this, com.opendroid.ai.core.aora.AoraEdgeOverlayService::class.java)) }
         serviceScope.cancel()
         audioSessionCoordinator.onServiceDestroyed()
         if (!foregroundStarted) return
@@ -302,6 +303,16 @@ class OpenDroidService : Service() {
         }
 
         val sentinelPssMb = AoraProcessBridge.querySentinelProcessPssMb(this)
+        val overlayOk = AoraHardwareCapabilityAudit.canDrawOverlays(this)
+        if (overlayOk && config.aoraEdgeConfig.enabled) {
+            runCatching {
+                startService(Intent(this, com.opendroid.ai.core.aora.AoraEdgeOverlayService::class.java))
+            }
+        } else {
+            runCatching {
+                stopService(Intent(this, com.opendroid.ai.core.aora.AoraEdgeOverlayService::class.java))
+            }
+        }
         audioSessionCoordinator.updateAoraEnvironmentState(
             isolatedSentinelEnabled = useIsolated,
             isolatedSentinelRunning = sentinelRunningReported,

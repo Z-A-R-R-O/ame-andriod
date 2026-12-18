@@ -11,6 +11,9 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import com.opendroid.ai.core.voice.AudioSessionSnapshot
+import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.ThermalTelemetrySnapshot
 import com.opendroid.ai.core.voice.ThermalZone
 import kotlinx.serialization.Serializable
@@ -490,5 +493,130 @@ object AoraHardwareCapabilityAudit {
     fun isSensitiveActionBlockedWhileLocked(context: Context): Boolean {
         val km = context.getSystemService(KeyguardManager::class.java) ?: return false
         return km.isKeyguardLocked
+    }
+
+    fun canDrawOverlays(context: Context): Boolean =
+        runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+
+    fun buildOverlayPermissionIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            "package:${context.packageName}".toUri()
+        )
+}
+
+enum class EdgeSide(val label: String) {
+    RIGHT("Right"),
+    LEFT("Left")
+}
+
+/**
+ * Authoritative LOVQ EDGE v08 activity & perimeter illumination state ordered strictly by priority.
+ */
+enum class EdgeActivityLighting(val label: String, val animatesPerimeter: Boolean) {
+    IDLE("IDLE", animatesPerimeter = false),
+    READY("READY", animatesPerimeter = false),
+    LISTENING("LISTENING", animatesPerimeter = true),
+    TRANSCRIBING("TRANSCRIBING", animatesPerimeter = true),
+    THINKING("THINKING", animatesPerimeter = true),
+    SPEAKING("SPEAKING", animatesPerimeter = true),
+    WORKING("WORKING", animatesPerimeter = true),
+    COMPLETE("COMPLETE", animatesPerimeter = true),
+    ERROR("ERROR", animatesPerimeter = true)
+}
+
+/**
+ * Persistent validated settings shared identically between native system EDGE v08 and Settings -> Edge Studio.
+ */
+@Serializable
+data class AoraEdgeConfig(
+    val enabled: Boolean = true,
+    val side: EdgeSide = EdgeSide.RIGHT,
+    val handleSizeDp: Int = 44,
+    val visibilityPct: Int = 45,
+    val lightingPct: Int = 65,
+    val liveMascot: Boolean = true,
+    val reducedMotion: Boolean = false,
+    val edgeVoiceLightingEnabled: Boolean = true,
+    val edgeBackgroundWorkingLightingEnabled: Boolean = true,
+    val verticalBiasPct: Int = 35
+) {
+    fun normalized(): AoraEdgeConfig = copy(
+        handleSizeDp = handleSizeDp.coerceIn(24, 100),
+        visibilityPct = visibilityPct.coerceIn(10, 100),
+        lightingPct = lightingPct.coerceIn(10, 100),
+        verticalBiasPct = verticalBiasPct.coerceIn(15, 75)
+    )
+}
+
+data class AoraTaskSnapshot(
+    val id: String,
+    val label: String,
+    val progress: Float? = null,
+    val startedAtMs: Long = 0L
+)
+
+/**
+ * Unified single-source experience snapshot extending existing AORA state without creating
+ * a competing voice coordinator. Voice activity, panel visibility, and tasks evolve independently.
+ */
+data class AoraExperienceState(
+    val voice: AudioSessionSnapshot = AudioSessionSnapshot(),
+    val aora: AoraStatusSnapshot = AoraStatusSnapshot(),
+    val panelOpen: Boolean = false,
+    val pushToTalkActive: Boolean = false,
+    val pendingTransientOutcome: EdgeActivityLighting? = null,
+    val activity: EdgeActivityLighting = EdgeActivityLighting.IDLE,
+    val tasks: List<AoraTaskSnapshot> = emptyList(),
+    val emotionName: String = "Neutral",
+    val speechEmotion: String = "warm",
+    val audioAmplitude: Float = 0f,
+    val overlayPermitted: Boolean = false,
+    val edgeConfig: AoraEdgeConfig = AoraEdgeConfig(),
+    val sessionId: Long = 0L
+)
+
+object AoraExperienceReducer {
+
+    /**
+     * Resolves perimeter illumination strictly by LOVQ Masterplan priority:
+     * Emergency stop / permission loss > approval / listening > speaking > transcribing/thinking >
+     * background jobs > complete/error transient > open ready panel > idle.
+     */
+    fun reduceActivity(
+        voice: AudioSessionSnapshot,
+        aora: AoraStatusSnapshot,
+        tasks: List<AoraTaskSnapshot>,
+        panelOpen: Boolean,
+        pendingTransient: EdgeActivityLighting?,
+        config: AoraEdgeConfig
+    ): EdgeActivityLighting {
+        if (voice.emergencyStopped || !voice.hasMicPermission) {
+            return if (pendingTransient == EdgeActivityLighting.ERROR) {
+                EdgeActivityLighting.ERROR
+            } else if (panelOpen) {
+                EdgeActivityLighting.READY
+            } else {
+                EdgeActivityLighting.IDLE
+            }
+        }
+        return when (voice.state) {
+            AudioSessionState.WAKE_DETECTED,
+            AudioSessionState.LISTENING -> EdgeActivityLighting.LISTENING
+            AudioSessionState.SPEAKING -> EdgeActivityLighting.SPEAKING
+            AudioSessionState.TRANSCRIBING -> EdgeActivityLighting.TRANSCRIBING
+            AudioSessionState.THINKING -> EdgeActivityLighting.THINKING
+            AudioSessionState.ERROR -> EdgeActivityLighting.ERROR
+            else -> when {
+                aora.state == AoraState.LISTENING -> EdgeActivityLighting.LISTENING
+                aora.state == AoraState.SPEAKING -> EdgeActivityLighting.SPEAKING
+                aora.state == AoraState.THINKING -> EdgeActivityLighting.THINKING
+                pendingTransient == EdgeActivityLighting.COMPLETE ||
+                    pendingTransient == EdgeActivityLighting.ERROR -> pendingTransient
+                tasks.isNotEmpty() && config.edgeBackgroundWorkingLightingEnabled -> EdgeActivityLighting.WORKING
+                panelOpen -> EdgeActivityLighting.READY
+                else -> EdgeActivityLighting.IDLE
+            }
+        }
     }
 }

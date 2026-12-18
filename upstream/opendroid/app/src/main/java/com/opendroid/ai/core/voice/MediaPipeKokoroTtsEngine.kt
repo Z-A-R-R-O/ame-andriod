@@ -877,6 +877,13 @@ class MediaPipeKokoroTtsEngine(
                     return writtenTotal
                 }
                 if (res <= 0) break
+                com.opendroid.ai.core.lovq.LovqOutputEnvelopeBridge.emitPcmChunk(
+                    samples = samples,
+                    offset = pos,
+                    count = res,
+                    playbackHeadFrames = runCatching { track.playbackHeadPosition }.getOrDefault(0),
+                    sampleRateHz = track.sampleRate
+                )
                 writtenTotal += res
                 pos += res
             }

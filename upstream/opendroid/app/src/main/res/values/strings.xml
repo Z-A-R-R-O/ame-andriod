@@ -2,4 +2,7 @@
 <resources>
     <string name="app_name">AME</string>
     <string name="accessibility_service_desc">Provides autonomous UI interaction, screen reading, and navigation assistance for Ameila inside AME.</string>
+    <string name="ame_edge_brand">Ame.</string>
+    <string name="ame_edge_close">×</string>
+    <string name="ame_edge_ready">READY</string>
 </resources>

@@ -314,6 +314,12 @@ ALLOWED_DOWNSTREAM_PREFIXES = (
     "app/src/main/cpp/omnivoice/",
     "app/src/main/cpp/third_party/",
     "app/src/main/res/mipmap-",
+    # AME-003 LOVQ x AORA Native Integration
+    "app/src/main/assets/lovq/",
+    "app/src/main/java/com/opendroid/ai/core/lovq/",
+    "app/src/main/java/com/opendroid/ai/ui/lovq/",
+    "app/src/test/java/com/opendroid/ai/core/lovq/",
+    "app/src/androidTest/java/com/opendroid/ai/core/lovq/",
 )
 
 

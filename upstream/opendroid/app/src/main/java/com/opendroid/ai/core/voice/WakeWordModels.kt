@@ -164,6 +164,12 @@ object WakeKeywordCatalog {
 
     private val HEY_PREFIXES = listOf("HH EY1")
 
+    // Connected-speech variants for "Hey Ame" when speakers elide hiatus between "Hey" and "Ame".
+    private val HEY_AME_CONNECTED = listOf(
+        "HH EY1 M EH1",
+        "HH EY1 AH0 M EH1"
+    )
+
     // Acoustically qualified /əˈmeɪlə/, /əˈmiːlə/ + elongated "Ameilaa" (/əˈmeɪlɑː/) sequences in zh-en-3m.
     private val AMEILA_PHONEMES = listOf(
         "AH0 M EY1 L AH0",
@@ -181,12 +187,16 @@ object WakeKeywordCatalog {
 
     private val HEY_AMEILA_PHONEMES = listOf(
         "HH EY1 AH0 M EY1 L AH0",
+        "HH EY0 AH0 M EY1 L AH0",
         "HH EY1 AA0 M EY1 L AH0",
         "HH EY1 M EY1 L AH0",
+        "HH EY0 M EY1 L AH0",
         "HH EY1 AH0 M IY1 L AH0",
         "HH EY1 AA0 M IY1 L AH0",
         "HH EY1 M IY1 L AH0",
         "HH EY1 M IY1 L AA0",
+        "HH EY1 AH0 M EH1 L AH0",
+        "HH EY1 AA0 M EH1 L AH0",
         "HH EY1 AH0 M EY1 L AA1",
         "HH EY1 AA0 M EY1 L AA1",
         "HH EY1 M EY1 L AA1"
@@ -217,6 +227,11 @@ object WakeKeywordCatalog {
             for (prefix in HEY_PREFIXES) {
                 for (seq in basePhonemes) {
                     lines += "$prefix $seq @Hey_Ame"
+                }
+            }
+            if (config.pronunciation == WakePronunciation.AH_MEH || config.pronunciation == WakePronunciation.AH_MAY) {
+                HEY_AME_CONNECTED.forEach { seq ->
+                    lines += "$seq @Hey_Ame"
                 }
             }
             if (config.pronunciation != WakePronunciation.CUSTOM) {

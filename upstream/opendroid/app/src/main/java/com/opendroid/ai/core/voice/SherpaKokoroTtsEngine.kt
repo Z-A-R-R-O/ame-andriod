@@ -894,6 +894,13 @@ class SherpaKokoroTtsEngine(
                 track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
             }.getOrDefault(-1)
             if (written <= 0) break
+            com.opendroid.ai.core.lovq.LovqOutputEnvelopeBridge.emitPcmChunk(
+                samples = samples,
+                offset = offset,
+                count = written,
+                playbackHeadFrames = runCatching { track.playbackHeadPosition }.getOrDefault(0),
+                sampleRateHz = track.sampleRate
+            )
             offset += written
         }
         return offset.toLong()

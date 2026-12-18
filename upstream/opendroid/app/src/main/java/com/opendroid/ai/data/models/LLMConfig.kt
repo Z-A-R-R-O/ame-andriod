@@ -114,6 +114,7 @@ data class LLMConfig(
     val aoraAdaptiveEchoEnabled: Boolean = true,
     val aoraSpeakerGuardEnabled: Boolean = false,
     val ownerVoiceProfile: com.opendroid.ai.core.aora.OwnerVoiceProfile = com.opendroid.ai.core.aora.OwnerVoiceProfile(),
+    val aoraEdgeConfig: com.opendroid.ai.core.aora.AoraEdgeConfig = com.opendroid.ai.core.aora.AoraEdgeConfig(),
     val speechProviderMode: SpeechProviderMode = SpeechProviderMode.AUTO,
     val speechLanguageCode: String = "",
     val speechModelId: SpeechModelId = SpeechModelId.WHISPER_BASE_INT8,

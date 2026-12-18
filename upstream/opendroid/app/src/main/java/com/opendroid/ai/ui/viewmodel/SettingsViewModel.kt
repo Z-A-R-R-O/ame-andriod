@@ -53,10 +53,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.aora.AoraEdgeConfig
+import com.opendroid.ai.core.aora.AoraExperienceController
+import com.opendroid.ai.core.aora.AoraExperienceState
 import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
 import com.opendroid.ai.core.aora.AoraHardwareCapabilityReport
 import com.opendroid.ai.core.aora.AoraProcessBridge
 import com.opendroid.ai.core.aora.AoraStatusSnapshot
+import com.opendroid.ai.core.lovq.LovqSharedController
+import com.opendroid.ai.ui.lovq.LovqAssetStore
 import com.opendroid.ai.core.voice.InstalledVoiceDescriptor
 import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
@@ -109,6 +114,9 @@ class SettingsViewModel private constructor(
     private val audioCoordinator: AudioSessionCoordinator?,
     private val voiceIdentityManager: VoiceIdentityManager?,
     private val offlineKokoroTtsPort: OfflineKokoroTtsPort?,
+    val lovqController: LovqSharedController? = null,
+    val lovqAssetStore: LovqAssetStore? = null,
+    private val aoraExperienceController: AoraExperienceController? = null,
     @Suppress("UNUSED_PARAMETER") hasSpeechManager: Boolean
 ) : ViewModel() {
 
@@ -128,7 +136,10 @@ class SettingsViewModel private constructor(
         voiceModelManager: VoiceModelManager,
         audioCoordinator: AudioSessionCoordinator,
         voiceIdentityManager: VoiceIdentityManager,
-        offlineKokoroTtsPort: OfflineKokoroTtsPort
+        offlineKokoroTtsPort: OfflineKokoroTtsPort,
+        lovqController: LovqSharedController,
+        lovqAssetStore: LovqAssetStore,
+        aoraExperienceController: AoraExperienceController
     ) : this(
         context = context,
         settingsRepository = settingsRepository,
@@ -145,6 +156,9 @@ class SettingsViewModel private constructor(
         audioCoordinator = audioCoordinator,
         voiceIdentityManager = voiceIdentityManager,
         offlineKokoroTtsPort = offlineKokoroTtsPort,
+        lovqController = lovqController,
+        lovqAssetStore = lovqAssetStore,
+        aoraExperienceController = aoraExperienceController,
         hasSpeechManager = true
     )
 
@@ -212,6 +226,9 @@ class SettingsViewModel private constructor(
 
     val aoraSnapshot: StateFlow<AoraStatusSnapshot> =
         audioCoordinator?.aoraSnapshot ?: MutableStateFlow(AoraStatusSnapshot()).asStateFlow()
+
+    val aoraExperience: StateFlow<AoraExperienceState> =
+        aoraExperienceController?.experience ?: MutableStateFlow(AoraExperienceState()).asStateFlow()
 
     private val _aoraHardwareReport = MutableStateFlow(AoraHardwareCapabilityAudit.inspect(context))
     val aoraHardwareReport: StateFlow<AoraHardwareCapabilityReport> = _aoraHardwareReport.asStateFlow()
@@ -1138,6 +1155,23 @@ class SettingsViewModel private constructor(
             batteryLevelPct = hw.batteryPct,
             sentinelPssMb = pss
         )
+        aoraExperienceController?.refreshOverlayPermission()
+    }
+
+    fun updateAoraEdgeConfig(config: AoraEdgeConfig) {
+        val normalized = config.normalized()
+        _llmConfig.value = _llmConfig.value.copy(aoraEdgeConfig = normalized)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aoraEdgeConfig = stored.aoraEdgeConfig) }
+            ) { current ->
+                current.copy(aoraEdgeConfig = normalized)
+            }
+        }
+    }
+
+    fun resetAoraEdgeConfig() {
+        updateAoraEdgeConfig(AoraEdgeConfig())
     }
 
     fun updateSpeechProviderMode(mode: SpeechProviderMode) {

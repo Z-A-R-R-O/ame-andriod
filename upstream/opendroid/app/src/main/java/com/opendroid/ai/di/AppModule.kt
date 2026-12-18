@@ -431,7 +431,8 @@ object AppModule {
         audioRouteMonitor: AudioRouteMonitor,
         micPermissionChecker: MicPermissionChecker,
         amplitudeMonitor: AudioAmplitudeMonitor,
-        pipelineTracer: VoicePipelineTracer
+        pipelineTracer: VoicePipelineTracer,
+        lovqSharedController: com.opendroid.ai.core.lovq.LovqSharedController
     ): AudioSessionCoordinator = AudioSessionCoordinator(
         wakeWordEngine = wakeWordEngine,
         speechEngine = speechEngine,
@@ -441,6 +442,7 @@ object AppModule {
         micPermissionChecker = micPermissionChecker,
         clockMs = { SystemClock.elapsedRealtime() },
         amplitudeMonitor = amplitudeMonitor,
-        pipelineTracer = pipelineTracer
+        pipelineTracer = pipelineTracer,
+        lovqController = lovqSharedController
     )
 }

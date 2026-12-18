@@ -118,6 +118,11 @@
             android:foregroundServiceType="microphone"
             android:exported="false" />
 
+        <!-- Universal EDGE v08 Optional Overlay Service (strictly gated on SYSTEM_ALERT_WINDOW) -->
+        <service
+            android:name=".core.aora.AoraEdgeOverlayService"
+            android:exported="false" />
+
         <!-- AORA-004 OMNIPRESENT Public Android VoiceInteractionService (Digital Assistant role) -->
         <service
             android:name=".core.service.AmeVoiceInteractionService"

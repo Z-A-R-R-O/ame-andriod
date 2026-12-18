@@ -6,6 +6,10 @@ import com.opendroid.ai.core.aora.AoraAdaptiveEchoPolicy
 import com.opendroid.ai.core.aora.AoraEnergyMetrics
 import com.opendroid.ai.core.aora.AoraState
 import com.opendroid.ai.core.aora.AoraStatusSnapshot
+import com.opendroid.ai.core.lovq.LovqCatalog
+import com.opendroid.ai.core.lovq.LovqOutputEnvelopeBridge
+import com.opendroid.ai.core.lovq.LovqSharedController
+import com.opendroid.ai.core.lovq.LovqState
 import com.opendroid.ai.data.models.Plan
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +40,7 @@ class AudioSessionCoordinator(
     private val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     private val amplitudeMonitor: AudioAmplitudeMonitor? = null,
     private val pipelineTracer: VoicePipelineTracer? = null,
+    private val lovqController: LovqSharedController? = null,
     private val delayedTurnScheduler: (delayMs: Long, action: () -> Unit) -> Unit = { delayMs, action ->
         val mainHandler = runCatching { android.os.Handler(android.os.Looper.getMainLooper()) }.getOrNull()
         if (mainHandler != null) {
@@ -86,6 +91,8 @@ class AudioSessionCoordinator(
 
     private val fallbackAmplitude = MutableStateFlow(0f)
     val micRmsLevel: StateFlow<Float> = amplitudeMonitor?.rmsLevel ?: fallbackAmplitude.asStateFlow()
+    private val _playbackRmsLevel = MutableStateFlow(0f)
+    val playbackRmsLevel: StateFlow<Float> = _playbackRmsLevel.asStateFlow()
     val voiceLatencySnapshot: StateFlow<VoiceLatencySnapshot?> =
         pipelineTracer?.latestSnapshot ?: MutableStateFlow<VoiceLatencySnapshot?>(null).asStateFlow()
 
@@ -147,6 +154,9 @@ class AudioSessionCoordinator(
     private var ttsPausedUtteranceId: String? = null
     private var ttsPausedAtMs: Long = 0L
     private var postSpeechAction: PostSpeechAction? = null
+    private var activeLovqVoiceSessionId: Long? = null
+    private var activeLovqSpeechEmotion: String = "warm"
+    private var activeLovqTextHint: String = ""
 
     private var lastAgentState: AgentState = AgentState.Idle
     private var lastPromptedPlan: Plan? = null
@@ -169,6 +179,19 @@ class AudioSessionCoordinator(
         ttsEngine.setPlaybackStartedListener { utteranceId, backendLabel ->
             runSerialized {
                 if (utteranceId == activeTtsUtteranceId && ttsPlaybackActive) {
+                    val liveVoiceId = lovqController?.beginLiveVoice(activeLovqSpeechEmotion)
+                    activeLovqVoiceSessionId = liveVoiceId
+                    LovqOutputEnvelopeBridge.listener = { posMs, rms ->
+                        _playbackRmsLevel.value = rms
+                        if (liveVoiceId != null) {
+                            lovqController?.updateLiveVoice(
+                                sessionId = liveVoiceId,
+                                positionMs = posMs,
+                                amplitude = rms,
+                                textHint = activeLovqTextHint
+                            )
+                        }
+                    }
                     _playbackStatus.value = VoicePlaybackStatus(
                         stage = VoicePlaybackStage.SPEAKING,
                         activeUtteranceId = utteranceId,
@@ -597,6 +620,10 @@ class AudioSessionCoordinator(
      */
     fun emergencyStop() {
         // Lock-free immediate audio cut so active AudioTrack halts in <10ms even if executionLock is busy.
+        LovqOutputEnvelopeBridge.listener = null
+        _playbackRmsLevel.value = 0f
+        lovqController?.endLiveVoice(activeLovqVoiceSessionId)
+        lovqController?.syncState(LovqState.IDLE)
         runCatching { ttsEngine.stop() }
         runSerialized {
             val stopT0 = System.nanoTime()
@@ -816,6 +843,7 @@ class AudioSessionCoordinator(
         if (emergencyStopped || utteranceId.isBlank() || utteranceId != activeTtsUtteranceId || !ttsPlaybackActive) {
             return@runSerialized
         }
+        activeLovqTextHint = clauseText
         ttsEngine.enqueueSpeechClause(utteranceId, clauseText)
     }
 
@@ -831,6 +859,8 @@ class AudioSessionCoordinator(
         personalityMode: com.opendroid.ai.core.personality.AmePersonalityMode,
         expressivenessIntensity: Float
     ) {
+        activeLovqSpeechEmotion = LovqCatalog.mapBloomToSpeechEmotion(emotion, personalityMode)
+        lovqController?.setSpeechEmotion(activeLovqSpeechEmotion)
         ttsEngine.setDeliveryContext(
             emotion = emotion,
             personalityMode = personalityMode,
@@ -1451,6 +1481,7 @@ class AudioSessionCoordinator(
         }
         activeTtsUtteranceId = utteranceId
         activePlaybackMessageId = messageId
+        activeLovqTextHint = text
         ttsPlaybackActive = true
         ttsResourcesReleased = false
         postSpeechAction = nextAction
@@ -1520,6 +1551,7 @@ class AudioSessionCoordinator(
         }
         activeTtsUtteranceId = utteranceId
         activePlaybackMessageId = messageId
+        activeLovqTextHint = ""
         ttsPlaybackActive = true
         ttsResourcesReleased = false
         postSpeechAction = null
@@ -1730,6 +1762,7 @@ class AudioSessionCoordinator(
             ?: "@Hey_Ameila"
 
         // Release wake word ownership before speaking or opening foreground ASR.
+        val wakeTail = wakeWordEngine.consumeLastWakeAudioTail()
         stopWakeEngineLocked()
         pipelineTracer?.beginTurn(fromWake = true)
         transitionToLocked(
@@ -1755,7 +1788,6 @@ class AudioSessionCoordinator(
         runCatching { speechEngine.prewarm() }
         runCatching { ttsEngine.warmUp() }
 
-        val wakeTail = wakeWordEngine.consumeLastWakeAudioTail()
         val hasContinuingSpeech = tailHasSpeechEnergy(wakeTail)
 
         if (wakeGreetingText.isNotBlank() && !hasContinuingSpeech) {
@@ -2008,6 +2040,11 @@ class AudioSessionCoordinator(
         ttsPausedForFocus = false
         ttsPausedUtteranceId = null
         ttsEngine.setTransientDucking(false)
+        LovqOutputEnvelopeBridge.listener = null
+        _playbackRmsLevel.value = 0f
+        lovqController?.endLiveVoice(activeLovqVoiceSessionId)
+        activeLovqVoiceSessionId = null
+        activeLovqTextHint = ""
         activeTtsUtteranceId = null
         ttsPlaybackActive = false
         ttsResourcesReleased = true
@@ -2065,6 +2102,16 @@ class AudioSessionCoordinator(
             _transitionHistory.value = (_transitionHistory.value + edge).takeLast(MAX_TRANSITION_HISTORY)
         }
         _state.value = target
+        lovqController?.syncState(
+            when (target) {
+                AudioSessionState.WAKE_DETECTED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.TRANSCRIBING -> LovqState.LISTENING
+                AudioSessionState.THINKING -> LovqState.THINKING
+                AudioSessionState.SPEAKING -> LovqState.SPEAKING
+                else -> LovqState.IDLE
+            }
+        )
         if (micOwner == MicOwner.NONE) {
             amplitudeMonitor?.reset()
         }

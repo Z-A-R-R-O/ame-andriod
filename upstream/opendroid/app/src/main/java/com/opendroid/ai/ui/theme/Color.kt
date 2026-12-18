@@ -32,45 +32,45 @@ data class OpenDroidColors(
     val isDark: Boolean
 )
 
-// ── Dark palette: Soft obsidian ink & slate surfaces ─────────
+// ── MONO 08 Dark palette: Obsidian monochrome surfaces ───────
 val DarkPalette = OpenDroidColors(
-    background = Color(0xFF09090B),      // Soft graphite ink
-    surface = Color(0xFF121317),         // Elevated charcoal surface
-    cardBackground = Color(0xFF181920),  // Soft neutral card surface
-    elevatedSurface = Color(0xFF21232C), // Interactive / floating surface
-    borderColor = Color(0x26FFFFFF),     // 15% crisp hairline divider
-    textPrimary = Color(0xFFF5F5F7),     // Warm alabaster white
-    textSecondary = Color(0xFFA1A7B5),   // High-contrast muted slate (>= 6.5:1)
-    accentPrimary = Color(0xFF60A5FA),   // Calm sapphire-blue accent
-    accentSoft = Color(0x1F60A5FA),      // Restrained sapphire tint
-    accentNeonGreen = Color(0xFFF5F5F7), // Clean primary neutral accent for controls
-    accentGreenButton = Color(0xFFF5F5F7),
-    accentPurple = Color(0xFF818CF8),    // Soft indigo-iris
-    accentCyan = Color(0xFF60A5FA),      // Unified calm sapphire
-    accentRed = Color(0xFFF87171),       // Calm coral alert
-    accentOrange = Color(0xFFFBBF24),    // Warm amber notice
-    accentSuccess = Color(0xFF34D399),   // Calm emerald confirmation
+    background = Color(0xFF090909),      // MONO 08 obsidian black
+    surface = Color(0xFF111111),         // Elevated MONO panel surface
+    cardBackground = Color(0xFF161616),  // Subtle charcoal surface
+    elevatedSurface = Color(0xFF1D1D1D), // Interactive surface
+    borderColor = Color(0x28FFFFFF),     // Crisp hairline divider
+    textPrimary = Color(0xFFF1F1F1),     // Alabaster monochrome ink
+    textSecondary = Color(0xFFA2A2A2),   // Accessible muted silver (>= 6.5:1)
+    accentPrimary = Color(0xFFE8E8E8),   // Pure silver monochrome accent
+    accentSoft = Color(0x1EE8E8E8),      // Restrained glow wash
+    accentNeonGreen = Color(0xFFF1F1F1),
+    accentGreenButton = Color(0xFFE9E9E9),
+    accentPurple = Color(0xFFD4D4D4),    // Monochrome secondary tone
+    accentCyan = Color(0xFFE8E8E8),
+    accentRed = Color(0xFFF87171),       // Restrained safety stop highlight
+    accentOrange = Color(0xFFFBBF24),
+    accentSuccess = Color(0xFFD4D4D4),
     isDark = true
 )
 
-// ── Light palette: Warm alabaster & crisp paper surfaces ────
+// ── MONO 08 Light palette: High-contrast paper monochrome ────
 val LightPalette = OpenDroidColors(
-    background = Color(0xFFFBFBFD),      // Apple-inspired soft off-white
-    surface = Color(0xFFFFFFFF),         // Pure paper surface
-    cardBackground = Color(0xFFFFFFFF),  // Elevated card white
-    elevatedSurface = Color(0xFFF2F3F7), // Soft pebble fill
-    borderColor = Color(0x1E0F172A),     // 12% ink hairline divider
-    textPrimary = Color(0xFF0F172A),     // Deep slate ink
-    textSecondary = Color(0xFF525A69),   // Accessible muted slate (>= 6.4:1)
-    accentPrimary = Color(0xFF2563EB),   // Refined sapphire blue
-    accentSoft = Color(0x142563EB),      // Soft sapphire wash
-    accentNeonGreen = Color(0xFF0F172A), // Clean primary neutral ink
-    accentGreenButton = Color(0xFF0F172A),
-    accentPurple = Color(0xFF4F46E5),    // Soft indigo
-    accentCyan = Color(0xFF2563EB),      // Unified refined sapphire
-    accentRed = Color(0xFFDC2626),       // Crisp accessible red
-    accentOrange = Color(0xFFD97706),    // Accessible amber
-    accentSuccess = Color(0xFF059669),   // Accessible emerald
+    background = Color(0xFFF7F7F7),      // Crisp off-white canvas
+    surface = Color(0xFFFFFFFF),         // Pure white panel
+    cardBackground = Color(0xFFFFFFFF),
+    elevatedSurface = Color(0xFFEDEDED), // Soft stone surface
+    borderColor = Color(0x22090909),     // Crisp ink hairline
+    textPrimary = Color(0xFF0F0F0F),     // Deep charcoal ink
+    textSecondary = Color(0xFF525252),   // Accessible graphite ink
+    accentPrimary = Color(0xFF111111),   // Monochrome charcoal accent
+    accentSoft = Color(0x14111111),
+    accentNeonGreen = Color(0xFF111111),
+    accentGreenButton = Color(0xFF111111),
+    accentPurple = Color(0xFF333333),
+    accentCyan = Color(0xFF111111),
+    accentRed = Color(0xFFDC2626),
+    accentOrange = Color(0xFFD97706),
+    accentSuccess = Color(0xFF111111),
     isDark = false
 )
 
