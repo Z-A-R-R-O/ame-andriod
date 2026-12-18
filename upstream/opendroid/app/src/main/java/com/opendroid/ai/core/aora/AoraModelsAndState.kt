@@ -1,0 +1,494 @@
+package com.opendroid.ai.core.aora
+
+import android.app.KeyguardManager
+import android.app.role.RoleManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
+import com.opendroid.ai.core.voice.ThermalTelemetrySnapshot
+import com.opendroid.ai.core.voice.ThermalZone
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/**
+ * Deterministic lifecycle state machine for AME-003 PROJECT AORA.
+ *
+ * Canonical flow:
+ * `DISABLED -> ZERO -> VERIFYING -> IGNITION -> LISTENING -> THINKING -> SPEAKING -> ECHO -> ZERO`
+ * with explicit [SUSPENDED] and [RECOVERING] resilience states.
+ */
+enum class AoraState(val label: String) {
+    DISABLED("Disabled"),
+    ZERO("Standby · ZERO"),
+    VERIFYING("Verifying Signal"),
+    IGNITION("Ignition"),
+    LISTENING("Listening"),
+    THINKING("Thinking"),
+    SPEAKING("Speaking"),
+    ECHO("Echo Warm Window"),
+    SUSPENDED("Suspended"),
+    RECOVERING("Recovering")
+}
+
+/**
+ * Supported simultaneous wake phrases under AORA-002 SIGNAL.
+ * Standalone short phrases ([AME]) enforce stricter acoustic SNR and duration verification.
+ */
+enum class AoraWakePhrase(
+    val displayName: String,
+    val keywordTag: String,
+    val requiresStrictVerification: Boolean
+) {
+    HEY_AMEILA("Hey Ameila", "@Hey_Ameila", requiresStrictVerification = false),
+    HEY_AMEILAA("Hey Ameilaa", "@Hey_Ameila", requiresStrictVerification = false),
+    AMEILA("Ameila", "@Ameila", requiresStrictVerification = false),
+    AMEILAA("Ameilaa", "@Ameila", requiresStrictVerification = false),
+    HEY_AME("Hey Ame", "@Hey_Ame", requiresStrictVerification = false),
+    AME("Ame", "@Ame", requiresStrictVerification = true);
+
+    companion object {
+        fun fromMatchedTag(rawTag: String): AoraWakePhrase = when (rawTag.trim()) {
+            "@Hey_Ameila" -> HEY_AMEILA
+            "@Ameila" -> AMEILA
+            "@Hey_Ame" -> HEY_AME
+            "@Ame" -> AME
+            else -> HEY_AMEILA
+        }
+    }
+}
+
+/**
+ * Lightweight statistical voice profile used ONLY as an optional non-security convenience check
+ * when enabled to reduce stranger false wakes on standalone "Ame". Never treated as biometric
+ * authentication for sensitive actions or lock-screen bypass.
+ */
+@Serializable
+data class OwnerVoiceProfile(
+    val meanZeroCrossingRate: Float = 0f,
+    val meanRms: Float = 0f,
+    val calibratedSampleCount: Int = 0
+) {
+    val isCalibrated: Boolean
+        get() = calibratedSampleCount >= 3 && meanZeroCrossingRate > 0f && meanRms > 0f
+
+    fun matchesSoftly(zcr: Float, rms: Float): Boolean {
+        if (!isCalibrated) return true
+        val zcrDiff = abs(zcr - meanZeroCrossingRate) / meanZeroCrossingRate.coerceAtLeast(0.02f)
+        val rmsOk = rms >= (meanRms * 0.25f)
+        return zcrDiff <= 1.35f && rmsOk
+    }
+}
+
+/**
+ * Real-time energy, inference-skip, and privacy telemetry for ZERO sentinel standby.
+ */
+data class AoraEnergyMetrics(
+    val totalFramesCaptured: Long = 0L,
+    val kwsFramesExecuted: Long = 0L,
+    val kwsFramesSkippedByVad: Long = 0L,
+    val vadSilenceSkipPercent: Int = 0,
+    val lastFrameRms: Float = 0f,
+    val adaptiveNoiseFloorRms: Float = 0.002f,
+    val lastFrameLatencyMs: Double = 0.0,
+    val peakFrameLatencyMs: Double = 0.0,
+    val detectionsCount: Long = 0L,
+    val suppressedCooldownCount: Long = 0L,
+    val suppressedStrictVerificationCount: Long = 0L,
+    val suppressedEchoCount: Long = 0L,
+    val sentinelProcessPssMb: Double? = null,
+    val standbyUptimeMs: Long = 0L,
+    val activeStandbyWakeLocks: Int = 0,
+    val standbyCloudRequests: Int = 0,
+    val persistedAudioBytes: Long = 0L
+)
+
+/**
+ * Complete observable state exposed cleanly to PHANTOM UI without storing any audio or transcript.
+ */
+data class AoraStatusSnapshot(
+    val state: AoraState = AoraState.DISABLED,
+    val enabled: Boolean = false,
+    val tempSuspended: Boolean = false,
+    val suspendReason: String? = null,
+    val isolatedSentinelEnabled: Boolean = true,
+    val isolatedSentinelRunning: Boolean = false,
+    val screenOffStandbyEnabled: Boolean = false,
+    val isDefaultAssistant: Boolean = false,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val deviceLocked: Boolean = false,
+    val batteryLevelPct: Int? = null,
+    val thermalZone: ThermalZone = ThermalZone.COOL,
+    val lastDetectedPhrase: String? = null,
+    val lastActivationEpochMs: Long = 0L,
+    val lastIgnitionLatencyMs: Long = 0L,
+    val echoCooldownRemainingMs: Long = 0L,
+    val echoTargetCooldownMs: Long = 0L,
+    val metrics: AoraEnergyMetrics = AoraEnergyMetrics()
+)
+
+/**
+ * Signal-stage verification result for AORA-002.
+ */
+data class SignalVerificationOutcome(
+    val accepted: Boolean,
+    val normalizedPhrase: String,
+    val requiresStrictCheck: Boolean,
+    val rejectionReason: String? = null,
+    val rms: Float = 0f,
+    val snrRatio: Float = 1f,
+    val zcr: Float = 0f
+)
+
+/**
+ * AORA-001 ZERO acoustic energy + pre-gate circular buffer.
+ *
+ * Skips heavy Sherpa-ONNX transducer inference during quiet ambient periods (`~0%` KWS CPU load)
+ * while preserving the preceding [preGateFrames] (`500 ms` at `100 ms/frame`) in volatile RAM so
+ * phrase openings ("Hey...", "Ah...") are replayed losslessly when speech energy crosses threshold.
+ */
+class AoraEnergyVadGate(
+    private val preGateFrames: Int = DEFAULT_PRE_GATE_FRAMES,
+    private val hangoverFrames: Int = DEFAULT_HANGOVER_FRAMES,
+    private val minSpeechRms: Float = DEFAULT_MIN_SPEECH_RMS,
+    private val snrGateRatio: Float = DEFAULT_SNR_GATE_RATIO
+) {
+    private val preRing = ArrayDeque<FloatArray>(preGateFrames + 1)
+    private var floorRms: Float = 0.0025f
+    private var activeHangoverRemaining: Int = 0
+    private var consecutiveVoicedFrames: Int = 0
+
+    @Synchronized
+    fun reset() {
+        for (buf in preRing) buf.fill(0f)
+        preRing.clear()
+        floorRms = 0.0025f
+        activeHangoverRemaining = 0
+        consecutiveVoicedFrames = 0
+    }
+
+    @Synchronized
+    fun currentNoiseFloorRms(): Float = floorRms
+
+    @Synchronized
+    fun consecutiveActiveFrames(): Int = consecutiveVoicedFrames
+
+    @Synchronized
+    fun lastMeasuredZcr(samples: FloatArray, count: Int): Float {
+        if (count <= 1) return 0f
+        var crossings = 0
+        var prevSign = samples[0] >= 0f
+        for (i in 1 until count) {
+            val curSign = samples[i] >= 0f
+            if (curSign != prevSign) {
+                crossings += 1
+                prevSign = curSign
+            }
+        }
+        return crossings.toFloat() / count.toFloat()
+    }
+
+    /**
+     * Evaluates [samples] (`0 until sampleCount`) and returns chronological frames to feed into KWS:
+     * - Empty list when room is quietly sleeping in ZERO standby.
+     * - Unwrapped pre-gate history + current frame on speech onset.
+     * - Single current frame during active speech / hangover window.
+     */
+    @Synchronized
+    fun processFrame(samples: FloatArray, sampleCount: Int): List<FloatArray> {
+        val count = sampleCount.coerceIn(0, samples.size)
+        if (count == 0) return emptyList()
+        val copy = samples.copyOf(count)
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val v = copy[i]
+            sumSq += v * v
+        }
+        val rms = sqrt((sumSq / count).coerceAtLeast(1e-12)).toFloat()
+        val gateThreshold = maxOf(minSpeechRms, floorRms * snrGateRatio)
+        val isActiveNow = rms >= gateThreshold
+
+        if (isActiveNow) {
+            val wasSleeping = activeHangoverRemaining == 0
+            activeHangoverRemaining = hangoverFrames
+            consecutiveVoicedFrames = (consecutiveVoicedFrames + 1).coerceAtMost(100)
+            // Update noise floor very conservatively during active speech.
+            floorRms = floorRms * 0.997f + rms * 0.003f
+            return if (wasSleeping) {
+                val batch = ArrayList<FloatArray>(preRing.size + 1)
+                batch.addAll(preRing)
+                preRing.clear()
+                batch.add(copy)
+                batch
+            } else {
+                listOf(copy)
+            }
+        }
+
+        // Adapt floor downward faster than upward during ambient silence.
+        floorRms = if (rms < floorRms) {
+            floorRms * 0.92f + rms * 0.08f
+        } else {
+            floorRms * 0.99f + rms * 0.01f
+        }.coerceIn(0.0008f, 0.05f)
+
+        if (activeHangoverRemaining > 0) {
+            activeHangoverRemaining -= 1
+            if (activeHangoverRemaining == 0) {
+                consecutiveVoicedFrames = 0
+            }
+            return listOf(copy)
+        }
+
+        consecutiveVoicedFrames = 0
+        while (preRing.size >= preGateFrames) {
+            preRing.removeFirst().fill(0f)
+        }
+        preRing.addLast(copy)
+        return emptyList()
+    }
+
+    companion object {
+        const val DEFAULT_PRE_GATE_FRAMES = 5 // 500 ms @ 100 ms/frame
+        const val DEFAULT_HANGOVER_FRAMES = 10 // 1.0 s speech tail window
+        const val DEFAULT_MIN_SPEECH_RMS = 0.0055f
+        const val DEFAULT_SNR_GATE_RATIO = 2.0f
+    }
+}
+
+/**
+ * AORA-002 Signal verifier applying stricter SNR, RMS, duration, and optional owner voice
+ * profile gating for short single-word triggers ("Ame") vs full multi-syllable triggers.
+ */
+object AoraStrictSignalVerifier {
+
+    fun verify(
+        matchedTag: String,
+        samples: FloatArray,
+        sampleCount: Int,
+        noiseFloorRms: Float,
+        consecutiveActiveFrames: Int,
+        vadGateActive: Boolean,
+        speakerProfile: OwnerVoiceProfile? = null,
+        enableSpeakerGuard: Boolean = false
+    ): SignalVerificationOutcome {
+        val phrase = AoraWakePhrase.fromMatchedTag(matchedTag)
+        val count = sampleCount.coerceIn(0, samples.size)
+        var sumSq = 0.0
+        var crossings = 0
+        var prevSign = if (count > 0) samples[0] >= 0f else false
+        for (i in 0 until count) {
+            val v = samples[i]
+            sumSq += v * v
+            val curSign = v >= 0f
+            if (i > 0 && curSign != prevSign) {
+                crossings += 1
+                prevSign = curSign
+            }
+        }
+        val rms = if (count > 0) sqrt((sumSq / count).coerceAtLeast(1e-12)).toFloat() else 0f
+        val snrRatio = rms / noiseFloorRms.coerceAtLeast(0.001f)
+        val zcr = if (count > 1) crossings.toFloat() / count.toFloat() else 0f
+
+        if (!vadGateActive || !phrase.requiresStrictVerification) {
+            return SignalVerificationOutcome(
+                accepted = true,
+                normalizedPhrase = phrase.keywordTag,
+                requiresStrictCheck = phrase.requiresStrictVerification,
+                rms = rms,
+                snrRatio = snrRatio,
+                zcr = zcr
+            )
+        }
+
+        // Standalone "Ame" requires clearer speech margin and sustained voicing to block clicks/pops.
+        if (rms < STRICT_AME_MIN_RMS && snrRatio < STRICT_AME_MIN_SNR_RATIO) {
+            return SignalVerificationOutcome(
+                accepted = false,
+                normalizedPhrase = phrase.keywordTag,
+                requiresStrictCheck = true,
+                rejectionReason = "Standalone 'Ame' rejected (low RMS=${"%.4f".format(rms)}, snr=${"%.2f".format(snrRatio)})",
+                rms = rms,
+                snrRatio = snrRatio,
+                zcr = zcr
+            )
+        }
+        if (consecutiveActiveFrames < STRICT_AME_MIN_VOICED_FRAMES) {
+            return SignalVerificationOutcome(
+                accepted = false,
+                normalizedPhrase = phrase.keywordTag,
+                requiresStrictCheck = true,
+                rejectionReason = "Standalone 'Ame' rejected (transient impulse frames=$consecutiveActiveFrames)",
+                rms = rms,
+                snrRatio = snrRatio,
+                zcr = zcr
+            )
+        }
+        if (enableSpeakerGuard && speakerProfile != null && !speakerProfile.matchesSoftly(zcr, rms)) {
+            return SignalVerificationOutcome(
+                accepted = false,
+                normalizedPhrase = phrase.keywordTag,
+                requiresStrictCheck = true,
+                rejectionReason = "Standalone 'Ame' outside optional speaker vocal range",
+                rms = rms,
+                snrRatio = snrRatio,
+                zcr = zcr
+            )
+        }
+
+        return SignalVerificationOutcome(
+            accepted = true,
+            normalizedPhrase = phrase.keywordTag,
+            requiresStrictCheck = true,
+            rms = rms,
+            snrRatio = snrRatio,
+            zcr = zcr
+        )
+    }
+
+    private const val STRICT_AME_MIN_RMS = 0.011f
+    private const val STRICT_AME_MIN_SNR_RATIO = 2.2f
+    private const val STRICT_AME_MIN_VOICED_FRAMES = 2
+}
+
+/**
+ * AORA-005 Adaptive Presence cooldown controller determining how long warm resources remain
+ * resident in [AoraState.ECHO] after a spoken turn before cleanly settling into [AoraState.ZERO].
+ */
+object AoraAdaptiveEchoPolicy {
+
+    fun computeCooldownMs(
+        enabled: Boolean,
+        recentTurnsCount: Int,
+        availableRamMb: Long,
+        batteryPct: Int?,
+        batterySaverActive: Boolean,
+        thermalZone: ThermalZone,
+        inForegroundApp: Boolean
+    ): Long {
+        if (!enabled) return 0L
+        if (batterySaverActive || thermalZone == ThermalZone.CRITICAL || thermalZone == ThermalZone.HOT) {
+            return 0L
+        }
+        if (batteryPct != null && batteryPct <= 15) return 0L
+        if (availableRamMb < 1_050L) return 0L
+
+        var windowMs = if (inForegroundApp) 25_000L else 12_000L
+        if (recentTurnsCount >= 3) windowMs += 10_000L
+        if (availableRamMb < 1_600L || thermalZone == ThermalZone.WARM) {
+            windowMs = minOf(windowMs, 10_000L)
+        }
+        if (batteryPct != null && batteryPct in 16..30) {
+            windowMs = minOf(windowMs, 10_000L)
+        }
+        return windowMs.coerceIn(0L, 45_000L)
+    }
+}
+
+/**
+ * AORA-000 & AORA-004 Hardware & Android capability probe using strictly public, compliant APIs.
+ */
+data class AoraHardwareCapabilityReport(
+    val androidRelease: String,
+    val sdkInt: Int,
+    val socHardware: String,
+    val hardwareSoundTriggerAccessibleToThirdParty: Boolean,
+    val soundTriggerLimitationReason: String,
+    val isDefaultAssistant: Boolean,
+    val ignoringBatteryOptimizations: Boolean,
+    val micPermissionGranted: Boolean,
+    val notificationPermissionGranted: Boolean,
+    val isDeviceLocked: Boolean,
+    val batteryPct: Int?,
+    val charging: Boolean
+)
+
+object AoraHardwareCapabilityAudit {
+
+    fun inspect(context: Context): AoraHardwareCapabilityReport {
+        val isAssistant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            isAssistantRoleHeldApi29(context)
+        } else {
+            false
+        }
+        val pm = context.getSystemService(PowerManager::class.java)
+        val ignoringBatt = runCatching {
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
+
+        val km = context.getSystemService(KeyguardManager::class.java)
+        val locked = runCatching { km?.isKeyguardLocked == true }.getOrDefault(false)
+
+        val micOk = ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPostNotificationsPermissionApi33(context)
+        } else {
+            true
+        }
+
+        val bm = context.getSystemService(BatteryManager::class.java)
+        val battPct = runCatching {
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+        }.getOrNull()
+        val charging = runCatching { bm?.isCharging == true }.getOrDefault(false)
+
+        return AoraHardwareCapabilityReport(
+            androidRelease = Build.VERSION.RELEASE ?: "unknown",
+            sdkInt = Build.VERSION.SDK_INT,
+            socHardware = "${Build.HARDWARE}/${Build.BOARD}",
+            hardwareSoundTriggerAccessibleToThirdParty = false,
+            soundTriggerLimitationReason =
+                "Android SoundTrigger DSP hotword APIs require signature|privileged permissions " +
+                    "(MANAGE_SOUND_TRIGGER / CAPTURE_AUDIO_HOTWORD); user-installed apps use compliant " +
+                    "microphone ForegroundService + optional RoleManager.ROLE_ASSISTANT VoiceInteractionService.",
+            isDefaultAssistant = isAssistant,
+            ignoringBatteryOptimizations = ignoringBatt,
+            micPermissionGranted = micOk,
+            notificationPermissionGranted = notifOk,
+            isDeviceLocked = locked,
+            batteryPct = battPct,
+            charging = charging
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun isAssistantRoleHeldApi29(context: Context): Boolean = runCatching {
+        val rm = context.getSystemService(RoleManager::class.java)
+        rm?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+    }.getOrDefault(false)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun hasPostNotificationsPermissionApi33(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+
+    fun buildRequestAssistantRoleIntent(context: Context): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val rm = context.getSystemService(RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                return rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+            }
+        }
+        return Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+    }
+
+    fun buildBatteryOptimizationSettingsIntent(): Intent =
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+    fun isSensitiveActionBlockedWhileLocked(context: Context): Boolean {
+        val km = context.getSystemService(KeyguardManager::class.java) ?: return false
+        return km.isKeyguardLocked
+    }
+}

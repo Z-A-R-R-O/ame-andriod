@@ -111,6 +111,31 @@
                 android:value="Voice assistant agent loop; runs without microphone until the user grants RECORD_AUDIO" />
         </service>
 
+        <!-- AORA-001 ZERO Isolated Sentinel Process Service (minimal memory wake standby) -->
+        <service
+            android:name=".core.service.AoraSentinelService"
+            android:process=":aora"
+            android:foregroundServiceType="microphone"
+            android:exported="false" />
+
+        <!-- AORA-004 OMNIPRESENT Public Android VoiceInteractionService (Digital Assistant role) -->
+        <service
+            android:name=".core.service.AmeVoiceInteractionService"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/aora_voice_interaction_service" />
+        </service>
+
+        <service
+            android:name=".core.service.AmeVoiceInteractionSessionService"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:exported="false" />
+
         <!-- Accessibility Service for System Automation -->
         <service
             android:name=".accessibility.OpenDroidAccessibilityService"

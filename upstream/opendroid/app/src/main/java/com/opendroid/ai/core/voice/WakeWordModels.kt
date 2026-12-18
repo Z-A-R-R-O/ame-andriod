@@ -147,6 +147,7 @@ object WakeKeywordCatalog {
         "AA1 M EH2",
         "AA0 M EH1",
         "AH1 M EH0",
+        "AH1 M EH1",
         "AA1 M AH0"
     )
 
@@ -163,16 +164,32 @@ object WakeKeywordCatalog {
 
     private val HEY_PREFIXES = listOf("HH EY1")
 
-    // Acoustically qualified /əˈmeɪlə/ sequences in zh-en-3m (0 FP against Hey Amelia / Hey Emily / email / a million).
+    // Acoustically qualified /əˈmeɪlə/, /əˈmiːlə/ + elongated "Ameilaa" (/əˈmeɪlɑː/) sequences in zh-en-3m.
     private val AMEILA_PHONEMES = listOf(
         "AH0 M EY1 L AH0",
-        "AA0 M EY1 L AH0"
+        "AA0 M EY1 L AH0",
+        "EY1 M EY1 L AH0",
+        "AH0 M IY1 L AH0",
+        "AA0 M IY1 L AH0",
+        "EY1 M IY1 L AH0",
+        "AH0 M IY1 L AA0",
+        "AH0 M EY1 L AA1",
+        "AA0 M EY1 L AA1",
+        "AH1 M EY1 L AA0",
+        "AA1 M EH1 L AH0"
     )
 
     private val HEY_AMEILA_PHONEMES = listOf(
         "HH EY1 AH0 M EY1 L AH0",
         "HH EY1 AA0 M EY1 L AH0",
-        "HH EY1 M EY1 L AH0"
+        "HH EY1 M EY1 L AH0",
+        "HH EY1 AH0 M IY1 L AH0",
+        "HH EY1 AA0 M IY1 L AH0",
+        "HH EY1 M IY1 L AH0",
+        "HH EY1 M IY1 L AA0",
+        "HH EY1 AH0 M EY1 L AA1",
+        "HH EY1 AA0 M EY1 L AA1",
+        "HH EY1 M EY1 L AA1"
     )
 
     fun buildKeywordLines(config: WakeEngineConfig): List<String> {

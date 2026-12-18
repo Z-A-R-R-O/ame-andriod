@@ -53,6 +53,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
+import com.opendroid.ai.core.aora.AoraHardwareCapabilityReport
+import com.opendroid.ai.core.aora.AoraProcessBridge
+import com.opendroid.ai.core.aora.AoraStatusSnapshot
 import com.opendroid.ai.core.voice.InstalledVoiceDescriptor
 import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
@@ -205,6 +209,12 @@ class SettingsViewModel private constructor(
         voiceIdentityManager?.listProfiles() ?: ResonanceIdentityCatalog.CANDIDATES
     )
     val voiceIdentities: StateFlow<List<VoiceIdentityProfile>> = _voiceIdentities.asStateFlow()
+
+    val aoraSnapshot: StateFlow<AoraStatusSnapshot> =
+        audioCoordinator?.aoraSnapshot ?: MutableStateFlow(AoraStatusSnapshot()).asStateFlow()
+
+    private val _aoraHardwareReport = MutableStateFlow(AoraHardwareCapabilityAudit.inspect(context))
+    val aoraHardwareReport: StateFlow<AoraHardwareCapabilityReport> = _aoraHardwareReport.asStateFlow()
 
     val omniVoiceDiagnostics: String
         get() = offlineKokoroTtsPort?.omniVoiceDiagnostics().orEmpty().ifBlank { "Standby" }
@@ -1041,6 +1051,93 @@ class SettingsViewModel private constructor(
                 current.copy(playWakeGreeting = enabled)
             }
         }
+    }
+
+    fun updateAoraIsolatedSentinel(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(aoraIsolatedSentinel = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aoraIsolatedSentinel = stored.aoraIsolatedSentinel) }
+            ) { current ->
+                current.copy(aoraIsolatedSentinel = enabled)
+            }
+        }
+    }
+
+    fun updateAoraAllowScreenOffStandby(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(aoraAllowScreenOffStandby = enabled)
+        audioCoordinator?.setAoraScreenOffStandby(enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aoraAllowScreenOffStandby = stored.aoraAllowScreenOffStandby) }
+            ) { current ->
+                current.copy(aoraAllowScreenOffStandby = enabled)
+            }
+        }
+    }
+
+    fun updateAoraTempSuspended(suspended: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(aoraTempSuspended = suspended)
+        audioCoordinator?.setAoraTempSuspended(suspended, "user_toggle")
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aoraTempSuspended = stored.aoraTempSuspended) }
+            ) { current ->
+                current.copy(aoraTempSuspended = suspended)
+            }
+        }
+    }
+
+    fun updateAoraAdaptiveEchoEnabled(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(aoraAdaptiveEchoEnabled = enabled)
+        audioCoordinator?.setAoraAdaptiveEchoEnabled(enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aoraAdaptiveEchoEnabled = stored.aoraAdaptiveEchoEnabled) }
+            ) { current ->
+                current.copy(aoraAdaptiveEchoEnabled = enabled)
+            }
+        }
+    }
+
+    fun updateAoraSpeakerGuardEnabled(enabled: Boolean) {
+        _llmConfig.value = _llmConfig.value.copy(aoraSpeakerGuardEnabled = enabled)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(aoraSpeakerGuardEnabled = stored.aoraSpeakerGuardEnabled) }
+            ) { current ->
+                current.copy(aoraSpeakerGuardEnabled = enabled)
+            }
+        }
+    }
+
+    fun triggerImmediateAoraMicShutdown() {
+        _llmConfig.value = _llmConfig.value.copy(showFloatingButton = true, aoraTempSuspended = false)
+        audioCoordinator?.emergencyStop()
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored ->
+                    copy(
+                        showFloatingButton = stored.showFloatingButton,
+                        aoraTempSuspended = stored.aoraTempSuspended
+                    )
+                }
+            ) { current ->
+                current.copy(showFloatingButton = true, aoraTempSuspended = false)
+            }
+        }
+    }
+
+    fun refreshAoraHardwareReport() {
+        val hw = AoraHardwareCapabilityAudit.inspect(context)
+        _aoraHardwareReport.value = hw
+        val pss = AoraProcessBridge.querySentinelProcessPssMb(context)
+        audioCoordinator?.updateAoraEnvironmentState(
+            isDefaultAssistant = hw.isDefaultAssistant,
+            ignoringBatteryOptimizations = hw.ignoringBatteryOptimizations,
+            batteryLevelPct = hw.batteryPct,
+            sentinelPssMb = pss
+        )
     }
 
     fun updateSpeechProviderMode(mode: SpeechProviderMode) {

@@ -15,6 +15,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.opendroid.ai.core.agent.AgentLoop
 import com.opendroid.ai.core.agent.AgentState
+import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
+import com.opendroid.ai.core.aora.AoraProcessBridge
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionState
 import com.opendroid.ai.core.voice.ListeningMode
@@ -22,6 +24,7 @@ import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.VoiceApprovalIntent
 import com.opendroid.ai.core.voice.VoiceApprovalParser
+import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.toWakeEngineConfig
 import com.opendroid.ai.data.repository.SettingsRepository
 import dagger.hilt.android.AndroidEntryPoint
@@ -60,6 +63,9 @@ class OpenDroidService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var foregroundStarted = false
     private var lifecycleReceiver: BroadcastReceiver? = null
+    private var aoraTelemetryReceiver: BroadcastReceiver? = null
+    private var latestConfig: LLMConfig = LLMConfig()
+    private var sentinelRunningReported: Boolean = false
 
     companion object {
         const val ACTION_TRIGGER_RECORD = "com.zarro.ame.action.TRIGGER_RECORD"
@@ -136,16 +142,32 @@ class OpenDroidService : Service() {
         // Monitor wake & speech routing configuration dynamically.
         serviceScope.launch {
             settingsRepository.llmConfig.collectLatest { config ->
+                latestConfig = config
                 localWakeWordDetector.updateConfig(config.toWakeEngineConfig())
+                localWakeWordDetector.updateSpeakerGuard(
+                    enabled = config.aoraSpeakerGuardEnabled,
+                    profile = config.ownerVoiceProfile
+                )
                 audioSessionCoordinator.setWakeGreeting(
                     if (config.playWakeGreeting) "Ame listening." else ""
                 )
+                audioSessionCoordinator.setAoraScreenOffStandby(config.aoraAllowScreenOffStandby)
+                audioSessionCoordinator.setAoraTempSuspended(config.aoraTempSuspended, "user_toggle")
+                audioSessionCoordinator.setAoraAdaptiveEchoEnabled(config.aoraAdaptiveEchoEnabled)
                 audioSessionCoordinator.setWakeWordEnabled(!config.showFloatingButton)
                 audioSessionCoordinator.setContinuousConversationEnabled(config.continuousConversationEnabled)
                 audioSessionCoordinator.updateSpeechBackendStatus(
                     mode = config.speechProviderMode,
                     backend = routedSpeechEngine.diagnostics.value.activeBackend
                 )
+                syncAoraEnvironmentAndSentinel(config, audioSessionCoordinator.snapshot.value.state)
+            }
+        }
+
+        // Re-sync isolated :aora sentinel cleanly after conversational turns complete.
+        serviceScope.launch {
+            audioSessionCoordinator.snapshot.collectLatest { audioSnapshot ->
+                syncAoraEnvironmentAndSentinel(latestConfig, audioSnapshot.state)
             }
         }
 
@@ -158,6 +180,7 @@ class OpenDroidService : Service() {
         }
 
         registerPowerAndLockReceiver()
+        registerAoraTelemetryReceiver()
 
         // Synchronize agent execution/approval proposals with coordinator approval gates.
         serviceScope.launch {
@@ -201,8 +224,20 @@ class OpenDroidService : Service() {
         if (!foregroundStarted) return START_NOT_STICKY
         audioSessionCoordinator.refreshMicPermission()
         when (intent?.action) {
-            ACTION_EMERGENCY_STOP -> audioSessionCoordinator.emergencyStop()
-            ACTION_TRIGGER_RECORD -> startListeningForQuery()
+            ACTION_EMERGENCY_STOP -> {
+                AoraSentinelService.stop(this)
+                audioSessionCoordinator.emergencyStop()
+            }
+            ACTION_TRIGGER_RECORD -> {
+                AoraSentinelService.stop(this)
+                startListeningForQuery()
+            }
+            AoraProcessBridge.ACTION_SENTINEL_WAKE -> {
+                val phrase = intent.getStringExtra(AoraProcessBridge.EXTRA_PHRASE) ?: "@Hey_Ameila"
+                val wakeTail = intent.getFloatArrayExtra(AoraProcessBridge.EXTRA_WAKE_TAIL_FLOATS)
+                sentinelRunningReported = false
+                audioSessionCoordinator.notifyExternalSentinelWake(phrase = phrase, wakeTail = wakeTail)
+            }
         }
         return START_STICKY
     }
@@ -214,10 +249,116 @@ class OpenDroidService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         unregisterPowerAndLockReceiver()
+        unregisterAoraTelemetryReceiver()
+        AoraSentinelService.stop(this)
         serviceScope.cancel()
         audioSessionCoordinator.onServiceDestroyed()
         if (!foregroundStarted) return
         mcpServer.stop()
+    }
+
+    private fun syncAoraEnvironmentAndSentinel(
+        config: LLMConfig,
+        audioState: AudioSessionState
+    ) {
+        val hw = AoraHardwareCapabilityAudit.inspect(this)
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memInfo = android.app.ActivityManager.MemoryInfo()
+        val availRamMb = if (am != null) {
+            am.getMemoryInfo(memInfo)
+            memInfo.availMem / (1024L * 1024L)
+        } else {
+            4096L
+        }
+        val useIsolated = config.aoraIsolatedSentinel
+        audioSessionCoordinator.setExternalSentinelHandlesStandby(useIsolated)
+
+        val standbyAllowed = !config.showFloatingButton &&
+            !config.aoraTempSuspended &&
+            !audioSessionCoordinator.snapshot.value.emergencyStopped &&
+            hw.micPermissionGranted &&
+            (!hw.isDeviceLocked || config.aoraAllowScreenOffStandby)
+
+        val busyTurn = audioState in setOf(
+            AudioSessionState.WAKE_DETECTED,
+            AudioSessionState.LISTENING,
+            AudioSessionState.TRANSCRIBING,
+            AudioSessionState.THINKING,
+            AudioSessionState.SPEAKING
+        )
+
+        if (useIsolated && standbyAllowed && !busyTurn) {
+            AoraSentinelService.startOrConfigure(
+                context = this,
+                config = config.toWakeEngineConfig(),
+                speakerGuard = config.aoraSpeakerGuardEnabled
+            )
+            sentinelRunningReported = true
+        } else {
+            if (sentinelRunningReported) {
+                AoraSentinelService.stop(this)
+                sentinelRunningReported = false
+            }
+        }
+
+        val sentinelPssMb = AoraProcessBridge.querySentinelProcessPssMb(this)
+        audioSessionCoordinator.updateAoraEnvironmentState(
+            isolatedSentinelEnabled = useIsolated,
+            isolatedSentinelRunning = sentinelRunningReported,
+            isDefaultAssistant = hw.isDefaultAssistant,
+            ignoringBatteryOptimizations = hw.ignoringBatteryOptimizations,
+            batteryLevelPct = hw.batteryPct,
+            availableRamMb = availRamMb,
+            sentinelPssMb = sentinelPssMb
+        )
+    }
+
+    private fun registerAoraTelemetryReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    AoraProcessBridge.ACTION_TELEMETRY_UPDATE -> {
+                        val (running, metrics) = AoraProcessBridge.parseTelemetry(intent)
+                        sentinelRunningReported = running
+                        val pss = AoraProcessBridge.querySentinelProcessPssMb(this@OpenDroidService)
+                        audioSessionCoordinator.updateAoraEnvironmentState(
+                            isolatedSentinelRunning = running,
+                            sentinelPssMb = pss,
+                            externalMetrics = metrics
+                        )
+                    }
+                    AoraProcessBridge.ACTION_SENTINEL_SUSPEND_REQUEST -> {
+                        serviceScope.launch {
+                            settingsRepository.updateConfig { current ->
+                                current.copy(aoraTempSuspended = true)
+                            }
+                        }
+                        audioSessionCoordinator.setAoraTempSuspended(true, "notification_pause")
+                    }
+                    AoraProcessBridge.ACTION_SENTINEL_MIC_OFF_REQUEST -> {
+                        serviceScope.launch {
+                            settingsRepository.updateConfig { current ->
+                                current.copy(showFloatingButton = true)
+                            }
+                        }
+                        audioSessionCoordinator.emergencyStop()
+                    }
+                }
+            }
+        }
+        aoraTelemetryReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(AoraProcessBridge.ACTION_TELEMETRY_UPDATE)
+            addAction(AoraProcessBridge.ACTION_SENTINEL_SUSPEND_REQUEST)
+            addAction(AoraProcessBridge.ACTION_SENTINEL_MIC_OFF_REQUEST)
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun unregisterAoraTelemetryReceiver() {
+        val receiver = aoraTelemetryReceiver ?: return
+        aoraTelemetryReceiver = null
+        runCatching { unregisterReceiver(receiver) }
     }
 
     private fun registerPowerAndLockReceiver() {

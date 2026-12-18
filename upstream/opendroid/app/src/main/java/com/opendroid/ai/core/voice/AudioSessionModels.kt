@@ -131,6 +131,9 @@ interface WakeWordEnginePort {
     fun startListening(onWakeDetected: () -> Unit, onFailure: (String) -> Unit = {})
     fun stopListening()
     fun consumeLastWakeAudioTail(): FloatArray? = null
+    fun setSelfOutputPlaybackActive(active: Boolean) {}
+    fun currentAoraMetrics(): com.opendroid.ai.core.aora.AoraEnergyMetrics =
+        com.opendroid.ai.core.aora.AoraEnergyMetrics()
     fun releaseResources() {}
     fun destroy()
 }

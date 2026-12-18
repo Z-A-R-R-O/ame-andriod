@@ -2,12 +2,17 @@ package com.opendroid.ai.core.voice
 
 import com.opendroid.ai.core.agent.AgentState
 import com.opendroid.ai.core.agent.PlanApprovalSummary
+import com.opendroid.ai.core.aora.AoraAdaptiveEchoPolicy
+import com.opendroid.ai.core.aora.AoraEnergyMetrics
+import com.opendroid.ai.core.aora.AoraState
+import com.opendroid.ai.core.aora.AoraStatusSnapshot
 import com.opendroid.ai.data.models.Plan
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.math.sqrt
 
 /**
  * Single-owner coordinator for all Ame audio sessions, microphone access, TTS playback,
@@ -76,6 +81,9 @@ class AudioSessionCoordinator(
     private val _transitionHistory = MutableStateFlow<List<AudioStateTransition>>(emptyList())
     val transitionHistory: StateFlow<List<AudioStateTransition>> = _transitionHistory.asStateFlow()
 
+    private val _aoraSnapshot = MutableStateFlow(AoraStatusSnapshot())
+    val aoraSnapshot: StateFlow<AoraStatusSnapshot> = _aoraSnapshot.asStateFlow()
+
     private val fallbackAmplitude = MutableStateFlow(0f)
     val micRmsLevel: StateFlow<Float> = amplitudeMonitor?.rmsLevel ?: fallbackAmplitude.asStateFlow()
     val voiceLatencySnapshot: StateFlow<VoiceLatencySnapshot?> =
@@ -93,6 +101,32 @@ class AudioSessionCoordinator(
     private var batterySaverActive = false
     private var speechProviderMode = SpeechProviderMode.AUTO
     private var activeSpeechBackend = ActiveSpeechBackend.NONE
+
+    // AORA-003 / AORA-005 always-on & ECHO window state (strictly guarded by [executionLock]).
+    private var aoraAllowScreenOffStandby = false
+    private var aoraTempSuspended = false
+    private var aoraSuspendReason: String? = null
+    private var aoraAdaptiveEchoEnabled = true
+    private var aoraInEchoWindow = false
+    private var aoraEchoTargetMs = 0L
+    private var aoraEchoExpiresAtMs = 0L
+    private var aoraEchoToken = 0L
+    private var aoraRecentTurnsCount = 0
+    private var aoraLastDetectedPhrase: String? = null
+    private var aoraLastActivationEpochMs = 0L
+    private var aoraLastIgnitionLatencyMs = 0L
+    private var aoraRecovering = false
+    private var aoraInForegroundApp = true
+    private var aoraIsolatedSentinelEnabled = true
+    private var aoraIsolatedSentinelRunning = false
+    private var externalSentinelHandlesStandby = false
+    private var aoraIsDefaultAssistant = false
+    private var aoraIgnoringBatteryOptimizations = false
+    private var aoraBatteryLevelPct: Int? = null
+    private var aoraThermalZone: ThermalZone = ThermalZone.COOL
+    private var aoraAvailableRamMb: Long = 4_096L
+    private var aoraSentinelPssMb: Double? = null
+    private var aoraExternalMetrics: AoraEnergyMetrics? = null
 
     private var currentPriority = AudioPriority.IDLE
     private var speechSessionToken = 0L
@@ -298,7 +332,9 @@ class AudioSessionCoordinator(
     fun setScreenLocked(locked: Boolean) = runSerialized {
         if (screenLocked == locked) return@runSerialized
         screenLocked = locked
-        if (locked) {
+        if (locked && !aoraAllowScreenOffStandby) {
+            aoraInEchoWindow = false
+            aoraSuspendReason = "screen_locked"
             if (_state.value == AudioSessionState.STANDBY || _state.value == AudioSessionState.WAKE_DETECTED) {
                 stopWakeEngineLocked()
                 transitionToLocked(
@@ -309,10 +345,205 @@ class AudioSessionCoordinator(
                     listeningMode = null,
                     priority = AudioPriority.IDLE
                 )
+            } else {
+                publishSnapshotLocked()
             }
         } else {
-            settleIdleOrStandbyLocked("screen_unlocked")
+            if (!locked) aoraSuspendReason = null
+            settleIdleOrStandbyLocked(if (locked) "screen_locked_aora_standby" else "screen_unlocked")
         }
+    }
+
+    /**
+     * Controls whether AORA standby continues during screen-off / lockscreen under foreground FGS.
+     */
+    fun setAoraScreenOffStandby(enabled: Boolean) = runSerialized {
+        if (aoraAllowScreenOffStandby == enabled) return@runSerialized
+        aoraAllowScreenOffStandby = enabled
+        if (!enabled && screenLocked && _state.value == AudioSessionState.STANDBY) {
+            stopWakeEngineLocked()
+            aoraSuspendReason = "screen_locked"
+            transitionToLocked(
+                target = AudioSessionState.DISABLED,
+                reason = "aora_screen_off_disabled",
+                logicalOwner = LogicalAudioOwner.NONE,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.IDLE
+            )
+        } else {
+            settleIdleOrStandbyLocked(if (enabled) "aora_screen_off_enabled" else "aora_screen_off_disabled")
+        }
+    }
+
+    /**
+     * Temporarily suspends or resumes AORA standby cleanly without altering saved wake preference.
+     */
+    fun setAoraTempSuspended(suspended: Boolean, reason: String = "manual_suspend") = runSerialized {
+        aoraTempSuspended = suspended
+        aoraSuspendReason = if (suspended) reason else null
+        aoraInEchoWindow = false
+        aoraEchoToken += 1L
+        if (suspended) {
+            stopWakeEngineLocked()
+            if (_state.value == AudioSessionState.STANDBY || _state.value == AudioSessionState.WAKE_DETECTED) {
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = "aora_temp_suspended",
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE
+                )
+            } else {
+                publishSnapshotLocked()
+            }
+        } else {
+            aoraRecovering = true
+            publishSnapshotLocked()
+            aoraRecovering = false
+            settleIdleOrStandbyLocked("aora_resumed_from_suspend")
+        }
+    }
+
+    fun setAoraAdaptiveEchoEnabled(enabled: Boolean) = runSerialized {
+        aoraAdaptiveEchoEnabled = enabled
+        if (!enabled) {
+            aoraInEchoWindow = false
+            aoraEchoTargetMs = 0L
+            aoraEchoExpiresAtMs = 0L
+            aoraEchoToken += 1L
+        }
+        publishSnapshotLocked()
+    }
+
+    fun setExternalSentinelHandlesStandby(handlesStandby: Boolean) = runSerialized {
+        if (externalSentinelHandlesStandby == handlesStandby) return@runSerialized
+        externalSentinelHandlesStandby = handlesStandby
+        if (handlesStandby) {
+            stopWakeEngineLocked()
+            if (_state.value == AudioSessionState.STANDBY) {
+                transitionToLocked(
+                    target = AudioSessionState.DISABLED,
+                    reason = "delegated_to_isolated_sentinel",
+                    logicalOwner = LogicalAudioOwner.WAKE_STANDBY,
+                    micOwner = MicOwner.WAKE_WORD,
+                    listeningMode = null,
+                    priority = AudioPriority.WAKE_STANDBY
+                )
+            } else {
+                publishSnapshotLocked()
+            }
+        } else {
+            settleIdleOrStandbyLocked("sentinel_handoff_to_coordinator")
+        }
+    }
+
+    fun updateAoraEnvironmentState(
+        isolatedSentinelEnabled: Boolean = aoraIsolatedSentinelEnabled,
+        isolatedSentinelRunning: Boolean = aoraIsolatedSentinelRunning,
+        isDefaultAssistant: Boolean = aoraIsDefaultAssistant,
+        ignoringBatteryOptimizations: Boolean = aoraIgnoringBatteryOptimizations,
+        batteryLevelPct: Int? = aoraBatteryLevelPct,
+        thermalZone: ThermalZone = aoraThermalZone,
+        availableRamMb: Long = aoraAvailableRamMb,
+        inForegroundApp: Boolean = aoraInForegroundApp,
+        sentinelPssMb: Double? = aoraSentinelPssMb,
+        externalMetrics: AoraEnergyMetrics? = aoraExternalMetrics
+    ) = runSerialized {
+        aoraIsolatedSentinelEnabled = isolatedSentinelEnabled
+        aoraIsolatedSentinelRunning = isolatedSentinelRunning
+        aoraIsDefaultAssistant = isDefaultAssistant
+        aoraIgnoringBatteryOptimizations = ignoringBatteryOptimizations
+        aoraBatteryLevelPct = batteryLevelPct
+        aoraThermalZone = thermalZone
+        aoraAvailableRamMb = availableRamMb
+        aoraInForegroundApp = inForegroundApp
+        aoraSentinelPssMb = sentinelPssMb
+        aoraExternalMetrics = externalMetrics
+        publishSnapshotLocked()
+    }
+
+    /**
+     * Triggers an immediate IGNITION turn from the isolated `:aora` sentinel or external assistant
+     * trigger, warming ASR/TTS in parallel and passing optional wake pre-roll audio.
+     */
+    fun notifyExternalSentinelWake(
+        phrase: String = "@Hey_Ameila",
+        wakeTail: FloatArray? = null
+    ) = runSerialized {
+        if (!wakeOptInEnabled || aoraTempSuspended || emergencyStopped || !micPermissionChecker.hasRecordAudioPermission()) {
+            wakeTail?.fill(0f)
+            return@runSerialized
+        }
+        val t0 = System.nanoTime()
+        aoraInEchoWindow = false
+        aoraEchoToken += 1L
+        aoraLastDetectedPhrase = phrase
+        aoraLastActivationEpochMs = clockMs()
+        aoraRecentTurnsCount += 1
+
+        runCatching { speechEngine.prewarm() }
+        runCatching { ttsEngine.warmUp() }
+        if (wakeTail != null) {
+            runCatching { speechEngine.acceptWakePreRoll(wakeTail) }
+        }
+        stopWakeEngineLocked()
+        if (_state.value == AudioSessionState.DISABLED) {
+            transitionToLocked(
+                target = AudioSessionState.STANDBY,
+                reason = "sentinel_wake_bridge",
+                logicalOwner = LogicalAudioOwner.WAKE_STANDBY,
+                micOwner = MicOwner.NONE,
+                listeningMode = null,
+                priority = AudioPriority.WAKE_STANDBY
+            )
+        }
+        transitionToLocked(
+            target = AudioSessionState.WAKE_DETECTED,
+            reason = "sentinel_wake_ignition",
+            logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+            micOwner = MicOwner.NONE,
+            listeningMode = null,
+            priority = AudioPriority.VOICE_QUERY
+        )
+
+        val onQuery = { query: String -> serviceWakeQueryHandler?.invoke(query) ?: Unit }
+        val onErr = { err: String ->
+            continuousConversationArmed = false
+            serviceWakeErrorHandler?.invoke(err) ?: Unit
+        }
+        continuousTurnToken += 1L
+        continuousQueryHandler = onQuery
+        continuousErrorHandler = onErr
+        continuousConversationArmed = continuousModeEnabled
+
+        startSpeechSessionLocked(
+            mode = ListeningMode.VOICE_QUERY,
+            logicalOwner = LogicalAudioOwner.VOICE_QUERY,
+            priority = AudioPriority.VOICE_QUERY,
+            clearEmergencyStop = false,
+            approvalPlanId = null,
+            approvalDeadlineMs = 0L,
+            onPartialResult = {},
+            onResult = { query ->
+                settleAfterSpeechSessionLocked("sentinel_wake_query_result", moveToThinking = true)
+                onQuery(query)
+            },
+            onError = onErr
+        )
+        aoraLastIgnitionLatencyMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        publishSnapshotLocked()
+    }
+
+    /**
+     * Marks a process/hardware interruption recovery path and settles cleanly into ZERO standby.
+     */
+    fun enterRecoveringAndSettle(reason: String = "aora_recovery") = runSerialized {
+        aoraRecovering = true
+        publishSnapshotLocked()
+        aoraRecovering = false
+        settleIdleOrStandbyLocked(reason)
     }
 
     /**
@@ -1231,6 +1462,7 @@ class AudioSessionCoordinator(
             failureReason = null
         )
 
+        wakeWordEngine.setSelfOutputPlaybackActive(true)
         transitionToLocked(
             target = AudioSessionState.SPEAKING,
             reason = "tts_speak",
@@ -1298,6 +1530,7 @@ class AudioSessionCoordinator(
             backendLabel = "",
             failureReason = null
         )
+        wakeWordEngine.setSelfOutputPlaybackActive(true)
         transitionToLocked(
             target = AudioSessionState.SPEAKING,
             reason = "tts_stream_speak",
@@ -1384,6 +1617,37 @@ class AudioSessionCoordinator(
                 priority = AudioPriority.IDLE
             )
         } else {
+            wakeWordEngine.setSelfOutputPlaybackActive(false)
+            val echoMs = AoraAdaptiveEchoPolicy.computeCooldownMs(
+                enabled = aoraAdaptiveEchoEnabled && !continuousModeEnabled,
+                recentTurnsCount = aoraRecentTurnsCount,
+                availableRamMb = aoraAvailableRamMb,
+                batteryPct = aoraBatteryLevelPct,
+                batterySaverActive = batterySaverActive,
+                thermalZone = aoraThermalZone,
+                inForegroundApp = aoraInForegroundApp
+            )
+            if (echoMs > 0L && shouldEnterStandbyLocked()) {
+                aoraInEchoWindow = true
+                aoraEchoTargetMs = echoMs
+                aoraEchoExpiresAtMs = clockMs() + echoMs
+                aoraEchoToken += 1L
+                val echoToken = aoraEchoToken
+                delayedTurnScheduler(echoMs) {
+                    runSerialized {
+                        if (echoToken == aoraEchoToken) {
+                            aoraInEchoWindow = false
+                            aoraEchoTargetMs = 0L
+                            aoraEchoExpiresAtMs = 0L
+                            publishSnapshotLocked()
+                        }
+                    }
+                }
+            } else {
+                aoraInEchoWindow = false
+                aoraEchoTargetMs = 0L
+                aoraEchoExpiresAtMs = 0L
+            }
             settleIdleOrStandbyLocked("tts_completed")
             scheduleContinuousFollowUpLocked()
         }
@@ -1450,10 +1714,20 @@ class AudioSessionCoordinator(
             _snapshot.value.micOwner != MicOwner.WAKE_WORD ||
             !micPermissionChecker.hasRecordAudioPermission() ||
             emergencyStopped ||
-            ttsPlaybackActive
+            ttsPlaybackActive ||
+            aoraTempSuspended
         ) {
             return@runSerialized
         }
+
+        val ignitionT0 = System.nanoTime()
+        aoraInEchoWindow = false
+        aoraEchoToken += 1L
+        aoraLastActivationEpochMs = clockMs()
+        aoraRecentTurnsCount += 1
+        aoraLastDetectedPhrase = (wakeWordEngine as? LocalWakeWordDetector)?.diagnostics?.value?.lastDetectedPhrase
+            ?: aoraLastDetectedPhrase
+            ?: "@Hey_Ameila"
 
         // Release wake word ownership before speaking or opening foreground ASR.
         stopWakeEngineLocked()
@@ -1476,10 +1750,16 @@ class AudioSessionCoordinator(
         continuousQueryHandler = onQuery
         continuousErrorHandler = onErr
         continuousConversationArmed = continuousModeEnabled
+
+        // AORA-003 parallel prewarm: warm ASR + TTS simultaneously without blocking IGNITION -> LISTENING.
+        runCatching { speechEngine.prewarm() }
         runCatching { ttsEngine.warmUp() }
 
-        if (wakeGreetingText.isNotBlank()) {
-            wakeWordEngine.consumeLastWakeAudioTail()?.fill(0f)
+        val wakeTail = wakeWordEngine.consumeLastWakeAudioTail()
+        val hasContinuingSpeech = tailHasSpeechEnergy(wakeTail)
+
+        if (wakeGreetingText.isNotBlank() && !hasContinuingSpeech) {
+            wakeTail?.fill(0f)
             val greetingId = UUID.randomUUID().toString()
             speakInternalLocked(
                 text = wakeGreetingText,
@@ -1487,7 +1767,7 @@ class AudioSessionCoordinator(
                 nextAction = PostSpeechAction.StartVoiceQuery(onQuery = onQuery, onError = onErr)
             )
         } else {
-            speechEngine.acceptWakePreRoll(wakeWordEngine.consumeLastWakeAudioTail())
+            speechEngine.acceptWakePreRoll(wakeTail)
             startSpeechSessionLocked(
                 mode = ListeningMode.VOICE_QUERY,
                 logicalOwner = LogicalAudioOwner.VOICE_QUERY,
@@ -1503,6 +1783,8 @@ class AudioSessionCoordinator(
                 onError = onErr
             )
         }
+        aoraLastIgnitionLatencyMs = ((System.nanoTime() - ignitionT0) / 1_000_000L).coerceAtLeast(1L)
+        publishSnapshotLocked()
     }
 
     private fun handleWakeFailure(token: Long, message: String) = runSerialized {
@@ -1574,8 +1856,10 @@ class AudioSessionCoordinator(
     private fun shouldEnterStandbyLocked(): Boolean =
         serviceActive &&
             wakeOptInEnabled &&
+            !externalSentinelHandlesStandby &&
+            !aoraTempSuspended &&
             !emergencyStopped &&
-            !screenLocked &&
+            (!screenLocked || aoraAllowScreenOffStandby) &&
             !batterySaverActive &&
             micPermissionChecker.hasRecordAudioPermission() &&
             !ttsPlaybackActive &&
@@ -1728,6 +2012,7 @@ class AudioSessionCoordinator(
         ttsPlaybackActive = false
         ttsResourcesReleased = true
         postSpeechAction = null
+        wakeWordEngine.setSelfOutputPlaybackActive(false)
         if (!skipEngineStop) {
             ttsEngine.stop()
         }
@@ -1800,6 +2085,7 @@ class AudioSessionCoordinator(
             activeSpeechBackend = activeSpeechBackend,
             continuousMode = continuousModeEnabled
         )
+        publishAoraSnapshotLocked()
     }
 
     private fun publishSnapshotLocked() {
@@ -1814,6 +2100,95 @@ class AudioSessionCoordinator(
             speechProviderMode = speechProviderMode,
             activeSpeechBackend = activeSpeechBackend,
             continuousMode = continuousModeEnabled
+        )
+        publishAoraSnapshotLocked()
+    }
+
+    private fun tailHasSpeechEnergy(tail: FloatArray?): Boolean {
+        if (tail == null || tail.isEmpty()) return false
+        val startIdx = (tail.size - 1600).coerceAtLeast(0)
+        var sumSq = 0.0
+        var count = 0
+        for (i in startIdx until tail.size) {
+            val v = tail[i]
+            sumSq += v * v
+            count += 1
+        }
+        if (count == 0) return false
+        val rms = sqrt((sumSq / count).coerceAtLeast(1e-12)).toFloat()
+        return rms >= 0.014f
+    }
+
+    private fun computeAoraStateLocked(nowMs: Long): AoraState {
+        if (aoraRecovering) return AoraState.RECOVERING
+        if (emergencyStopped || !wakeOptInEnabled) return AoraState.DISABLED
+        if (aoraTempSuspended || batterySaverActive ||
+            (screenLocked && !aoraAllowScreenOffStandby) ||
+            lastAudioFocusStatus == AudioFocusStatus.LOST ||
+            lastAudioFocusStatus == AudioFocusStatus.LOST_TRANSIENT
+        ) {
+            return if (_state.value in setOf(
+                    AudioSessionState.LISTENING,
+                    AudioSessionState.TRANSCRIBING,
+                    AudioSessionState.THINKING,
+                    AudioSessionState.SPEAKING
+                )
+            ) {
+                when (_state.value) {
+                    AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING -> AoraState.LISTENING
+                    AudioSessionState.THINKING -> AoraState.THINKING
+                    AudioSessionState.SPEAKING -> AoraState.SPEAKING
+                    else -> AoraState.SUSPENDED
+                }
+            } else {
+                AoraState.SUSPENDED
+            }
+        }
+        return when (_state.value) {
+            AudioSessionState.DISABLED -> if (aoraIsolatedSentinelRunning) AoraState.ZERO else AoraState.DISABLED
+            AudioSessionState.INTERRUPTED, AudioSessionState.ERROR -> AoraState.SUSPENDED
+            AudioSessionState.STANDBY -> if (aoraInEchoWindow && nowMs < aoraEchoExpiresAtMs) AoraState.ECHO else AoraState.ZERO
+            AudioSessionState.WAKE_DETECTED -> AoraState.IGNITION
+            AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING -> AoraState.LISTENING
+            AudioSessionState.THINKING -> AoraState.THINKING
+            AudioSessionState.SPEAKING -> AoraState.SPEAKING
+        }
+    }
+
+    private fun publishAoraSnapshotLocked() {
+        val nowMs = clockMs()
+        val remainingEcho = if (aoraInEchoWindow && aoraEchoExpiresAtMs > nowMs) {
+            (aoraEchoExpiresAtMs - nowMs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val baseMetrics: AoraEnergyMetrics = if (externalSentinelHandlesStandby && aoraIsolatedSentinelRunning && aoraExternalMetrics != null) {
+            aoraExternalMetrics!!
+        } else {
+            runCatching { wakeWordEngine.currentAoraMetrics() }
+                .getOrDefault(AoraEnergyMetrics())
+        }
+        _aoraSnapshot.value = AoraStatusSnapshot(
+            state = computeAoraStateLocked(nowMs),
+            enabled = wakeOptInEnabled && !emergencyStopped,
+            tempSuspended = aoraTempSuspended,
+            suspendReason = aoraSuspendReason,
+            isolatedSentinelEnabled = aoraIsolatedSentinelEnabled,
+            isolatedSentinelRunning = aoraIsolatedSentinelRunning,
+            screenOffStandbyEnabled = aoraAllowScreenOffStandby,
+            isDefaultAssistant = aoraIsDefaultAssistant,
+            ignoringBatteryOptimizations = aoraIgnoringBatteryOptimizations,
+            deviceLocked = screenLocked,
+            batteryLevelPct = aoraBatteryLevelPct,
+            thermalZone = aoraThermalZone,
+            lastDetectedPhrase = aoraLastDetectedPhrase,
+            lastActivationEpochMs = aoraLastActivationEpochMs,
+            lastIgnitionLatencyMs = aoraLastIgnitionLatencyMs,
+            echoCooldownRemainingMs = remainingEcho,
+            echoTargetCooldownMs = aoraEchoTargetMs,
+            metrics = baseMetrics.copy(
+                sentinelProcessPssMb = aoraSentinelPssMb
+            )
         )
     }
 

@@ -14,9 +14,10 @@ class BootReceiver : BroadcastReceiver() {
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            // ForegroundStart safely downgrades/stops when background FGS mic restrictions apply.
+            // ForegroundStart safely downgrades/stops when background FGS mic restrictions apply
+            // on Android 14+/17 unless granted Assistant role or battery exemption.
             if (micGranted) {
-                OpenDroidService.start(context)
+                runCatching { OpenDroidService.start(context) }
             }
         }
     }

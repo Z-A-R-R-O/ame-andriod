@@ -1,0 +1,326 @@
+package com.opendroid.ai.core.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.opendroid.ai.MainActivity
+import com.opendroid.ai.R
+import com.opendroid.ai.core.aora.AoraProcessBridge
+import com.opendroid.ai.core.voice.AndroidWakeAudioSource
+import com.opendroid.ai.core.voice.LocalWakeWordDetector
+import com.opendroid.ai.core.voice.SherpaOnnxWakeEngine
+import com.opendroid.ai.core.voice.WakeEngineConfig
+import com.opendroid.ai.core.voice.WakePhraseMode
+import com.opendroid.ai.core.voice.WakePronunciation
+import com.opendroid.ai.core.voice.WakeSensitivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * AORA-001 ZERO Isolated Sentinel Process Service (`android:process=":aora"`).
+ *
+ * Strictly lightweight: no Hilt, no Room DB, no DataStore, no Compose UI, no LLM, no TTS, no ASR,
+ * and zero network calls. Runs ONLY volatile microphone energy gating (`AoraEnergyVadGate`),
+ * lightweight 3M Sherpa-ONNX keyword spotting, and strict acoustic verification (`AORA-002`).
+ *
+ * When a wake phrase fires, it parks/releases standby capture cleanly and hands over to
+ * [OpenDroidService] in the main intelligence process for parallel IGNITION -> LISTENING.
+ */
+class AoraSentinelService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var detector: LocalWakeWordDetector? = null
+    private var metricsCollectorJob: Job? = null
+    private var lastTelemetryPushMs: Long = 0L
+    private var currentConfig: WakeEngineConfig = WakeEngineConfig()
+    private var foregroundStarted = false
+    private var standbyActive = false
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP_SENTINEL -> {
+                stopSentinelStandby()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_SUSPEND_NOTIFICATION -> {
+                stopSentinelStandby()
+                sendBroadcast(
+                    Intent(AoraProcessBridge.ACTION_SENTINEL_SUSPEND_REQUEST).setPackage(packageName)
+                )
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_MIC_OFF_NOTIFICATION -> {
+                stopSentinelStandby()
+                sendBroadcast(
+                    Intent(AoraProcessBridge.ACTION_SENTINEL_MIC_OFF_REQUEST).setPackage(packageName)
+                )
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAUSE_SENTINEL -> {
+                stopSentinelStandby()
+                return START_NOT_STICKY
+            }
+            else -> {
+                val micGranted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!micGranted) {
+                    pushTelemetry(running = false)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                if (!ensureForeground()) {
+                    pushTelemetry(running = false)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                val phraseModeName = intent?.getStringExtra(EXTRA_PHRASE_MODE)
+                val pronName = intent?.getStringExtra(EXTRA_PRONUNCIATION)
+                val sensName = intent?.getStringExtra(EXTRA_SENSITIVITY)
+                val customPhonemes = intent?.getStringExtra(EXTRA_CUSTOM_PHONEMES).orEmpty()
+                val cooldownMs = intent?.getLongExtra(EXTRA_COOLDOWN_MS, WakeEngineConfig.DEFAULT_COOLDOWN_MS)
+                    ?: WakeEngineConfig.DEFAULT_COOLDOWN_MS
+
+                val nextConfig = WakeEngineConfig(
+                    phraseMode = phraseModeName?.let { runCatching { WakePhraseMode.valueOf(it) }.getOrNull() }
+                        ?: currentConfig.phraseMode,
+                    pronunciation = pronName?.let { runCatching { WakePronunciation.valueOf(it) }.getOrNull() }
+                        ?: currentConfig.pronunciation,
+                    customPhonemes = customPhonemes,
+                    sensitivity = sensName?.let { runCatching { WakeSensitivity.valueOf(it) }.getOrNull() }
+                        ?: currentConfig.sensitivity,
+                    cooldownMs = cooldownMs
+                )
+                val speakerGuard = intent?.getBooleanExtra(EXTRA_SPEAKER_GUARD, false) ?: false
+                currentConfig = nextConfig
+                startOrUpdateStandby(nextConfig, speakerGuard)
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        stopSentinelStandby()
+        detector?.destroy()
+        detector = null
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun ensureForeground(): Boolean {
+        if (foregroundStarted) return true
+        return try {
+            val notif = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+            foregroundStarted = true
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to enter microphone foreground in :aora sentinel: ${t.message}")
+            foregroundStarted = false
+            false
+        }
+    }
+
+    private fun startOrUpdateStandby(config: WakeEngineConfig, speakerGuard: Boolean) {
+        val wakeDetector = detector ?: LocalWakeWordDetector(
+            context = applicationContext,
+            kwsEngine = SherpaOnnxWakeEngine(applicationContext),
+            audioSource = AndroidWakeAudioSource(applicationContext),
+            initialConfig = config,
+            vadGateEnabled = true,
+            signalVerificationEnabled = true
+        ).also { created ->
+            detector = created
+            observeMetrics(created)
+        }
+
+        wakeDetector.updateConfig(config)
+        wakeDetector.updateSpeakerGuard(speakerGuard, profile = null)
+        if (!standbyActive) {
+            standbyActive = true
+            wakeDetector.startListening(
+                onWakeDetected = { handleWakeFromSentinel(wakeDetector) },
+                onFailure = { reason ->
+                    Log.w(TAG, "Sentinel wake failure: $reason")
+                    standbyActive = false
+                    pushTelemetry(running = false)
+                }
+            )
+            pushTelemetry(running = true)
+        }
+    }
+
+    private fun stopSentinelStandby() {
+        standbyActive = false
+        detector?.stopListening()
+        pushTelemetry(running = false)
+    }
+
+    private fun handleWakeFromSentinel(wakeDetector: LocalWakeWordDetector) {
+        standbyActive = false
+        val matchedPhrase = wakeDetector.diagnostics.value.lastDetectedPhrase ?: "@Hey_Ameila"
+        val tail = wakeDetector.consumeLastWakeAudioTail()
+        wakeDetector.stopListening()
+        pushTelemetry(running = false)
+
+        val triggerIntent = Intent(this, OpenDroidService::class.java).apply {
+            action = AoraProcessBridge.ACTION_SENTINEL_WAKE
+            putExtra(AoraProcessBridge.EXTRA_PHRASE, matchedPhrase)
+            if (tail != null && tail.isNotEmpty()) {
+                putExtra(AoraProcessBridge.EXTRA_WAKE_TAIL_FLOATS, tail)
+            }
+        }
+        try {
+            ContextCompat.startForegroundService(this, triggerIntent)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed handing wake from :aora to OpenDroidService", t)
+        }
+    }
+
+    private fun observeMetrics(wakeDetector: LocalWakeWordDetector) {
+        metricsCollectorJob?.cancel()
+        metricsCollectorJob = scope.launch {
+            wakeDetector.aoraMetrics.collectLatest { metrics ->
+                val now = System.currentTimeMillis()
+                // Push only when meaningful cadence elapsed (~4s) to avoid binder/IPC overhead.
+                if (now - lastTelemetryPushMs >= 4_000L || metrics.detectionsCount > 0L) {
+                    lastTelemetryPushMs = now
+                    sendBroadcast(AoraProcessBridge.buildTelemetryIntent(applicationContext, standbyActive, metrics))
+                }
+            }
+        }
+    }
+
+    private fun pushTelemetry(running: Boolean) {
+        val metrics = detector?.currentAoraMetrics() ?: com.opendroid.ai.core.aora.AoraEnergyMetrics()
+        lastTelemetryPushMs = System.currentTimeMillis()
+        runCatching {
+            sendBroadcast(AoraProcessBridge.buildTelemetryIntent(applicationContext, running, metrics))
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Ameila ZERO Standby",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "Ultra-low-power offline wake detection ready for Ameila"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val suspendIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, AoraSentinelService::class.java).setAction(ACTION_SUSPEND_NOTIFICATION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val micOffIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, AoraSentinelService::class.java).setAction(ACTION_MIC_OFF_NOTIFICATION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Ameila · Active Listening Ready")
+            .setContentText("Offline VAD-gated wake standby (zero standby recording)")
+            .setSmallIcon(R.drawable.ic_notification_ame)
+            .setContentIntent(openAppIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .addAction(0, "Pause", suspendIntent)
+            .addAction(0, "Mic Off", micOffIntent)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "AoraSentinelService"
+        private const val CHANNEL_ID = "aora_sentinel_channel"
+        private const val NOTIFICATION_ID = 3001
+
+        const val ACTION_CONFIGURE_SENTINEL = "com.zarro.ame.action.AORA_CONFIGURE_SENTINEL"
+        const val ACTION_PAUSE_SENTINEL = "com.zarro.ame.action.AORA_PAUSE_SENTINEL"
+        const val ACTION_STOP_SENTINEL = "com.zarro.ame.action.AORA_STOP_SENTINEL"
+        const val ACTION_SUSPEND_NOTIFICATION = "com.zarro.ame.action.AORA_SUSPEND_NOTIFICATION"
+        const val ACTION_MIC_OFF_NOTIFICATION = "com.zarro.ame.action.AORA_MIC_OFF_NOTIFICATION"
+
+        private const val EXTRA_PHRASE_MODE = "extra_phrase_mode"
+        private const val EXTRA_PRONUNCIATION = "extra_pronunciation"
+        private const val EXTRA_SENSITIVITY = "extra_sensitivity"
+        private const val EXTRA_CUSTOM_PHONEMES = "extra_custom_phonemes"
+        private const val EXTRA_COOLDOWN_MS = "extra_cooldown_ms"
+        private const val EXTRA_SPEAKER_GUARD = "extra_speaker_guard"
+
+        fun startOrConfigure(
+            context: Context,
+            config: WakeEngineConfig,
+            speakerGuard: Boolean
+        ) {
+            val intent = Intent(context, AoraSentinelService::class.java).apply {
+                action = ACTION_CONFIGURE_SENTINEL
+                putExtra(EXTRA_PHRASE_MODE, config.phraseMode.name)
+                putExtra(EXTRA_PRONUNCIATION, config.pronunciation.name)
+                putExtra(EXTRA_SENSITIVITY, config.sensitivity.name)
+                putExtra(EXTRA_CUSTOM_PHONEMES, config.customPhonemes)
+                putExtra(EXTRA_COOLDOWN_MS, config.cooldownMs)
+                putExtra(EXTRA_SPEAKER_GUARD, speakerGuard)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, AoraSentinelService::class.java))
+            }
+        }
+    }
+}

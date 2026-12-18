@@ -52,6 +52,8 @@ import com.opendroid.ai.data.models.OllamaTimeout
 import com.opendroid.ai.data.models.effectiveGrantedActions
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.resolvedOllamaTimeoutSeconds
+import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
+import com.opendroid.ai.core.aora.AoraState
 import com.opendroid.ai.core.voice.KokoroBackendMode
 import com.opendroid.ai.core.voice.KokoroModelSpec
 import com.opendroid.ai.core.voice.KokoroVoiceProfile
@@ -3201,6 +3203,13 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(16.dp))
 
+                        val aoraSnap by viewModel.aoraSnapshot.collectAsState()
+                        val aoraHw by viewModel.aoraHardwareReport.collectAsState()
+                        val context = LocalContext.current
+                        LaunchedEffect(Unit) {
+                            viewModel.refreshAoraHardwareReport()
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3208,13 +3217,13 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Offline Wake Word (Ameila / AME)",
+                                    text = "AORA Always-On Wake (Ameila / AME)",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Listen offline on-device via Sherpa-ONNX (disabled by default; separate from cloud speech transcription).",
+                                    text = "Ultra-low-power VAD-gated Sherpa-ONNX sentinel (zero standby recording or cloud polling).",
                                     fontSize = 12.sp,
                                     color = TextSecondary
                                 )
@@ -3231,10 +3240,49 @@ fun SettingsScreen(
                             )
                         }
 
+                        // PHANTOM Minimal Live Telemetry Pill
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val pillColor = when (aoraSnap.state) {
+                                AoraState.ZERO, AoraState.ECHO, AoraState.LISTENING -> TextPrimary
+                                AoraState.SUSPENDED, AoraState.RECOVERING -> TextSecondary
+                                AoraState.DISABLED -> TextSecondary.copy(alpha = 0.55f)
+                                else -> TextPrimary
+                            }
+                            AmeStatusPill(
+                                label = "AORA · ${aoraSnap.state.label}",
+                                dotColor = pillColor
+                            )
+                            if (aoraSnap.metrics.totalFramesCaptured > 0L) {
+                                AmeStatusPill(
+                                    label = "VAD Skip ${aoraSnap.metrics.vadSilenceSkipPercent}%",
+                                    dotColor = TextSecondary
+                                )
+                            }
+                            aoraSnap.metrics.sentinelProcessPssMb?.let { pss ->
+                                AmeStatusPill(
+                                    label = String.format(Locale.US, ":aora %.1f MB", pss),
+                                    dotColor = TextSecondary
+                                )
+                            }
+                            if (!aoraSnap.lastDetectedPhrase.isNullOrBlank()) {
+                                AmeStatusPill(
+                                    label = "Last: ${aoraSnap.lastDetectedPhrase}",
+                                    dotColor = TextSecondary
+                                )
+                            }
+                        }
+
                         AnimatedVisibility(visible = !config.showFloatingButton) {
                             Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                                 Text(
-                                    text = "Wake Phrase",
+                                    text = "Wake Phrases (6 Simultaneous)",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = TextSecondary
@@ -3249,7 +3297,7 @@ fun SettingsScreen(
                                                 val shortName = when (mode) {
                                                     WakePhraseMode.HEY_AME -> "Hey Ameila / AME"
                                                     WakePhraseMode.AME_ONLY -> "Ameila / AME"
-                                                    WakePhraseMode.BOTH -> "Both"
+                                                    WakePhraseMode.BOTH -> "All 6 Phrases"
                                                 }
                                                 Text(shortName, fontSize = 11.sp)
                                             }
@@ -3257,7 +3305,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 Text(
-                                    text = config.wakePhraseMode.summary,
+                                    text = "Supports: Hey Ameila, Hey Ameilaa, Ameila, Ameilaa, Hey Ame, Ame (strict check on standalone 'Ame').",
                                     fontSize = 11.sp,
                                     color = TextSecondary,
                                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
@@ -3300,6 +3348,87 @@ fun SettingsScreen(
                                             label = { Text(sens.label, fontSize = 11.sp) }
                                         )
                                     }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                AmeSwitchRow(
+                                    title = "Temporarily Suspend Listening",
+                                    subtitle = "Pauses wake detection without changing your preferences.",
+                                    checked = config.aoraTempSuspended,
+                                    onCheckedChange = { viewModel.updateAoraTempSuspended(it) }
+                                )
+                                AmeSwitchRow(
+                                    title = "Isolated :aora Sentinel Process",
+                                    subtitle = "Keeps standby wake isolated from LLM, TTS, DB, and UI memory.",
+                                    checked = config.aoraIsolatedSentinel,
+                                    onCheckedChange = { viewModel.updateAoraIsolatedSentinel(it) }
+                                )
+                                AmeSwitchRow(
+                                    title = "Screen-Off Standby Ready",
+                                    subtitle = "Continues compliant foreground wake while screen is locked (lockscreen blocks sensitive actions).",
+                                    checked = config.aoraAllowScreenOffStandby,
+                                    onCheckedChange = { viewModel.updateAoraAllowScreenOffStandby(it) }
+                                )
+                                AmeSwitchRow(
+                                    title = "Adaptive ECHO Warm Follow-up",
+                                    subtitle = "Retains fast warm state dynamically after replies, scaling down under battery/thermal pressure.",
+                                    checked = config.aoraAdaptiveEchoEnabled,
+                                    onCheckedChange = { viewModel.updateAoraAdaptiveEchoEnabled(it) }
+                                )
+
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    AoraHardwareCapabilityAudit.buildRequestAssistantRoleIntent(context)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, BorderColor)
+                                    ) {
+                                        Text(
+                                            text = if (aoraHw.isDefaultAssistant) "Default Assistant: Active" else "Set Default Assistant",
+                                            fontSize = 11.sp,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    AoraHardwareCapabilityAudit.buildBatteryOptimizationSettingsIntent()
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, BorderColor)
+                                    ) {
+                                        Text(
+                                            text = if (aoraHw.ignoringBatteryOptimizations) "Battery: Unrestricted" else "Battery Settings",
+                                            fontSize = 11.sp,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { viewModel.triggerImmediateAoraMicShutdown() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    border = BorderStroke(1.dp, Color(0x66FF4D4D))
+                                ) {
+                                    Text(
+                                        text = "Immediate Mic Off (Disable Wake)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFFFF6B6B)
+                                    )
                                 }
                             }
                         }

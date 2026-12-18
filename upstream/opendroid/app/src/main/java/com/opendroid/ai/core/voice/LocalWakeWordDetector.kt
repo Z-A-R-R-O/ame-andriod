@@ -4,10 +4,15 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.opendroid.ai.core.aora.AoraEnergyMetrics
+import com.opendroid.ai.core.aora.AoraEnergyVadGate
+import com.opendroid.ai.core.aora.AoraStrictSignalVerifier
+import com.opendroid.ai.core.aora.OwnerVoiceProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.math.sqrt
 
 /**
  * Local offline wake-word detector implementing [WakeWordEnginePort] for [AudioSessionCoordinator].
@@ -22,14 +27,20 @@ class LocalWakeWordDetector(
     private val hasMicPermission: () -> Boolean,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val clockNanos: () -> Long = { System.nanoTime() },
-    initialConfig: WakeEngineConfig = WakeEngineConfig()
+    initialConfig: WakeEngineConfig = WakeEngineConfig(),
+    private val vadGateEnabled: Boolean = false,
+    private val signalVerificationEnabled: Boolean = false,
+    initialSpeakerGuardEnabled: Boolean = false,
+    initialSpeakerProfile: OwnerVoiceProfile? = null
 ) : WakeWordEnginePort {
 
     constructor(
         context: Context,
         kwsEngine: KeywordSpotterEngine = SherpaOnnxWakeEngine(context),
         audioSource: WakeAudioCaptureSource = AndroidWakeAudioSource(context),
-        initialConfig: WakeEngineConfig = WakeEngineConfig()
+        initialConfig: WakeEngineConfig = WakeEngineConfig(),
+        vadGateEnabled: Boolean = true,
+        signalVerificationEnabled: Boolean = true
     ) : this(
         audioSource = audioSource,
         kwsEngine = kwsEngine,
@@ -39,16 +50,24 @@ class LocalWakeWordDetector(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
         },
-        initialConfig = initialConfig
+        initialConfig = initialConfig,
+        vadGateEnabled = vadGateEnabled,
+        signalVerificationEnabled = signalVerificationEnabled
     )
 
     private val lock = ReentrantLock()
     private val boundedBuffer = BoundedPcmRingBuffer(WakeModelSpec.RING_BUFFER_CAPACITY_SAMPLES)
+    private val vadGate = AoraEnergyVadGate()
 
     private var config: WakeEngineConfig = initialConfig
     private var activeSessionId: Long = 0L
     private var isListening = false
     private var lastTriggerTimeMs: Long = -1L
+    private var standbyStartedAtMs: Long = 0L
+    @Volatile
+    private var selfOutputPlaybackActive: Boolean = false
+    private var speakerGuardEnabled: Boolean = initialSpeakerGuardEnabled
+    private var speakerProfile: OwnerVoiceProfile? = initialSpeakerProfile
 
     private var onWakeDetectedCallback: (() -> Unit)? = null
     private var onFailureCallback: ((String) -> Unit)? = null
@@ -56,6 +75,33 @@ class LocalWakeWordDetector(
 
     private val _diagnostics = MutableStateFlow(WakeDiagnostics())
     val diagnostics: StateFlow<WakeDiagnostics> = _diagnostics.asStateFlow()
+
+    private val _aoraMetrics = MutableStateFlow(AoraEnergyMetrics())
+    val aoraMetrics: StateFlow<AoraEnergyMetrics> = _aoraMetrics.asStateFlow()
+
+    override fun setSelfOutputPlaybackActive(active: Boolean) {
+        selfOutputPlaybackActive = active
+        if (active) {
+            lock.lock()
+            try {
+                runCatching { kwsEngine.resetStream() }
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
+
+    override fun currentAoraMetrics(): AoraEnergyMetrics = _aoraMetrics.value
+
+    fun updateSpeakerGuard(enabled: Boolean, profile: OwnerVoiceProfile?) {
+        lock.lock()
+        try {
+            speakerGuardEnabled = enabled
+            speakerProfile = profile
+        } finally {
+            lock.unlock()
+        }
+    }
 
     /**
      * Updates phrase mode, pronunciation, sensitivity, and cooldown cleanly.
@@ -93,6 +139,7 @@ class LocalWakeWordDetector(
             // Always reset previous capture before re-arming a new session.
             stopListeningInternalLocked()
 
+            standbyStartedAtMs = clockMs()
             activeSessionId += 1L
             sessionId = activeSessionId
             onWakeDetectedCallback = onWakeDetected
@@ -189,66 +236,190 @@ class LocalWakeWordDetector(
                 stopListeningInternalLocked()
                 shouldStopCapture = true
                 _diagnostics.value = _diagnostics.value.copy(lastError = failureMessage)
+            } else if (selfOutputPlaybackActive) {
+                // Hard self-echo suppression while AME output audio is playing.
+                kwsEngine.resetStream()
+                val frameRms = computeRms(samples, sampleCount)
+                val prevMetrics = _aoraMetrics.value
+                val totalCaptured = prevMetrics.totalFramesCaptured + 1L
+                val skipped = prevMetrics.kwsFramesSkippedByVad + 1L
+                val echoCount = if (frameRms >= AoraEnergyVadGate.DEFAULT_MIN_SPEECH_RMS) {
+                    prevMetrics.suppressedEchoCount + 1L
+                } else {
+                    prevMetrics.suppressedEchoCount
+                }
+                _aoraMetrics.value = prevMetrics.copy(
+                    totalFramesCaptured = totalCaptured,
+                    kwsFramesSkippedByVad = skipped,
+                    vadSilenceSkipPercent = ((skipped * 100L) / totalCaptured.coerceAtLeast(1L)).toInt(),
+                    lastFrameRms = frameRms,
+                    suppressedEchoCount = echoCount,
+                    standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
+                )
             } else {
                 boundedBuffer.write(samples, sampleCount)
-                val t0 = clockNanos()
-                val matchedResult = runCatching {
-                    kwsEngine.acceptAudioChunk(samples, sampleCount, WakeModelSpec.SAMPLE_RATE_HZ)
-                }
-                if (matchedResult.isFailure) {
-                    val err = matchedResult.exceptionOrNull()?.message ?: "unknown error"
-                    failureCallbackToInvoke = onFailureCallback
-                    failureMessage = "Wake inference failure: $err"
-                    stopListeningInternalLocked()
-                    shouldStopCapture = true
-                    _diagnostics.value = _diagnostics.value.copy(
-                        lastError = failureMessage,
-                        bufferedSamples = 0
-                    )
+                val frameRms = computeRms(samples, sampleCount)
+                val framesToFeed = if (vadGateEnabled) {
+                    vadGate.processFrame(samples, sampleCount)
                 } else {
-                    val elapsedMs = ((clockNanos() - t0) / 1_000_000.0).coerceAtLeast(0.0)
-                    val matched = matchedResult.getOrNull()
-                    val prev = _diagnostics.value
-                    val updatedFrames = prev.framesProcessed + 1L
-                    val updatedPeak = maxOf(prev.peakFrameInferenceMs, elapsedMs)
+                    listOf(samples.copyOf(sampleCount.coerceIn(0, samples.size)))
+                }
 
-                    if (matched != null) {
-                        val now = clockMs()
-                        val withinCooldown = lastTriggerTimeMs >= 0L && (now - lastTriggerTimeMs) < config.cooldownMs
-                        if (withinCooldown) {
-                            kwsEngine.resetStream()
+                if (framesToFeed.isEmpty()) {
+                    val prevMetrics = _aoraMetrics.value
+                    val totalCaptured = prevMetrics.totalFramesCaptured + 1L
+                    val skipped = prevMetrics.kwsFramesSkippedByVad + 1L
+                    _aoraMetrics.value = prevMetrics.copy(
+                        totalFramesCaptured = totalCaptured,
+                        kwsFramesSkippedByVad = skipped,
+                        vadSilenceSkipPercent = ((skipped * 100L) / totalCaptured.coerceAtLeast(1L)).toInt(),
+                        lastFrameRms = frameRms,
+                        adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                        lastFrameLatencyMs = 0.0,
+                        standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
+                    )
+                    _diagnostics.value = _diagnostics.value.copy(bufferedSamples = boundedBuffer.size())
+                } else {
+                    val t0 = clockNanos()
+                    val matchedResult = runCatching {
+                        var hit: String? = null
+                        for (frame in framesToFeed) {
+                            val res = kwsEngine.acceptAudioChunk(frame, frame.size, WakeModelSpec.SAMPLE_RATE_HZ)
+                            if (res != null) {
+                                hit = res
+                                break
+                            }
+                        }
+                        hit
+                    }
+                    if (matchedResult.isFailure) {
+                        val err = matchedResult.exceptionOrNull()?.message ?: "unknown error"
+                        failureCallbackToInvoke = onFailureCallback
+                        failureMessage = "Wake inference failure: $err"
+                        stopListeningInternalLocked()
+                        shouldStopCapture = true
+                        _diagnostics.value = _diagnostics.value.copy(
+                            lastError = failureMessage,
+                            bufferedSamples = 0
+                        )
+                    } else {
+                        val elapsedMs = ((clockNanos() - t0) / 1_000_000.0).coerceAtLeast(0.0)
+                        val matched = matchedResult.getOrNull()
+                        val prev = _diagnostics.value
+                        val prevMetrics = _aoraMetrics.value
+                        val totalCaptured = prevMetrics.totalFramesCaptured + 1L
+                        val executedFrames = prevMetrics.kwsFramesExecuted + framesToFeed.size.toLong()
+                        val skipPct = ((prevMetrics.kwsFramesSkippedByVad * 100L) / totalCaptured.coerceAtLeast(1L)).toInt()
+                        val updatedFrames = prev.framesProcessed + 1L
+                        val updatedPeak = maxOf(prev.peakFrameInferenceMs, elapsedMs)
+                        val peakMetricsLatency = maxOf(prevMetrics.peakFrameLatencyMs, elapsedMs)
+
+                        if (matched != null) {
+                            val now = clockMs()
+                            val withinCooldown = lastTriggerTimeMs >= 0L && (now - lastTriggerTimeMs) < config.cooldownMs
+                            val verification = if (signalVerificationEnabled && vadGateEnabled) {
+                                AoraStrictSignalVerifier.verify(
+                                    matchedTag = matched,
+                                    samples = samples,
+                                    sampleCount = sampleCount,
+                                    noiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    consecutiveActiveFrames = vadGate.consecutiveActiveFrames(),
+                                    vadGateActive = true,
+                                    speakerProfile = speakerProfile,
+                                    enableSpeakerGuard = speakerGuardEnabled
+                                )
+                            } else {
+                                null
+                            }
+
+                            if (verification != null && !verification.accepted) {
+                                kwsEngine.resetStream()
+                                _diagnostics.value = prev.copy(
+                                    framesProcessed = updatedFrames,
+                                    lastFrameInferenceMs = elapsedMs,
+                                    peakFrameInferenceMs = updatedPeak,
+                                    suppressedDuplicateCount = prev.suppressedDuplicateCount + 1L,
+                                    lastSuppressedReason = verification.rejectionReason ?: "Strict signal check rejected",
+                                    bufferedSamples = boundedBuffer.size()
+                                )
+                                _aoraMetrics.value = prevMetrics.copy(
+                                    totalFramesCaptured = totalCaptured,
+                                    kwsFramesExecuted = executedFrames,
+                                    vadSilenceSkipPercent = skipPct,
+                                    lastFrameRms = frameRms,
+                                    adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    lastFrameLatencyMs = elapsedMs,
+                                    peakFrameLatencyMs = peakMetricsLatency,
+                                    suppressedStrictVerificationCount = prevMetrics.suppressedStrictVerificationCount + 1L,
+                                    standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
+                                )
+                            } else if (withinCooldown) {
+                                kwsEngine.resetStream()
+                                _diagnostics.value = prev.copy(
+                                    framesProcessed = updatedFrames,
+                                    lastFrameInferenceMs = elapsedMs,
+                                    peakFrameInferenceMs = updatedPeak,
+                                    suppressedDuplicateCount = prev.suppressedDuplicateCount + 1L,
+                                    lastSuppressedReason = "Cooldown (${config.cooldownMs} ms)",
+                                    bufferedSamples = boundedBuffer.size()
+                                )
+                                _aoraMetrics.value = prevMetrics.copy(
+                                    totalFramesCaptured = totalCaptured,
+                                    kwsFramesExecuted = executedFrames,
+                                    vadSilenceSkipPercent = skipPct,
+                                    lastFrameRms = frameRms,
+                                    adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    lastFrameLatencyMs = elapsedMs,
+                                    peakFrameLatencyMs = peakMetricsLatency,
+                                    suppressedCooldownCount = prevMetrics.suppressedCooldownCount + 1L,
+                                    standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
+                                )
+                            } else {
+                                lastTriggerTimeMs = now
+                                callbackToInvoke = onWakeDetectedCallback
+                                lastTriggerAudioTail?.fill(0f)
+                                lastTriggerAudioTail = boundedBuffer.snapshotTailAndClear(MAX_HANDOFF_TAIL_SAMPLES)
+                                stopListeningInternalLocked()
+                                shouldStopCapture = true
+                                _diagnostics.value = prev.copy(
+                                    framesProcessed = updatedFrames,
+                                    lastFrameInferenceMs = elapsedMs,
+                                    peakFrameInferenceMs = updatedPeak,
+                                    detectionsCount = prev.detectionsCount + 1L,
+                                    lastDetectedPhrase = matched,
+                                    lastError = null,
+                                    bufferedSamples = 0
+                                )
+                                _aoraMetrics.value = prevMetrics.copy(
+                                    totalFramesCaptured = totalCaptured,
+                                    kwsFramesExecuted = executedFrames,
+                                    vadSilenceSkipPercent = skipPct,
+                                    lastFrameRms = frameRms,
+                                    adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    lastFrameLatencyMs = elapsedMs,
+                                    peakFrameLatencyMs = peakMetricsLatency,
+                                    detectionsCount = prevMetrics.detectionsCount + 1L,
+                                    standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
+                                )
+                            }
+                        } else {
                             _diagnostics.value = prev.copy(
                                 framesProcessed = updatedFrames,
                                 lastFrameInferenceMs = elapsedMs,
                                 peakFrameInferenceMs = updatedPeak,
-                                suppressedDuplicateCount = prev.suppressedDuplicateCount + 1L,
-                                lastSuppressedReason = "Cooldown (${config.cooldownMs} ms)",
                                 bufferedSamples = boundedBuffer.size()
                             )
-                        } else {
-                            lastTriggerTimeMs = now
-                            callbackToInvoke = onWakeDetectedCallback
-                            lastTriggerAudioTail?.fill(0f)
-                            lastTriggerAudioTail = boundedBuffer.snapshotTailAndClear(MAX_HANDOFF_TAIL_SAMPLES)
-                            stopListeningInternalLocked()
-                            shouldStopCapture = true
-                            _diagnostics.value = prev.copy(
-                                framesProcessed = updatedFrames,
-                                lastFrameInferenceMs = elapsedMs,
-                                peakFrameInferenceMs = updatedPeak,
-                                detectionsCount = prev.detectionsCount + 1L,
-                                lastDetectedPhrase = matched,
-                                lastError = null,
-                                bufferedSamples = 0
+                            _aoraMetrics.value = prevMetrics.copy(
+                                totalFramesCaptured = totalCaptured,
+                                kwsFramesExecuted = executedFrames,
+                                vadSilenceSkipPercent = skipPct,
+                                lastFrameRms = frameRms,
+                                adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                lastFrameLatencyMs = elapsedMs,
+                                peakFrameLatencyMs = peakMetricsLatency,
+                                standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
                             )
                         }
-                    } else {
-                        _diagnostics.value = prev.copy(
-                            framesProcessed = updatedFrames,
-                            lastFrameInferenceMs = elapsedMs,
-                            peakFrameInferenceMs = updatedPeak,
-                            bufferedSamples = boundedBuffer.size()
-                        )
                     }
                 }
             }
@@ -331,11 +502,23 @@ class LocalWakeWordDetector(
         onWakeDetectedCallback = null
         onFailureCallback = null
         boundedBuffer.clear()
+        vadGate.reset()
         runCatching { kwsEngine.resetStream() }
         _diagnostics.value = _diagnostics.value.copy(bufferedSamples = 0)
     }
 
+    private fun computeRms(samples: FloatArray, sampleCount: Int): Float {
+        val count = sampleCount.coerceIn(0, samples.size)
+        if (count <= 0) return 0f
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val v = samples[i]
+            sumSq += v * v
+        }
+        return sqrt((sumSq / count).coerceAtLeast(1e-12)).toFloat()
+    }
+
     private companion object {
-        const val MAX_HANDOFF_TAIL_SAMPLES = 1600 // 0.10s micro-overlap paired with 0ms WakeAudioHandoffBridge
+        const val MAX_HANDOFF_TAIL_SAMPLES = 4800 // 0.30s seamless AORA-003 pre-roll handoff
     }
 }

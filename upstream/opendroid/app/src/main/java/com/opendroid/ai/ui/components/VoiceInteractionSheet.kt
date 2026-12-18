@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.opendroid.ai.core.aora.AoraStatusSnapshot
 import com.opendroid.ai.core.personality.AmePersonality
 import com.opendroid.ai.core.voice.AudioSessionSnapshot
 import com.opendroid.ai.core.voice.AudioSessionState
@@ -74,7 +75,8 @@ fun VoiceInteractionSheet(
     onMicPermissionUpdated: () -> Unit,
     onSendTranscriptToChat: ((String) -> Unit)? = null,
     continuousMode: Boolean = false,
-    onToggleContinuousMode: ((Boolean) -> Unit)? = null
+    onToggleContinuousMode: ((Boolean) -> Unit)? = null,
+    aoraSnapshot: AoraStatusSnapshot? = null
 ) {
     val context = LocalContext.current
     val colors = AppTheme.colors
@@ -305,6 +307,25 @@ fun VoiceInteractionSheet(
             checked = wakeEnabled,
             onCheckedChange = onToggleWakeMode
         )
+
+        if (aoraSnapshot != null && wakeEnabled) {
+            Spacer(modifier = Modifier.height(AmeSpacing.xs))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AmeSpacing.xs)
+            ) {
+                AmeStatusPill(
+                    label = "AORA · ${aoraSnapshot.state.label}",
+                    dotColor = colors.textPrimary
+                )
+                if (aoraSnapshot.metrics.totalFramesCaptured > 0L) {
+                    AmeStatusPill(
+                        label = "VAD Skip ${aoraSnapshot.metrics.vadSilenceSkipPercent}%",
+                        dotColor = colors.textSecondary
+                    )
+                }
+            }
+        }
 
         if (onToggleContinuousMode != null) {
             Spacer(modifier = Modifier.height(AmeSpacing.xs))

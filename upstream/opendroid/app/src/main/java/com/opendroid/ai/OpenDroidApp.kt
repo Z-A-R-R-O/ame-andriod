@@ -67,6 +67,11 @@ class OpenDroidApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (isSentinelProcess()) {
+            // AORA-001 ZERO: keep isolated `:aora` sentinel strictly lightweight with zero Hilt,
+            // Room, migration, LLM, TTS, or background cleanup initialization.
+            return
+        }
 
         // Install crash handler immediately while keeping Room/PackageManager resolution lazy.
         installCrashHandler()
@@ -105,10 +110,20 @@ class OpenDroidApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (isSentinelProcess()) return
         engineReleaseMonitor.onTrimMemory(level)
         if (kokoroTts.get().isLoaded) {
             kokoroTts.get().onTrimMemory(level)
         }
+    }
+
+    private fun isSentinelProcess(): Boolean {
+        val processName = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            getProcessName()
+        } else {
+            ""
+        }
+        return processName.endsWith(":aora")
     }
 
     private fun installCrashHandler() {

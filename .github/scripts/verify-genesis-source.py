@@ -299,6 +299,14 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/llm/providers/LiteRTEngineHost.kt",
         "app/src/test/java/com/opendroid/ai/core/heartbeat/HeartbeatQualificationTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/cognition/HeartbeatS24InstrumentedTest.kt",
+        # AME-003 PROJECT AORA (Always On Reactive Agent)
+        "app/src/main/java/com/opendroid/ai/core/aora/AoraModelsAndState.kt",
+        "app/src/main/java/com/opendroid/ai/core/aora/AoraProcessBridge.kt",
+        "app/src/main/java/com/opendroid/ai/core/service/AoraSentinelService.kt",
+        "app/src/main/java/com/opendroid/ai/core/service/AmeVoiceInteractionService.kt",
+        "app/src/main/res/xml/aora_voice_interaction_service.xml",
+        "app/src/test/java/com/opendroid/ai/core/aora/AoraArchitectureTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/aora/AoraS24InstrumentedTest.kt",
     }
 )
 
