@@ -172,6 +172,16 @@ class PrismOrchestrationEngine private constructor(
         val outcomes = mutableListOf<PrismCandidateOutcome>()
         val targets = if (effectiveMode == ModelExecutionMode.FAILOVER) candidates else listOf(candidates.first())
 
+        val targetThinking = if (effectiveMode == ModelExecutionMode.DEEP) {
+            thinkingBudget ?: 2048
+        } else {
+            thinkingBudget
+        }
+        val targetMaxTokens = if (effectiveMode == ModelExecutionMode.DEEP) {
+            maxOf(maxTokens, 1024)
+        } else {
+            maxTokens
+        }
         for ((idx, spec) in targets.withIndex()) {
             val t0 = System.nanoTime()
             val buf = StringBuilder()
@@ -184,9 +194,9 @@ class PrismOrchestrationEngine private constructor(
                             messages = messages,
                             model = spec.defaultModelId.ifBlank { null },
                             temperature = temperature,
-                            maxTokens = maxTokens,
+                            maxTokens = targetMaxTokens,
                             responseFormat = ResponseFormat.TEXT,
-                            thinkingBudget = thinkingBudget
+                            thinkingBudget = targetThinking
                         )
                     ),
                     firstTokenTimeoutMs = if (hasRemainingBackup) firstTokenTimeoutMs else 0L
@@ -660,7 +670,9 @@ class PrismOrchestrationEngine private constructor(
 
         val result = when (effectiveMode) {
             ModelExecutionMode.MANUAL,
+            ModelExecutionMode.LOCAL,
             ModelExecutionMode.SMART_AUTO,
+            ModelExecutionMode.DEEP,
             ModelExecutionMode.LOCAL_ONLY -> executeSingleOrSequential(
                 candidates = candidates,
                 mode = effectiveMode,
@@ -669,8 +681,8 @@ class PrismOrchestrationEngine private constructor(
                 messages = messages,
                 emotionalContext = emotionalContext,
                 temperature = temperature,
-                maxTokens = maxTokens,
-                thinkingBudget = thinkingBudget,
+                maxTokens = if (effectiveMode == ModelExecutionMode.DEEP) maxOf(maxTokens, 1024) else maxTokens,
+                thinkingBudget = if (effectiveMode == ModelExecutionMode.DEEP) (thinkingBudget ?: 2048) else thinkingBudget,
                 timeoutMs = candidateTimeoutMs,
                 allowFallbackChain = false
             )

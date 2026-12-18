@@ -30,13 +30,18 @@ class OnDeviceModelRegistryCustomTest {
     }
 
     @Test
-    fun `public Qwen is recommended litert catalog entry and is not gated`() {
+    fun `Gemma 4 E2B is recommended default litert entry and Qwen remains ungated fallback`() {
+        val gemma = requireNotNull(OnDeviceModelRegistry.findById("gemma-4-e2b-it-litert"))
+        assertTrue(gemma.isRecommended)
+        assertFalse(gemma.authRequired)
+        assertTrue(gemma.isManagedDownloadAvailable)
+
         val qwen = requireNotNull(OnDeviceModelRegistry.findById("qwen-2.5-0.5b-it-litert"))
-        assertTrue(qwen.isRecommended)
+        assertFalse(qwen.isRecommended)
         assertFalse(qwen.authRequired)
         assertTrue(qwen.isManagedDownloadAvailable)
 
         val recommended = requireNotNull(OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM))
-        assertEquals("qwen-2.5-0.5b-it-litert", recommended.id)
+        assertEquals("gemma-4-e2b-it-litert", recommended.id)
     }
 }

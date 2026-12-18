@@ -148,17 +148,15 @@ object OnDeviceModelRegistry {
             modelPath = "litert-community/gemma-4-E2B-it-litert-lm",
             modelFilename = "gemma-4-E2B-it.litertlm",
             managedArtifact = ManagedModelArtifactMetadata(
-                downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/6b78abd019e61a1ca4cbe3b212d2c9ce8ff38a94/gemma-4-E2B-it.litertlm",
-                sourceRevision = "6b78abd019e61a1ca4cbe3b212d2c9ce8ff38a94",
-                expectedSize = 2588147712L,
-                // Publisher LFS sha256 recorded in #129, agreed by two independent Hugging Face
-                // endpoints (model-info `?blobs=true` and the resolve `X-Linked-ETag` header) for
-                // the pinned revision; not yet re-hashed from downloaded bytes.
-                sha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c"
+                downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it.litertlm",
+                sourceRevision = "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+                expectedSize = 2481831936L,
+                sha256 = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415"
             ),
             licenseUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm",
             // The litert-community mirror is ungated: anonymous resolve returns the artifact.
             authRequired = false,
+            isRecommended = true,
             minSdk = 31,
             contextWindow = 4096
         ),
@@ -245,9 +243,8 @@ object OnDeviceModelRegistry {
             ),
             licenseUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct",
             authRequired = false,
-            // Public HF artifact + complete integrity metadata — default LiteRT pick for
-            // devices that cannot (or choose not to) configure a Hugging Face token.
-            isRecommended = true,
+            // Lightweight emergency fallback once Gemma 4 E2B was promoted as default local intelligence.
+            isRecommended = false,
             minSdk = 26,
             contextWindow = 1280
         )

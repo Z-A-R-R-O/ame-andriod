@@ -30,8 +30,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 data class OriginRuntimeSnapshot(
-    val activeModelId: String = "qwen-2.5-0.5b-it-litert",
-    val displayName: String = "Qwen 2.5 0.5B-it (LiteRT)",
+    val activeModelId: String = "gemma-4-e2b-it-litert",
+    val displayName: String = "Gemma 4 E2B-it (LiteRT)",
     val checksumVerified: Boolean = false,
     val lastTtftMs: Long = 0L,
     val lastTotalMs: Long = 0L,
@@ -98,6 +98,15 @@ class OriginLocalEngine @Inject constructor(
         if (!modelFile.exists() || modelFile.length() == 0L) return false
         val manifestFile = modelFile.parentFile?.let(ModelStoragePaths::manifestFile) ?: return false
         return artifactVerifier.verifyForStartup(modelFile, manifestFile, spec) == ArtifactVerificationResult.Valid
+    }
+
+    fun resolvePreferredInstalledModel(preferredModelId: String = "gemma-4-e2b-it-litert"): OnDeviceModelSpec? {
+        val installed = resolveInstalledModels()
+        if (installed.isEmpty()) return null
+        return installed.firstOrNull { it.id == preferredModelId }
+            ?: installed.firstOrNull { it.id == "gemma-4-e2b-it-litert" }
+            ?: installed.firstOrNull { it.id == "qwen-2.5-0.5b-it-litert" }
+            ?: installed.firstOrNull()
     }
 
     fun isAnyOriginModelReady(): Boolean = resolveInstalledModels().isNotEmpty()
@@ -170,9 +179,27 @@ class OriginLocalEngine @Inject constructor(
         learnRootDir: File = File(context.filesDir, "origin_learn"),
         providerOverride: LLMProvider? = null
     ): Pair<ValidatedResponseEnvelope, OriginBenchmarkReport> {
-        val spec = OnDeviceModelRegistry.findById(modelId)
-            ?: OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
-            ?: throw IllegalStateException("No LiteRT-LM model registered.")
+        val requested = OnDeviceModelRegistry.findById(modelId)
+        val spec = if (providerOverride != null) {
+            requested
+                ?: OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
+                ?: throw IllegalStateException("No LiteRT-LM model registered.")
+        } else {
+            val chosen = requested?.takeIf { isModelVerifiedInstalled(it) }
+                ?: resolvePreferredInstalledModel(modelId)
+                ?: requested
+                ?: OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
+                ?: throw IllegalStateException("No LiteRT-LM model registered.")
+            // If thermal is HOT/SEVERE or Gemma RAM check fails, fall back cleanly to Qwen 2.5 0.5B if staged.
+            if (chosen.id == "gemma-4-e2b-it-litert" &&
+                (currentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE ||
+                    runCatching { OnDeviceModelRegistry.checkDeviceMemoryCompatibility(context, chosen) }.isFailure)
+            ) {
+                OnDeviceModelRegistry.findById("qwen-2.5-0.5b-it-litert")?.takeIf { isModelVerifiedInstalled(it) } ?: chosen
+            } else {
+                chosen
+            }
+        }
         val thermal = currentThermalStatus()
         if (thermal >= PowerManager.THERMAL_STATUS_CRITICAL) {
             throw IllegalStateException("Thermal safety pause active (status=$thermal); skipping heavy ORIGIN inference.")

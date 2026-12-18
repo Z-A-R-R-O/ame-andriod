@@ -97,6 +97,8 @@ interface ResonanceSingletonEntryPoint {
     fun synapseAndChronosEngine(): com.opendroid.ai.core.cognition.SynapseAndChronosEngine
     fun dreamConsolidator(): com.opendroid.ai.core.cognition.DreamConsolidator
     fun hypermindCoordinator(): com.opendroid.ai.core.cognition.HypermindCoordinator
+    fun liteRTLMProvider(): com.opendroid.ai.core.llm.providers.LiteRTLMProvider
+    fun evolutionEngine(): com.opendroid.ai.core.cognition.EvolutionEngine
 }
 
 @Module

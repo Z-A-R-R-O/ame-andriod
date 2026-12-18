@@ -9,12 +9,14 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ModelExecutionMode(val label: String, val description: String) {
     MANUAL("Manual", "Use only the explicitly selected primary provider and model."),
-    SMART_AUTO("Smart Auto", "Route fast/casual queries to low-latency models and complex tasks to stronger reasoning models."),
+    LOCAL("Local", "Run locally on-device using Gemma 4 E2B by default with lightweight Qwen fallback."),
+    SMART_AUTO("Smart Auto", "Gemma-first intelligent routing: fast local Gemma for everyday/emotional turns, cloud reasoning when required."),
     HYBRID("Hybrid", "Combine fast on-device ORIGIN understanding/drafting with cloud enrichment when online and permitted."),
     PARALLEL("Parallel", "Execute independent specialist tasks concurrently across connections within budget limits."),
     COUNCIL("Council", "Run multiple diverse models independently and synthesize by evidence consistency without tool side-effects."),
     RACE("Race", "Query top candidates concurrently; accept the first valid, non-empty response and cancel slower runs."),
-    LOCAL_ONLY("Local Only", "Strict offline privacy mode using on-device ORIGIN / LiteRT-LM / AI Core only."),
+    DEEP("Deep", "Advanced deep reasoning profile using stronger reasoning models and expanded token/thinking budgets."),
+    LOCAL_ONLY("Offline", "Strict offline privacy mode using on-device ORIGIN / LiteRT-LM / AI Core only."),
     FAILOVER("Failover", "Try primary first and automatically fail over along ordered allowed backup connections.")
 }
 
@@ -147,10 +149,11 @@ object PrismModelHub {
         val activeCanonical = ProviderCatalog.canonicalName(config.activeProvider)
         val allowCloud = privacyRequirement == PrivacyRequirement.STANDARD &&
             config.modelExecutionMode != ModelExecutionMode.LOCAL_ONLY &&
+            config.modelExecutionMode != ModelExecutionMode.LOCAL &&
             isNetworkConnected
 
         val eligible = catalog.filter { spec ->
-            spec.enabled && spec.healthy && (spec.isLocalPrivate || (spec.privacyTier == PrivacyTier.SELF_HOSTED && isNetworkConnected) || allowCloud)
+            spec.enabled && spec.healthy && (spec.isLocalPrivate || (spec.privacyTier == PrivacyTier.SELF_HOSTED && isNetworkConnected && config.modelExecutionMode != ModelExecutionMode.LOCAL_ONLY && config.modelExecutionMode != ModelExecutionMode.LOCAL) || allowCloud)
         }
 
         val budgetMax = config.budgetGuardConfig.maxCallsPerTurn.coerceIn(1, 5)
@@ -162,12 +165,13 @@ object PrismModelHub {
                         ?: catalog.firstOrNull { it.providerName == activeCanonical }
                 )
             }
+            ModelExecutionMode.LOCAL,
             ModelExecutionMode.LOCAL_ONLY -> {
                 eligible.filter { it.isLocalPrivate }
                     .ifEmpty { catalog.filter { it.providerName == "LiteRT-LM (On-device)" || it.providerName == "On-Device AI" } }
                     .sortedWith(
-                        compareByDescending<ProviderConnectionSpec> { it.providerName == activeCanonical }
-                            .thenByDescending { it.providerName == "LiteRT-LM (On-device)" && it.healthy }
+                        compareByDescending<ProviderConnectionSpec> { it.providerName == "LiteRT-LM (On-device)" && it.healthy }
+                            .thenByDescending { it.providerName == activeCanonical }
                     )
                     .take(budgetMax)
             }
@@ -182,11 +186,32 @@ object PrismModelHub {
                 val overrideSpec = roleOverrideId?.let { id ->
                     eligible.firstOrNull { it.id == id || it.providerName == id }
                 }
+                val gemmaFirstPreferred = category == CognitiveCategory.CASUAL_CONVERSATION ||
+                    category == CognitiveCategory.EMOTIONAL_CONVERSATION ||
+                    category == CognitiveCategory.MEMORY_RECALL ||
+                    config.budgetGuardConfig.preferLocalForRoutineVoice
+                val gemmaCandidate = if (gemmaFirstPreferred) {
+                    eligible.firstOrNull { it.providerName == "LiteRT-LM (On-device)" && it.healthy }
+                        ?: eligible.firstOrNull { it.isLocalPrivate && it.healthy }
+                } else null
                 val primary = overrideSpec
+                    ?: gemmaCandidate
                     ?: eligible.firstOrNull { desiredRole in it.preferredRoles }
                     ?: eligible.firstOrNull { it.providerName == activeCanonical }
                     ?: eligible.minByOrNull { it.estimatedLatencyMs }
                 listOfNotNull(primary)
+            }
+            ModelExecutionMode.DEEP -> {
+                val deepOverride = config.roleModelOverrides[ProviderRole.RESEARCH]?.let { id ->
+                    eligible.firstOrNull { it.id == id || it.providerName == id }
+                }
+                val deepCandidate = deepOverride
+                    ?: eligible.firstOrNull { !it.isLocalPrivate && ProviderRole.RESEARCH in it.preferredRoles && it.providerName == activeCanonical }
+                    ?: eligible.firstOrNull { !it.isLocalPrivate && ProviderRole.RESEARCH in it.preferredRoles }
+                    ?: eligible.firstOrNull { it.providerName == activeCanonical }
+                    ?: eligible.firstOrNull { it.providerName == "LiteRT-LM (On-device)" }
+                    ?: eligible.firstOrNull()
+                listOfNotNull(deepCandidate)
             }
             ModelExecutionMode.FAILOVER -> {
                 val primary = eligible.firstOrNull { it.providerName == activeCanonical }

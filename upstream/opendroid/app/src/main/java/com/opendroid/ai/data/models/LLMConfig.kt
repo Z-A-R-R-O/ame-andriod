@@ -155,7 +155,7 @@ data class LLMConfig(
     val roleModelOverrides: Map<com.opendroid.ai.core.cognition.ProviderRole, String> = emptyMap(),
     val budgetGuardConfig: com.opendroid.ai.core.cognition.BudgetGuardConfig =
         com.opendroid.ai.core.cognition.BudgetGuardConfig(),
-    val preferredOriginModelId: String = "qwen-2.5-0.5b-it-litert",
+    val preferredOriginModelId: String = "gemma-4-e2b-it-litert",
     val originDatasetOptIn: Boolean = false,
     val originMaxDatasetItems: Int = 500,
     val activeOriginAdapterId: String? = null

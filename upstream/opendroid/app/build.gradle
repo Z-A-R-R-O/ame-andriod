@@ -299,8 +299,10 @@ dependencies {
     // Google ML Kit GenAI Prompt API (Android AI Core)
     implementation 'com.google.mlkit:genai-prompt:1.0.0-beta2'
 
-    // LiteRT-LM: On-device LLM inference fallback (no AI Core dependency)
-    implementation 'com.google.ai.edge.litertlm:litertlm-android:0.14.0'
+    // LiteRT-LM: On-device LLM inference fallback (.litertlm models, GPU/CPU)
+    implementation 'com.google.ai.edge.litertlm:litertlm-android:0.19.1'
+    // MediaPipe Tasks GenAI: supports legacy .task models (e.g. Qwen 2.5 0.5B fallback)
+    implementation 'com.google.mediapipe:tasks-genai:0.10.35'
 
     // MediaPipe Tasks Audio: LiteRT-LM Kokoro-82M neural TTS (GPU/CPU delegates, Apache-2.0)
     implementation 'com.google.mediapipe:tasks-audio:1.4.0'

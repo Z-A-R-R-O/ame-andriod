@@ -547,6 +547,7 @@ class AgentLoop @Inject constructor(
 
     @Volatile private var activeCognitiveRequestId: String? = null
     private var unifiedStateStore = com.opendroid.ai.core.cognition.UnifiedConversationStateStore()
+    private var evolutionEngineRef: com.opendroid.ai.core.cognition.EvolutionEngine? = null
 
     @Inject
     internal fun attachSynchronyServices(
@@ -557,6 +558,13 @@ class AgentLoop @Inject constructor(
             this.voicePipelineTracer = tracer
         }
         this.unifiedStateStore = stateStore
+    }
+
+    @Inject
+    internal fun attachEvolutionEngine(
+        engine: com.opendroid.ai.core.cognition.EvolutionEngine
+    ) {
+        this.evolutionEngineRef = engine
     }
 
     // Speak callback to be implemented by TTS service
@@ -1663,6 +1671,29 @@ class AgentLoop @Inject constructor(
                 )
             )
             cognitiveOrchestrator.updateLifecycleFromAgent(_agentState.value)
+            evolutionEngineRef?.let { evo ->
+                val activeProv = turnPrep.request.availableCapabilities.providerName
+                val activeMod = turnPrep.request.availableCapabilities.modelId
+                val queryTextSnapshot = userMsg.text
+                val replySnapshot = finalReplyMsg.text
+                val privacyReq = turnPrep.request.privacyRequirement
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        evo.recordTurnOutcome(
+                            modelId = activeMod,
+                            providerName = activeProv,
+                            latencyMs = totalMs,
+                            succeeded = replySnapshot.isNotBlank()
+                        )
+                        evo.evaluateCuriosityGap(
+                            userQuery = queryTextSnapshot,
+                            retrievedMemories = emptyList(),
+                            modelReply = replySnapshot,
+                            privacyRequirement = privacyReq
+                        )
+                    }
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: LLMException) {

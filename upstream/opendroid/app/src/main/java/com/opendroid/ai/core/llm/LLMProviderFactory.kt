@@ -241,8 +241,13 @@ class LLMProviderFactory private constructor(
                 (getProviderByName("Google Gemini") as? com.opendroid.ai.core.llm.providers.GeminiProvider)?.prewarmConnection()
             }
         }
-        val usesLocalDirectly = canonical == "LiteRT-LM (On-device)"
+        val usesLocalDirectly = canonical == "LiteRT-LM (On-device)" ||
+            config.modelExecutionMode in setOf(
+                com.opendroid.ai.core.cognition.ModelExecutionMode.LOCAL,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.LOCAL_ONLY
+            )
         val multiModelUsesLocal = config.modelExecutionMode in setOf(
+            com.opendroid.ai.core.cognition.ModelExecutionMode.SMART_AUTO,
             com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
             com.opendroid.ai.core.cognition.ModelExecutionMode.RACE,
             com.opendroid.ai.core.cognition.ModelExecutionMode.PARALLEL,

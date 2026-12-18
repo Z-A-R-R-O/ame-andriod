@@ -31,6 +31,9 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
+import com.google.mediapipe.tasks.genai.llminference.ProgressListener
 import kotlinx.coroutines.channels.awaitClose
 
 /**
@@ -58,6 +61,14 @@ class LiteRTLMProvider @Inject constructor(
     @Volatile
     private var cachedConfig: LLMConfig? = null
 
+    @Volatile
+    var lastInitializedBackend: String? = null
+        private set
+
+    @Volatile
+    var lastInitializeDurationMs: Long = 0L
+        private set
+
     init {
         configScope.launch {
             settingsRepository.llmConfig.collect { cfg ->
@@ -82,9 +93,29 @@ class LiteRTLMProvider @Inject constructor(
      * Falls back to the recommended LiteRT model if the selection isn't a LiteRT model.
      */
     private fun resolveModelSpec(modelId: String): OnDeviceModelSpec {
-        return modelRepository.get().resolveLiteRTSpec(modelId)
-            ?: OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
+        val repo = modelRepository.get()
+        val requested = repo.resolveLiteRTSpec(modelId)
+        if (requested != null && isSpecVerifiedOnDisk(requested)) {
+            return requested
+        }
+        val recommended = OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
+        if (recommended != null && isSpecVerifiedOnDisk(recommended)) {
+            return recommended
+        }
+        val emergencyQwen = OnDeviceModelRegistry.findById("qwen-2.5-0.5b-it-litert")
+        if (emergencyQwen != null && isSpecVerifiedOnDisk(emergencyQwen)) {
+            return emergencyQwen
+        }
+        return requested
+            ?: recommended
             ?: throw IllegalStateException("No LiteRT-LM models registered in OnDeviceModelRegistry")
+    }
+
+    private fun isSpecVerifiedOnDisk(spec: OnDeviceModelSpec): Boolean {
+        val modelFile = File(getModelFilePath(spec))
+        if (!modelFile.exists() || modelFile.length() == 0L) return false
+        val manifestFile = modelFile.parentFile?.let(ModelStoragePaths::manifestFile) ?: return false
+        return artifactVerifier.verifyForStartup(modelFile, manifestFile, spec) == ArtifactVerificationResult.Valid
     }
 
     /**
@@ -363,6 +394,10 @@ class LiteRTLMProvider @Inject constructor(
     private fun openEngine(modelPath: String, spec: OnDeviceModelSpec): LiteRTEngine {
         verifyModelFileIntegrity(modelPath, spec)
 
+        if (modelPath.endsWith(".task", ignoreCase = true)) {
+            return openLegacyTaskEngine(modelPath, spec)
+        }
+
         Log.i(TAG, "[INIT FLOW] Configuring EngineConfig with path: $modelPath, maxNumTokens: ${spec.contextWindow}")
         // maxNumTokens is the TOTAL token capacity (input + output) of the
         // engine. It must match the model's KV-cache size (spec.contextWindow),
@@ -386,10 +421,13 @@ class LiteRTLMProvider @Inject constructor(
                 cacheDir = context.cacheDir.absolutePath
             )
             var candidate: Engine? = null
+            val tOpen = System.currentTimeMillis()
             try {
                 candidate = Engine(config)
                 candidate.initialize()
-                Log.i(TAG, "[INIT FLOW] LiteRT Engine initialized successfully on ${config.backend} and cached.")
+                lastInitializedBackend = config.backend::class.simpleName ?: config.backend.toString()
+                lastInitializeDurationMs = (System.currentTimeMillis() - tOpen).coerceAtLeast(0L)
+                Log.i(TAG, "[INIT FLOW] LiteRT Engine initialized successfully on ${config.backend} (${lastInitializeDurationMs}ms) and cached.")
                 return NativeEngine(candidate, context.filesDir)
             } catch (e: Throwable) {
                 Log.e(TAG, "[INIT FLOW] Failed to initialize LiteRT Engine on ${config.backend}.", e)
@@ -399,6 +437,83 @@ class LiteRTLMProvider @Inject constructor(
         }
         Log.e(TAG, "[INIT FLOW] [CRITICAL FAILURE] Failed to initialize LiteRT Engine on every backend.", lastFailure)
         throw lastFailure ?: IllegalStateException("LiteRT Engine initialization produced no engine")
+    }
+
+    private fun openLegacyTaskEngine(modelPath: String, spec: OnDeviceModelSpec): LiteRTEngine {
+        val preferred = listOf(LlmInference.Backend.CPU, LlmInference.Backend.GPU)
+        var lastFailure: Throwable? = null
+        for (backend in preferred) {
+            val tOpen = System.currentTimeMillis()
+            var llm: LlmInference? = null
+            try {
+                val options = LlmInference.LlmInferenceOptions.builder()
+                    .setModelPath(modelPath)
+                    .setMaxTokens(spec.contextWindow.coerceAtLeast(512))
+                    .setMaxTopK(40)
+                    .setPreferredBackend(backend)
+                    .build()
+                llm = LlmInference.createFromOptions(context, options)
+                lastInitializedBackend = "MediaPipe-${backend.name}"
+                lastInitializeDurationMs = (System.currentTimeMillis() - tOpen).coerceAtLeast(0L)
+                Log.i(TAG, "[INIT FLOW] Legacy .task Engine initialized on MediaPipe-${backend.name} (${lastInitializeDurationMs}ms).")
+                return MediaPipeTaskEngine(llm)
+            } catch (t: Throwable) {
+                Log.w(TAG, "[INIT FLOW] Failed MediaPipe .task init on ${backend.name}: ${t.message}")
+                lastFailure = t
+                runCatching { llm?.close() }
+            }
+        }
+        throw lastFailure ?: IllegalStateException("Failed to initialize legacy .task model $modelPath")
+    }
+
+    private class MediaPipeTaskEngine(
+        private val llm: LlmInference
+    ) : LiteRTEngine {
+        override fun openSession(temperature: Double): LiteRTSession {
+            val opts = LlmInferenceSession.LlmInferenceSessionOptions.builder()
+                .setTopK(40)
+                .setTopP(0.95f)
+                .setTemperature(temperature.toFloat().coerceIn(0.01f, 2.0f))
+                .setRandomSeed(0)
+                .build()
+            return MediaPipeTaskSession(LlmInferenceSession.createFromOptions(llm, opts))
+        }
+
+        override fun close() {
+            runCatching { llm.close() }
+        }
+    }
+
+    private class MediaPipeTaskSession(
+        private val session: LlmInferenceSession
+    ) : LiteRTSession {
+        override fun textChunks(prompt: String): Flow<String> = callbackFlow {
+            session.addQueryChunk(prompt)
+            val future = session.generateResponseAsync(ProgressListener { partial, done ->
+                if (!partial.isNullOrEmpty()) {
+                    trySend(partial)
+                }
+                if (done) {
+                    close()
+                }
+            })
+            future.addListener({
+                try {
+                    future.get()
+                    close()
+                } catch (t: Throwable) {
+                    close(t)
+                }
+            }, Runnable::run)
+            awaitClose {
+                runCatching { session.cancelGenerateResponseAsync() }
+            }
+        }
+
+        override fun cancelAndClose() {
+            runCatching { session.cancelGenerateResponseAsync() }
+            runCatching { session.close() }
+        }
     }
 
     private class NativeEngine(

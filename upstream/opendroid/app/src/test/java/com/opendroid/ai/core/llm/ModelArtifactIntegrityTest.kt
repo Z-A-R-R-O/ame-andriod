@@ -93,7 +93,7 @@ class ModelArtifactIntegrityTest {
     @Test
     fun `Gemma 4 entries pin the exact published artifact sizes`() {
         val sizes = mapOf(
-            "gemma-4-e2b-it-litert" to 2588147712L,
+            "gemma-4-e2b-it-litert" to 2481831936L,
             "gemma-4-e4b-it-litert" to 3659530240L
         )
 
