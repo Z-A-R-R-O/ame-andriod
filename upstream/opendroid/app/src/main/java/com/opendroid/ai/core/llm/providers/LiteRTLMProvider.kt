@@ -129,6 +129,47 @@ class LiteRTLMProvider @Inject constructor(
     /** Closes the cached engine, whichever model it holds, once its session ends. */
     suspend fun releaseEngine() = engineHost.close()
 
+    /** Returns true when a LiteRT-LM native model engine is currently resident in memory. */
+    fun isEngineResident(): Boolean = engineHost.currentModelPath() != null
+
+    /** Returns the filesystem path of the currently resident LiteRT-LM model, or null if unloaded. */
+    fun activeResidentModelPath(): String? = engineHost.currentModelPath()
+
+    /**
+     * Safely pre-loads the active on-device LiteRT model only when thermal, battery, and RAM
+     * conditions permit. Never blocks foreground audio capture.
+     */
+    suspend fun prewarmIfSafe(
+        modelIdOverride: String? = null,
+        thermalZone: com.opendroid.ai.core.voice.ThermalZone = com.opendroid.ai.core.voice.ThermalZone.COOL,
+        minAvailableRamMb: Long = 1_100L
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (thermalZone == com.opendroid.ai.core.voice.ThermalZone.HOT ||
+            thermalZone == com.opendroid.ai.core.voice.ThermalZone.CRITICAL
+        ) {
+            return@withContext false
+        }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm?.isPowerSaveMode == true) return@withContext false
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        if (am != null) {
+            val memInfo = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            val availMb = memInfo.availMem / (1024L * 1024L)
+            if (availMb < minAvailableRamMb) return@withContext false
+        }
+        val modelId = modelIdOverride?.takeIf { it.isNotBlank() } ?: fastConfig().selectedModelFor(name)
+        val spec = modelRepository.get().resolveLiteRTSpec(modelId) ?: return@withContext false
+        val modelPath = getModelFilePath(spec)
+        if (engineHost.holds(modelPath)) return@withContext true
+        runCatching {
+            checkSdkCompatibility(spec)
+            checkModelReady(modelPath, spec)
+            engineHost.prewarm(modelPath, spec)
+            true
+        }.getOrDefault(false)
+    }
+
     /** Safely pre-loads the active on-device LiteRT model into resident RAM if already downloaded. */
     suspend fun prewarmIfConfigured(): Boolean = withContext(Dispatchers.IO) {
         val modelId = fastConfig().selectedModelFor(name)

@@ -1,6 +1,7 @@
 package com.opendroid.ai.core.aora
 
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
@@ -409,7 +410,9 @@ data class AoraHardwareCapabilityReport(
     val notificationPermissionGranted: Boolean,
     val isDeviceLocked: Boolean,
     val batteryPct: Int?,
-    val charging: Boolean
+    val charging: Boolean,
+    val powerSaveActive: Boolean = false,
+    val dndQuietActive: Boolean = false
 )
 
 object AoraHardwareCapabilityAudit {
@@ -445,6 +448,14 @@ object AoraHardwareCapabilityAudit {
         }.getOrNull()
         val charging = runCatching { bm?.isCharging == true }.getOrDefault(false)
 
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val dndQuiet = runCatching {
+            val filter = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
+            filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        }.getOrDefault(false)
+        val powerSave = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+
         return AoraHardwareCapabilityReport(
             androidRelease = Build.VERSION.RELEASE ?: "unknown",
             sdkInt = Build.VERSION.SDK_INT,
@@ -460,7 +471,9 @@ object AoraHardwareCapabilityAudit {
             notificationPermissionGranted = notifOk,
             isDeviceLocked = locked,
             batteryPct = battPct,
-            charging = charging
+            charging = charging,
+            powerSaveActive = powerSave,
+            dndQuietActive = dndQuiet
         )
     }
 
@@ -516,6 +529,7 @@ enum class EdgeSide(val label: String) {
 enum class EdgeActivityLighting(val label: String, val animatesPerimeter: Boolean) {
     IDLE("IDLE", animatesPerimeter = false),
     READY("READY", animatesPerimeter = false),
+    ECHO("ECHO", animatesPerimeter = false),
     LISTENING("LISTENING", animatesPerimeter = true),
     TRANSCRIBING("TRANSCRIBING", animatesPerimeter = true),
     THINKING("THINKING", animatesPerimeter = true),
@@ -586,6 +600,8 @@ data class AoraExperienceState(
     val speechEmotion: String = "warm",
     val audioAmplitude: Float = 0f,
     val overlayPermitted: Boolean = false,
+    val dndQuietActive: Boolean = false,
+    val powerSaveActive: Boolean = false,
     val edgeConfig: AoraEdgeConfig = AoraEdgeConfig(),
     val sessionId: Long = 0L
 )
@@ -595,7 +611,7 @@ object AoraExperienceReducer {
     /**
      * Resolves perimeter illumination strictly by LOVQ Masterplan priority:
      * Emergency stop / permission loss > approval / listening > speaking > transcribing/thinking >
-     * background jobs > complete/error transient > open ready panel > idle.
+     * background jobs (suppressed under DND / Power Saver) > complete/error transient > ECHO/open ready > idle.
      */
     fun reduceActivity(
         voice: AudioSessionSnapshot,
@@ -603,7 +619,9 @@ object AoraExperienceReducer {
         tasks: List<AoraTaskSnapshot>,
         panelOpen: Boolean,
         pendingTransient: EdgeActivityLighting?,
-        config: AoraEdgeConfig
+        config: AoraEdgeConfig,
+        dndQuietActive: Boolean = false,
+        powerSaveActive: Boolean = false
     ): EdgeActivityLighting {
         if (voice.emergencyStopped || !voice.hasMicPermission) {
             return if (pendingTransient == EdgeActivityLighting.ERROR) {
@@ -614,6 +632,9 @@ object AoraExperienceReducer {
                 EdgeActivityLighting.IDLE
             }
         }
+        val quietBackground = dndQuietActive ||
+            powerSaveActive ||
+            (aora.tempSuspended && aora.suspendReason == "battery_saver_active")
         return when (voice.state) {
             AudioSessionState.WAKE_DETECTED,
             AudioSessionState.LISTENING -> EdgeActivityLighting.LISTENING
@@ -627,8 +648,10 @@ object AoraExperienceReducer {
                 aora.state == AoraState.THINKING -> EdgeActivityLighting.THINKING
                 pendingTransient == EdgeActivityLighting.COMPLETE ||
                     pendingTransient == EdgeActivityLighting.ERROR -> pendingTransient
-                tasks.isNotEmpty() && config.edgeBackgroundWorkingLightingEnabled -> EdgeActivityLighting.WORKING
+                tasks.isNotEmpty() && config.edgeBackgroundWorkingLightingEnabled && !quietBackground ->
+                    EdgeActivityLighting.WORKING
                 panelOpen -> EdgeActivityLighting.READY
+                aora.state == AoraState.ECHO -> EdgeActivityLighting.ECHO
                 else -> EdgeActivityLighting.IDLE
             }
         }

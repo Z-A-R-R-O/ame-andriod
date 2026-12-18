@@ -121,5 +121,29 @@ class LovqArchitectureTest {
             config = cfg
         )
         assertEquals(EdgeActivityLighting.IDLE, idle)
+
+        // Warm follow-up ECHO window with closed panel -> subtle ECHO presence (non-animating perimeter)
+        val echo = AoraExperienceReducer.reduceActivity(
+            voice = AudioSessionSnapshot(hasMicPermission = true, state = AudioSessionState.STANDBY),
+            aora = AoraStatusSnapshot(state = AoraState.ECHO),
+            tasks = emptyList(),
+            panelOpen = false,
+            pendingTransient = null,
+            config = cfg
+        )
+        assertEquals(EdgeActivityLighting.ECHO, echo)
+        assertFalse(echo.animatesPerimeter)
+
+        // DND / Power Saver suppresses background WORKING glow without dropping foreground voice
+        val quietSuppressed = AoraExperienceReducer.reduceActivity(
+            voice = AudioSessionSnapshot(hasMicPermission = true, state = AudioSessionState.STANDBY),
+            aora = AoraStatusSnapshot(state = AoraState.ZERO),
+            tasks = tasks,
+            panelOpen = false,
+            pendingTransient = null,
+            config = cfg,
+            dndQuietActive = true
+        )
+        assertEquals(EdgeActivityLighting.IDLE, quietSuppressed)
     }
 }

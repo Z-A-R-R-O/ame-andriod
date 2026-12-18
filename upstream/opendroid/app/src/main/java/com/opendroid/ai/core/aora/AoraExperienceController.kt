@@ -102,7 +102,16 @@ class AoraExperienceController @Inject constructor(
     }
 
     fun refreshOverlayPermission() {
-        rebuildSnapshot(overlayPermitted = AoraHardwareCapabilityAudit.canDrawOverlays(context))
+        refreshSystemFlags()
+    }
+
+    fun refreshSystemFlags() {
+        val hw = AoraHardwareCapabilityAudit.inspect(context)
+        rebuildSnapshot(
+            overlayPermitted = AoraHardwareCapabilityAudit.canDrawOverlays(context),
+            dndQuietActive = hw.dndQuietActive,
+            powerSaveActive = hw.powerSaveActive
+        )
     }
 
     fun setPanelOpen(open: Boolean) {
@@ -270,6 +279,8 @@ class AoraExperienceController @Inject constructor(
         tasks: List<AoraTaskSnapshot> = _experience.value.tasks,
         amplitude: Float = _experience.value.audioAmplitude,
         overlayPermitted: Boolean = _experience.value.overlayPermitted,
+        dndQuietActive: Boolean = _experience.value.dndQuietActive,
+        powerSaveActive: Boolean = _experience.value.powerSaveActive,
         edgeConfig: AoraEdgeConfig = _experience.value.edgeConfig
     ) {
         val nextActivity = AoraExperienceReducer.reduceActivity(
@@ -278,7 +289,9 @@ class AoraExperienceController @Inject constructor(
             tasks = tasks,
             panelOpen = panelOpen,
             pendingTransient = pendingTransientOutcome,
-            config = edgeConfig
+            config = edgeConfig,
+            dndQuietActive = dndQuietActive,
+            powerSaveActive = powerSaveActive
         )
         val pose = lovqController.pose.value
         _experience.value = _experience.value.copy(
@@ -292,6 +305,8 @@ class AoraExperienceController @Inject constructor(
             emotionName = pose.expressionName,
             audioAmplitude = amplitude.coerceIn(0f, 1f),
             overlayPermitted = overlayPermitted,
+            dndQuietActive = dndQuietActive,
+            powerSaveActive = powerSaveActive,
             edgeConfig = edgeConfig,
             sessionId = voice.activeSessionId
         )

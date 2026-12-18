@@ -131,13 +131,20 @@ class AoraEdgeOverlayService : Service() {
         }
         lastConfig = cfg
 
-        val reduced = cfg.reducedMotion
+        val reduced = cfg.reducedMotion || state.powerSaveActive
         val pView = perimeterView
         if (pView != null) {
+            val quietSuppress = state.dndQuietActive ||
+                state.powerSaveActive ||
+                (state.aora.tempSuspended && state.aora.suspendReason == "battery_saver_active")
             val animates = state.activity.animatesPerimeter &&
-                ((state.activity == EdgeActivityLighting.WORKING && cfg.edgeBackgroundWorkingLightingEnabled) ||
+                ((state.activity == EdgeActivityLighting.WORKING && cfg.edgeBackgroundWorkingLightingEnabled && !quietSuppress) ||
                     (state.activity != EdgeActivityLighting.WORKING && cfg.edgeVoiceLightingEnabled))
-            if (animates && state.activity != EdgeActivityLighting.IDLE && state.activity != EdgeActivityLighting.READY) {
+            if (animates &&
+                state.activity != EdgeActivityLighting.IDLE &&
+                state.activity != EdgeActivityLighting.READY &&
+                state.activity != EdgeActivityLighting.ECHO
+            ) {
                 pView.visibility = View.VISIBLE
                 pView.updateState(state.activity, state.audioAmplitude, cfg.lightingPct / 100f, reduced)
             } else {
@@ -446,10 +453,10 @@ class AoraEdgeOverlayService : Service() {
             side = cfg.side
             handleLenPx = dp(cfg.handleSizeDp.toFloat()).toFloat()
             val baseAlpha = (cfg.visibilityPct / 100f * 255f).toInt().coerceIn(25, 255)
-            alphaInt = if (activity == EdgeActivityLighting.LISTENING || activity == EdgeActivityLighting.SPEAKING) {
-                235
-            } else {
-                baseAlpha
+            alphaInt = when (activity) {
+                EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING -> 235
+                EdgeActivityLighting.ECHO -> maxOf(baseAlpha, 175)
+                else -> baseAlpha
             }
             invalidate()
         }
@@ -564,7 +571,10 @@ class AoraEdgeOverlayService : Service() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            if (activity == EdgeActivityLighting.IDLE || activity == EdgeActivityLighting.READY) return
+            if (activity == EdgeActivityLighting.IDLE ||
+                activity == EdgeActivityLighting.READY ||
+                activity == EdgeActivityLighting.ECHO
+            ) return
             val elapsedSec = (SystemClock.uptimeMillis() - startedMs) / 1000f
             val baseAlpha = when (activity) {
                 EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING ->
@@ -614,6 +624,7 @@ class AoraEdgeOverlayService : Service() {
             amp = if (reduced) 0.3f else when (activity) {
                 EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING -> maxOf(0.22f, audioAmp)
                 EdgeActivityLighting.THINKING, EdgeActivityLighting.WORKING -> 0.38f
+                EdgeActivityLighting.ECHO -> 0.20f
                 else -> 0.14f
             }
             active = visible

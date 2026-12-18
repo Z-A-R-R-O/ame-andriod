@@ -60,6 +60,12 @@ class OpenDroidService : Service() {
     @Inject
     lateinit var voicePipelineTracer: com.opendroid.ai.core.voice.VoicePipelineTracer
 
+    @Inject
+    lateinit var liteRTLMProvider: com.opendroid.ai.core.llm.providers.LiteRTLMProvider
+
+    @Inject
+    lateinit var aoraExperienceController: com.opendroid.ai.core.aora.AoraExperienceController
+
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var foregroundStarted = false
     private var lifecycleReceiver: BroadcastReceiver? = null
@@ -164,10 +170,35 @@ class OpenDroidService : Service() {
             }
         }
 
-        // Re-sync isolated :aora sentinel cleanly after conversational turns complete.
+        // Re-sync isolated :aora sentinel cleanly after conversational turns complete, and
+        // asynchronously warm the local LLM ONLY once LISTENING audio capture is already running.
         serviceScope.launch {
             audioSessionCoordinator.snapshot.collectLatest { audioSnapshot ->
                 syncAoraEnvironmentAndSentinel(latestConfig, audioSnapshot.state)
+                if (audioSnapshot.state == AudioSessionState.LISTENING &&
+                    !liteRTLMProvider.isEngineResident()
+                ) {
+                    val zone = audioSessionCoordinator.aoraSnapshot.value.thermalZone
+                    serviceScope.launch(Dispatchers.IO) {
+                        liteRTLMProvider.prewarmIfSafe(thermalZone = zone)
+                    }
+                }
+            }
+        }
+
+        // AORA ZERO strict memory discipline: immediately release resident heavy local weights
+        // when settling into ZERO standby, disabled/suspended states, or critical thermal pressure.
+        serviceScope.launch {
+            audioSessionCoordinator.aoraSnapshot.collectLatest { aoraSnap ->
+                val shouldUnload = aoraSnap.state == com.opendroid.ai.core.aora.AoraState.ZERO ||
+                    aoraSnap.state == com.opendroid.ai.core.aora.AoraState.DISABLED ||
+                    aoraSnap.state == com.opendroid.ai.core.aora.AoraState.SUSPENDED ||
+                    aoraSnap.thermalZone == com.opendroid.ai.core.voice.ThermalZone.CRITICAL
+                if (shouldUnload && liteRTLMProvider.isEngineResident()) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        liteRTLMProvider.releaseEngine()
+                    }
+                }
             }
         }
 
@@ -386,6 +417,10 @@ class OpenDroidService : Service() {
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
                         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                         audioSessionCoordinator.setBatterySaverActive(pm?.isPowerSaveMode == true)
+                        aoraExperienceController.refreshSystemFlags()
+                    }
+                    android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
+                        aoraExperienceController.refreshSystemFlags()
                     }
                 }
             }
@@ -395,8 +430,24 @@ class OpenDroidService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        aoraExperienceController.refreshSystemFlags()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val aoraState = audioSessionCoordinator.aoraSnapshot.value.state
+        @Suppress("DEPRECATION")
+        val lowMemoryTrim = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
+                aoraState == com.opendroid.ai.core.aora.AoraState.ZERO)
+        if (lowMemoryTrim && liteRTLMProvider.isEngineResident()) {
+            serviceScope.launch(Dispatchers.IO) {
+                liteRTLMProvider.releaseEngine()
+            }
+        }
     }
 
     private fun unregisterPowerAndLockReceiver() {

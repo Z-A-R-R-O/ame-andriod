@@ -46,6 +46,9 @@ internal class LiteRTEngineHost(
      */
     fun holds(modelPath: String): Boolean = cachedModelPath == modelPath
 
+    /** Returns the currently resident model path if a native engine is loaded, else null. */
+    fun currentModelPath(): String? = cachedModelPath
+
     /** Pre-loads [modelPath] into the cached engine without starting a decode session. */
     suspend fun prewarm(modelPath: String, spec: OnDeviceModelSpec) {
         mutex.withLock {

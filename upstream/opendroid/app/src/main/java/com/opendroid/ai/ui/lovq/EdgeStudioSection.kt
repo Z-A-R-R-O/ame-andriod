@@ -561,6 +561,7 @@ fun EdgeStudioSection(
                     listOf(
                         EdgeActivityLighting.IDLE,
                         EdgeActivityLighting.READY,
+                        EdgeActivityLighting.ECHO,
                         EdgeActivityLighting.LISTENING,
                         EdgeActivityLighting.THINKING,
                         EdgeActivityLighting.SPEAKING,
@@ -882,10 +883,14 @@ fun InAppEdgeOverlay(
     if (!norm.enabled || experience.overlayPermitted) return
 
     val activity = experience.activity
+    val quietSuppress = experience.dndQuietActive ||
+        experience.powerSaveActive ||
+        (experience.aora.tempSuspended && experience.aora.suspendReason == "battery_saver_active")
     val lightingOn = activity.animatesPerimeter &&
         activity != EdgeActivityLighting.IDLE &&
         activity != EdgeActivityLighting.READY &&
-        ((activity == EdgeActivityLighting.WORKING && norm.edgeBackgroundWorkingLightingEnabled) ||
+        activity != EdgeActivityLighting.ECHO &&
+        ((activity == EdgeActivityLighting.WORKING && norm.edgeBackgroundWorkingLightingEnabled && !quietSuppress) ||
             (activity != EdgeActivityLighting.WORKING && norm.edgeVoiceLightingEnabled))
 
     BoxWithConstraints(
@@ -941,10 +946,10 @@ fun InAppEdgeOverlay(
         }
 
         val edgeAlign = if (norm.side == EdgeSide.LEFT) Alignment.TopStart else Alignment.TopEnd
-        val handleAlpha = if (activity == EdgeActivityLighting.LISTENING || activity == EdgeActivityLighting.SPEAKING) {
-            0.92f
-        } else {
-            (norm.visibilityPct / 100f).coerceIn(0.10f, 1f)
+        val handleAlpha = when (activity) {
+            EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING -> 0.92f
+            EdgeActivityLighting.ECHO -> maxOf(0.68f, (norm.visibilityPct / 100f))
+            else -> (norm.visibilityPct / 100f).coerceIn(0.10f, 1f)
         }
         val handleTouchH = maxOf(56, norm.handleSizeDp + 16).dp
         val maxHandleTop = (containerH - handleTouchH - 24.dp).coerceAtLeast(48.dp)
