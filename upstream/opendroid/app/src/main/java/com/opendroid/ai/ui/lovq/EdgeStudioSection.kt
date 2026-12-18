@@ -45,11 +45,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -59,10 +61,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +77,9 @@ import com.opendroid.ai.core.aora.AoraExperienceState
 import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
 import com.opendroid.ai.core.aora.EdgeActivityLighting
 import com.opendroid.ai.core.aora.EdgeSide
+import com.opendroid.ai.core.aora.LumenDisplayCorners
+import com.opendroid.ai.core.aora.LumenRenderer
+import com.opendroid.ai.core.aora.LumenSignalSmoother
 import com.opendroid.ai.core.lovq.LovqSharedController
 import com.opendroid.ai.ui.components.AmeSwitchRow
 import com.opendroid.ai.ui.theme.AppTheme
@@ -114,23 +121,48 @@ fun EdgeStudioSection(
     var positionEditMode by remember { mutableStateOf(false) }
     var simScene by remember { mutableStateOf(StudioScene.HOME) }
     var simMode by remember { mutableStateOf(EdgeActivityLighting.IDLE) }
+    var simStartMs by remember { mutableLongStateOf(0L) }
+    var simTickMs by remember { mutableLongStateOf(0L) }
     var simPanelOpen by remember { mutableStateOf(false) }
     var simTasks by remember { mutableIntStateOf(0) }
-    var simFeedback by remember { mutableStateOf("SIMULATION · IDLE") }
+    var simFeedback by remember { mutableStateOf("SIMULATION · STANDBY (INVISIBLE)") }
     val latestNorm by rememberUpdatedState(config.normalized())
     val latestOnChange by rememberUpdatedState(onConfigChange)
 
-    // Transient auto-settle for simulated COMPLETE / ERROR states
-    LaunchedEffect(simMode, simTasks) {
-        if (simMode == EdgeActivityLighting.COMPLETE || simMode == EdgeActivityLighting.ERROR) {
-            delay(1800L)
-            simMode = if (simTasks > 0) EdgeActivityLighting.WORKING else EdgeActivityLighting.IDLE
+    // Transient auto-settle strictly inside isolated sandbox preview
+    LaunchedEffect(simMode, simTasks, simStartMs) {
+        val settleMs = when (simMode) {
+            EdgeActivityLighting.WAKE_VERIFIED -> LumenRenderer.WAKE_FLASH_DURATION_MS + 100L
+            EdgeActivityLighting.COMPLETE -> LumenRenderer.COMPLETE_FLASH_DURATION_MS + 180L
+            EdgeActivityLighting.ERROR -> LumenRenderer.ERROR_PULSE_DURATION_MS + 180L
+            EdgeActivityLighting.INTERRUPTED -> LumenRenderer.INTERRUPTED_DECAY_DURATION_MS + 120L
+            else -> null
+        }
+        if (settleMs != null) {
+            delay(settleMs)
+            simMode = when {
+                simMode == EdgeActivityLighting.WAKE_VERIFIED -> EdgeActivityLighting.LISTENING
+                simTasks > 0 -> EdgeActivityLighting.WORKING
+                else -> EdgeActivityLighting.IDLE
+            }
+            simStartMs = android.os.SystemClock.uptimeMillis()
             simFeedback = "SIMULATION · ${simMode.label}" + if (simTasks > 0) " · $simTasks TASKS" else ""
         }
     }
 
-    fun applySim(next: EdgeActivityLighting, open: Boolean = next in setOf(EdgeActivityLighting.READY, EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING)) {
+    fun applySim(
+        next: EdgeActivityLighting,
+        open: Boolean = next in setOf(
+            EdgeActivityLighting.READY,
+            EdgeActivityLighting.WAKE_VERIFIED,
+            EdgeActivityLighting.LISTENING,
+            EdgeActivityLighting.SPEAKING,
+            EdgeActivityLighting.APPROVAL_REQUIRED
+        )
+    ) {
         simMode = next
+        simStartMs = android.os.SystemClock.uptimeMillis()
+        simTickMs = simStartMs
         simPanelOpen = config.enabled && open
         simFeedback = "SIMULATION · ${next.label}" + if (simTasks > 0) " · $simTasks TASKS" else ""
     }
@@ -216,29 +248,20 @@ fun EdgeStudioSection(
                     }
                 }
 
-                // Dummy Phone Live Preview (230 x 390 dp)
-                val infinite = rememberInfiniteTransition(label = "edgeStudioRim")
-                val breatheAlpha by infinite.animateFloat(
-                    initialValue = 0.2f,
-                    targetValue = 1.0f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(
-                            durationMillis = when (simMode) {
-                                EdgeActivityLighting.ERROR -> 260
-                                EdgeActivityLighting.WORKING -> 1500
-                                EdgeActivityLighting.THINKING -> 1000
-                                else -> 700
-                            }
-                        ),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "rimAlpha"
-                )
-                val activeLightingAlpha = if (!norm.enabled || simMode == EdgeActivityLighting.IDLE || simMode == EdgeActivityLighting.READY) {
-                    0f
-                } else {
-                    val mult = if (norm.reducedMotion) 0.7f else breatheAlpha
-                    (mult * (norm.lightingPct / 100f)).coerceIn(0f, 1f)
+                // Dummy Phone Live LUMEN Preview (230 x 390 dp, strictly isolated sandbox)
+                val previewDrawer = remember { LumenRenderer.CanvasDrawer() }
+                val previewSmoother = remember { LumenSignalSmoother() }
+                val previewAnimActive = expanded && norm.isLightingAllowedFor(simMode) && !norm.reducedMotion
+                LaunchedEffect(previewAnimActive, simMode, simStartMs) {
+                    if (!previewAnimActive) {
+                        previewSmoother.reset()
+                        return@LaunchedEffect
+                    }
+                    while (true) {
+                        withFrameMillis { now ->
+                            simTickMs = now
+                        }
+                    }
                 }
 
                 Box(
@@ -248,36 +271,69 @@ fun EdgeStudioSection(
                         .clip(RoundedCornerShape(28.dp))
                         .background(
                             Brush.radialGradient(
-                                colors = listOf(Color(0xFF444444), Color(0xFF111111), Color(0xFF080808))
+                                colors = listOf(Color(0xFF282A30), Color(0xFF101114), Color(0xFF070709))
                             )
                         )
-                        .border(1.dp, Color(0xFF555555), RoundedCornerShape(28.dp))
+                        .border(0.75.dp, Color(0xFF33363E), RoundedCornerShape(28.dp))
                 ) {
-                    // Perimeter Illumination Simulation
-                    if (activeLightingAlpha > 0.02f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(1.5.dp)
-                                .border(
-                                    width = 2.dp,
-                                    color = Color(0xFFEEEEEE).copy(alpha = activeLightingAlpha),
-                                    shape = RoundedCornerShape(26.dp)
+                    // Shared LUMEN Canvas inside sandbox phone preview
+                    if (norm.isLightingAllowedFor(simMode)) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val elapsedMs = if (simStartMs > 0L) (simTickMs - simStartMs).coerceAtLeast(0L) else 0L
+                            val syntheticAmp = when (simMode) {
+                                EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING ->
+                                    (0.32f + 0.56f * abs(sin((elapsedMs / 1000f) * 3.4f))).coerceIn(0f, 1f)
+                                else -> 0f
+                            }
+                            val smoothedAmp = previewSmoother.updateAudio(
+                                rawAmplitude = syntheticAmp,
+                                sensitivity = norm.audioSensitivity,
+                                vadActive = simMode == EdgeActivityLighting.LISTENING
+                            )
+                            val frame = LumenRenderer.computeFrame(
+                                activity = simMode,
+                                elapsedMs = elapsedMs,
+                                smoothedAudioAmp = smoothedAmp,
+                                vadActive = simMode == EdgeActivityLighting.LISTENING,
+                                config = norm,
+                                reducedMotion = norm.reducedMotion,
+                                smoother = previewSmoother
+                            )
+                            val r = 28.dp.toPx()
+                            drawIntoCanvas { c ->
+                                previewDrawer.draw(
+                                    canvas = c.nativeCanvas,
+                                    width = size.width,
+                                    height = size.height,
+                                    corners = LumenDisplayCorners(r, r, r, r),
+                                    density = density.density,
+                                    config = norm,
+                                    frame = frame,
+                                    scaleFactor = 0.85f
                                 )
-                        )
+                            }
+                        }
                     }
 
-                    // Simulated phone content
+                    // Simulated punch-hole camera cutout dot + phone content
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(18.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("14:46", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFFCCCCCC))
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF020203))
+                                    .border(0.5.dp, Color(0xFF2B2D33), RoundedCornerShape(50))
+                            )
                             Text("▮▮ ▰", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = Color(0xFFCCCCCC))
                         }
                         Spacer(modifier = Modifier.height(26.dp))
@@ -553,21 +609,24 @@ fun EdgeStudioSection(
                     }
                 }
 
-                Text("Simulated Activity State", fontSize = 11.sp, color = colors.textSecondary)
+                Text("Simulated LUMEN State (Sandbox Only)", fontSize = 11.sp, color = colors.textSecondary)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
                         EdgeActivityLighting.IDLE,
-                        EdgeActivityLighting.READY,
-                        EdgeActivityLighting.ECHO,
+                        EdgeActivityLighting.WAKE_VERIFIED,
                         EdgeActivityLighting.LISTENING,
+                        EdgeActivityLighting.TRANSCRIBING,
                         EdgeActivityLighting.THINKING,
                         EdgeActivityLighting.SPEAKING,
                         EdgeActivityLighting.WORKING,
+                        EdgeActivityLighting.LEARNING,
+                        EdgeActivityLighting.APPROVAL_REQUIRED,
                         EdgeActivityLighting.COMPLETE,
-                        EdgeActivityLighting.ERROR
+                        EdgeActivityLighting.ERROR,
+                        EdgeActivityLighting.INTERRUPTED
                     ).forEach { act ->
                         FilterChip(
                             selected = simMode == act,
@@ -709,25 +768,89 @@ fun EdgeStudioSection(
                     range = 10f..100f,
                     onValueChange = { onConfigChange(norm.copy(visibilityPct = it.roundToInt())) }
                 )
+                AmeSwitchRow(
+                    title = "Enable LUMEN Perimeter Lighting",
+                    subtitle = "Ultra-thin inward glow active only on verified events (invisible at rest).",
+                    checked = norm.edgeLightingEnabled,
+                    onCheckedChange = { onConfigChange(norm.copy(edgeLightingEnabled = it)) }
+                )
                 SliderRow(
-                    label = "Edge Lighting",
+                    label = "Light Intensity",
                     valueText = "${norm.lightingPct}%",
                     value = norm.lightingPct.toFloat(),
                     range = 10f..100f,
                     onValueChange = { onConfigChange(norm.copy(lightingPct = it.roundToInt())) }
                 )
+                SliderRow(
+                    label = "Stroke Thickness",
+                    valueText = "${"%.2f".format(java.util.Locale.US, norm.strokeThicknessDp)} dp",
+                    value = norm.strokeThicknessDp,
+                    range = 0.6f..2.4f,
+                    onValueChange = { onConfigChange(norm.copy(strokeThicknessDp = it)) }
+                )
+                SliderRow(
+                    label = "Glow Softness",
+                    valueText = "${norm.glowSoftnessPct}%",
+                    value = norm.glowSoftnessPct.toFloat(),
+                    range = 10f..100f,
+                    onValueChange = { onConfigChange(norm.copy(glowSoftnessPct = it.roundToInt())) }
+                )
+                SliderRow(
+                    label = "Wake Flash Intensity",
+                    valueText = "${norm.wakeFlashIntensityPct}%",
+                    value = norm.wakeFlashIntensityPct.toFloat(),
+                    range = 20f..100f,
+                    onValueChange = { onConfigChange(norm.copy(wakeFlashIntensityPct = it.roundToInt())) }
+                )
+                SliderRow(
+                    label = "Audio Sensitivity",
+                    valueText = "${"%.2f".format(java.util.Locale.US, norm.audioSensitivity)}×",
+                    value = norm.audioSensitivity,
+                    range = 0.5f..2.5f,
+                    onValueChange = { onConfigChange(norm.copy(audioSensitivity = it)) }
+                )
 
                 AmeSwitchRow(
+                    title = "Wake Verified Flash",
+                    subtitle = "Brief white edge flash only on verified wake phrase detection.",
+                    checked = norm.edgeWakeFlashEnabled,
+                    onCheckedChange = { onConfigChange(norm.copy(edgeWakeFlashEnabled = it)) }
+                )
+                AmeSwitchRow(
                     title = "Voice Perimeter Illumination",
-                    subtitle = "Audio-reactive glow while listening or speaking.",
+                    subtitle = "Audio-reactive glow while listening, transcribing, or speaking.",
                     checked = norm.edgeVoiceLightingEnabled,
                     onCheckedChange = { onConfigChange(norm.copy(edgeVoiceLightingEnabled = it)) }
                 )
                 AmeSwitchRow(
-                    title = "Background Job Pulse",
-                    subtitle = "Slow low-frequency perimeter glow while agent tasks run.",
+                    title = "Thinking Perimeter Segment",
+                    subtitle = "Slow traveling light around display corners while reasoning.",
+                    checked = norm.edgeThinkingLightingEnabled,
+                    onCheckedChange = { onConfigChange(norm.copy(edgeThinkingLightingEnabled = it)) }
+                )
+                AmeSwitchRow(
+                    title = "Background Job Segment",
+                    subtitle = "Subtle low-intensity light segment while background tasks run.",
                     checked = norm.edgeBackgroundWorkingLightingEnabled,
                     onCheckedChange = { onConfigChange(norm.copy(edgeBackgroundWorkingLightingEnabled = it)) }
+                )
+                AmeSwitchRow(
+                    title = "Learning Breath (MENTOR)",
+                    subtitle = "Gentle breathing aura during supervised MENTOR learning sessions.",
+                    checked = norm.edgeLearningLightingEnabled,
+                    onCheckedChange = { onConfigChange(norm.copy(edgeLearningLightingEnabled = it)) }
+                )
+                AmeSwitchRow(
+                    title = "Approval Attention Pulse",
+                    subtitle = "Soft pulse whenever an action awaits owner confirmation.",
+                    checked = norm.edgeApprovalLightingEnabled,
+                    onCheckedChange = { onConfigChange(norm.copy(edgeApprovalLightingEnabled = it)) }
+                )
+                AmeSwitchRow(
+                    title = "Completion & Error Pulses",
+                    subtitle = "Short confirmation flash on finish and dual gentle pulse on error.",
+                    checked = norm.edgeCompletionLightingEnabled,
+                    onCheckedChange = { onConfigChange(norm.copy(edgeCompletionLightingEnabled = it)) }
                 )
                 AmeSwitchRow(
                     title = "Live Mascot in Panel",
@@ -737,7 +860,7 @@ fun EdgeStudioSection(
                 )
                 AmeSwitchRow(
                     title = "Reduced Motion / Battery Saver",
-                    subtitle = "Disables animated perimeter redraws.",
+                    subtitle = "Disables traveling loops and lowers motion transitions.",
                     checked = norm.reducedMotion,
                     onCheckedChange = { onConfigChange(norm.copy(reducedMotion = it)) }
                 )
@@ -886,12 +1009,11 @@ fun InAppEdgeOverlay(
     val quietSuppress = experience.dndQuietActive ||
         experience.powerSaveActive ||
         (experience.aora.tempSuspended && experience.aora.suspendReason == "battery_saver_active")
+    val isBackgroundOnly = activity == EdgeActivityLighting.WORKING ||
+        activity == EdgeActivityLighting.LEARNING
     val lightingOn = activity.animatesPerimeter &&
-        activity != EdgeActivityLighting.IDLE &&
-        activity != EdgeActivityLighting.READY &&
-        activity != EdgeActivityLighting.ECHO &&
-        ((activity == EdgeActivityLighting.WORKING && norm.edgeBackgroundWorkingLightingEnabled && !quietSuppress) ||
-            (activity != EdgeActivityLighting.WORKING && norm.edgeVoiceLightingEnabled))
+        norm.isLightingAllowedFor(activity) &&
+        (!isBackgroundOnly || !quietSuppress)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -900,48 +1022,58 @@ fun InAppEdgeOverlay(
     ) {
         val containerH = maxHeight
         if (lightingOn) {
-            val pulseAlpha = if (norm.reducedMotion) {
-                0.7f
-            } else {
-                val infinite = rememberInfiniteTransition(label = "inAppEdgeRim")
-                val v by infinite.animateFloat(
-                    initialValue = 0.28f,
-                    targetValue = 1.0f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(
-                            durationMillis = when (activity) {
-                                EdgeActivityLighting.ERROR -> 250
-                                EdgeActivityLighting.WORKING -> 1500
-                                EdgeActivityLighting.THINKING -> 1000
-                                else -> 700
-                            }
-                        ),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "inAppRimAlpha"
-                )
-                v
+            val context = LocalContext.current
+            val view = LocalView.current
+            val density = LocalDensity.current
+            val inAppDrawer = remember { LumenRenderer.CanvasDrawer() }
+            val inAppSmoother = remember { LumenSignalSmoother() }
+            var animStartMs by remember { mutableLongStateOf(0L) }
+            var animTickMs by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(activity, experience.transitionNonce, norm.reducedMotion) {
+                animStartMs = android.os.SystemClock.uptimeMillis()
+                animTickMs = animStartMs
+                if (!norm.reducedMotion) {
+                    while (true) {
+                        withFrameMillis { now -> animTickMs = now }
+                    }
+                }
             }
-            val finalAlpha = (pulseAlpha * (0.45f + 0.55f * experience.audioAmplitude) * (norm.lightingPct / 100f))
-                .coerceIn(0f, 0.92f)
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val cornerPx = 22.dp.toPx()
-                val haloPx = 7.dp.toPx()
-                drawRoundRect(
-                    color = Color.White.copy(alpha = finalAlpha * 0.24f),
-                    topLeft = Offset(haloPx / 2f, haloPx / 2f),
-                    size = Size(size.width - haloPx, size.height - haloPx),
-                    cornerRadius = CornerRadius(cornerPx, cornerPx),
-                    style = Stroke(width = haloPx)
+                val elapsedMs = if (norm.reducedMotion) 0L else (animTickMs - animStartMs).coerceAtLeast(0L)
+                val smoothedAmp = inAppSmoother.updateAudio(
+                    rawAmplitude = experience.audioAmplitude,
+                    sensitivity = norm.audioSensitivity,
+                    vadActive = experience.vadSpeechActive
                 )
-                val strokePx = 2.dp.toPx()
-                drawRoundRect(
-                    color = Color(0xFFEEEEEE).copy(alpha = finalAlpha),
-                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = CornerRadius(cornerPx, cornerPx),
-                    style = Stroke(width = strokePx)
+                val frame = LumenRenderer.computeFrame(
+                    activity = activity,
+                    elapsedMs = elapsedMs,
+                    smoothedAudioAmp = smoothedAmp,
+                    vadActive = experience.vadSpeechActive,
+                    config = norm,
+                    reducedMotion = norm.reducedMotion,
+                    smoother = inAppSmoother
                 )
+                if (!frame.isInvisible) {
+                    val corners = LumenDisplayCorners.resolveFromWindow(
+                        context = context,
+                        windowInsets = view.rootWindowInsets,
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        density = density.density
+                    )
+                    drawIntoCanvas { c ->
+                        inAppDrawer.draw(
+                            canvas = c.nativeCanvas,
+                            width = size.width,
+                            height = size.height,
+                            corners = corners,
+                            density = density.density,
+                            config = norm,
+                            frame = frame
+                        )
+                    }
+                }
             }
         }
 

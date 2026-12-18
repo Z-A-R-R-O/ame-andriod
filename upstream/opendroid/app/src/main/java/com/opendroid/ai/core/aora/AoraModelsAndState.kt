@@ -539,23 +539,28 @@ enum class EdgeSide(val label: String) {
 }
 
 /**
- * Authoritative LOVQ EDGE v08 activity & perimeter illumination state ordered strictly by priority.
+ * Authoritative LOVQ EDGE v08 + LUMEN activity & perimeter illumination states ordered strictly by priority.
  */
 enum class EdgeActivityLighting(val label: String, val animatesPerimeter: Boolean) {
-    IDLE("IDLE", animatesPerimeter = false),
+    IDLE("STANDBY", animatesPerimeter = false),
     READY("READY", animatesPerimeter = false),
     ECHO("ECHO", animatesPerimeter = false),
+    WAKE_VERIFIED("WAKE VERIFIED", animatesPerimeter = true),
     LISTENING("LISTENING", animatesPerimeter = true),
     TRANSCRIBING("TRANSCRIBING", animatesPerimeter = true),
     THINKING("THINKING", animatesPerimeter = true),
     SPEAKING("SPEAKING", animatesPerimeter = true),
     WORKING("WORKING", animatesPerimeter = true),
-    COMPLETE("COMPLETE", animatesPerimeter = true),
-    ERROR("ERROR", animatesPerimeter = true)
+    LEARNING("LEARNING", animatesPerimeter = true),
+    APPROVAL_REQUIRED("APPROVAL", animatesPerimeter = true),
+    COMPLETE("COMPLETED", animatesPerimeter = true),
+    ERROR("ERROR", animatesPerimeter = true),
+    INTERRUPTED("INTERRUPTED", animatesPerimeter = true)
 }
 
 /**
- * Persistent validated settings shared identically between native system EDGE v08 and Settings -> Edge Studio.
+ * Persistent validated settings shared identically between native system EDGE v08, LUMEN renderer,
+ * and Settings -> Edge Studio.
  */
 @Serializable
 data class AoraEdgeConfig(
@@ -563,11 +568,21 @@ data class AoraEdgeConfig(
     val side: EdgeSide = EdgeSide.RIGHT,
     val handleSizeDp: Int = 44,
     val visibilityPct: Int = 45,
-    val lightingPct: Int = 65,
+    val lightingPct: Int = 70,
     val liveMascot: Boolean = true,
     val reducedMotion: Boolean = false,
+    val edgeLightingEnabled: Boolean = true,
+    val strokeThicknessDp: Float = 1.15f,
+    val glowSoftnessPct: Int = 65,
+    val wakeFlashIntensityPct: Int = 92,
+    val audioSensitivity: Float = 1.25f,
+    val edgeWakeFlashEnabled: Boolean = true,
     val edgeVoiceLightingEnabled: Boolean = true,
+    val edgeThinkingLightingEnabled: Boolean = true,
     val edgeBackgroundWorkingLightingEnabled: Boolean = true,
+    val edgeLearningLightingEnabled: Boolean = true,
+    val edgeApprovalLightingEnabled: Boolean = true,
+    val edgeCompletionLightingEnabled: Boolean = true,
     val verticalBiasPct: Int = 35,
     val handleHorizontalInsetDp: Int = 0,
     val panelHorizontalOffsetDp: Int = 12,
@@ -577,6 +592,10 @@ data class AoraEdgeConfig(
         handleSizeDp = handleSizeDp.coerceIn(24, 100),
         visibilityPct = visibilityPct.coerceIn(10, 100),
         lightingPct = lightingPct.coerceIn(10, 100),
+        strokeThicknessDp = strokeThicknessDp.coerceIn(0.6f, 2.4f),
+        glowSoftnessPct = glowSoftnessPct.coerceIn(10, 100),
+        wakeFlashIntensityPct = wakeFlashIntensityPct.coerceIn(20, 100),
+        audioSensitivity = audioSensitivity.coerceIn(0.5f, 2.5f),
         verticalBiasPct = verticalBiasPct.coerceIn(10, 85),
         handleHorizontalInsetDp = handleHorizontalInsetDp.coerceIn(0, 24),
         panelHorizontalOffsetDp = panelHorizontalOffsetDp.coerceIn(0, 140),
@@ -590,6 +609,26 @@ data class AoraEdgeConfig(
         panelHorizontalOffsetDp = 12,
         panelVerticalOffsetDp = 0
     )
+
+    fun isLightingAllowedFor(activity: EdgeActivityLighting): Boolean {
+        if (!enabled || !edgeLightingEnabled) return false
+        return when (activity) {
+            EdgeActivityLighting.IDLE,
+            EdgeActivityLighting.READY,
+            EdgeActivityLighting.ECHO -> false
+            EdgeActivityLighting.WAKE_VERIFIED -> edgeWakeFlashEnabled
+            EdgeActivityLighting.LISTENING,
+            EdgeActivityLighting.TRANSCRIBING,
+            EdgeActivityLighting.SPEAKING -> edgeVoiceLightingEnabled
+            EdgeActivityLighting.THINKING -> edgeThinkingLightingEnabled
+            EdgeActivityLighting.WORKING -> edgeBackgroundWorkingLightingEnabled
+            EdgeActivityLighting.LEARNING -> edgeLearningLightingEnabled
+            EdgeActivityLighting.APPROVAL_REQUIRED -> edgeApprovalLightingEnabled
+            EdgeActivityLighting.COMPLETE,
+            EdgeActivityLighting.ERROR,
+            EdgeActivityLighting.INTERRUPTED -> edgeCompletionLightingEnabled
+        }
+    }
 }
 
 data class AoraTaskSnapshot(
@@ -630,11 +669,15 @@ data class AoraExperienceState(
     val emotionName: String = "Neutral",
     val speechEmotion: String = "warm",
     val audioAmplitude: Float = 0f,
+    val vadSpeechActive: Boolean = false,
     val overlayPermitted: Boolean = false,
     val dndQuietActive: Boolean = false,
     val powerSaveActive: Boolean = false,
     val edgeConfig: AoraEdgeConfig = AoraEdgeConfig(),
     val sessionId: Long = 0L,
+    val wakeFlashNonce: Long = 0L,
+    val wakeFlashSessionId: Long = 0L,
+    val transitionNonce: Long = 0L,
     val activeLearningLabel: String = "",
     val activeLearningDetail: String = "",
     val pendingClarificationCount: Int = 0,
@@ -653,9 +696,10 @@ data class AoraExperienceState(
 object AoraExperienceReducer {
 
     /**
-     * Resolves perimeter illumination strictly by LOVQ Masterplan priority:
-     * Emergency stop / permission loss > approval / listening > speaking > transcribing/thinking >
-     * background jobs (suppressed under DND / Power Saver) > complete/error transient > ECHO/open ready > idle.
+     * Resolves perimeter illumination strictly by LOVQ × LUMEN priority:
+     * Emergency stop / permission loss > interruption decay > approval needed > wake flash >
+     * listening > speaking > transcribing > thinking > learning > background jobs (suppressed
+     * under DND / Power Saver) > complete/error transient > ECHO/open ready > standby invisible.
      */
     fun reduceActivity(
         voice: AudioSessionSnapshot,
@@ -665,22 +709,37 @@ object AoraExperienceReducer {
         pendingTransient: EdgeActivityLighting?,
         config: AoraEdgeConfig,
         dndQuietActive: Boolean = false,
-        powerSaveActive: Boolean = false
+        powerSaveActive: Boolean = false,
+        hasPendingApproval: Boolean = false,
+        activeMentorSessions: Int = 0
     ): EdgeActivityLighting {
         if (voice.emergencyStopped || !voice.hasMicPermission) {
-            return if (pendingTransient == EdgeActivityLighting.ERROR) {
-                EdgeActivityLighting.ERROR
-            } else if (panelOpen) {
-                EdgeActivityLighting.READY
-            } else {
-                EdgeActivityLighting.IDLE
+            return when {
+                pendingTransient == EdgeActivityLighting.INTERRUPTED ||
+                    pendingTransient == EdgeActivityLighting.ERROR -> pendingTransient
+                panelOpen -> EdgeActivityLighting.READY
+                else -> EdgeActivityLighting.IDLE
             }
         }
         val quietBackground = dndQuietActive ||
             powerSaveActive ||
             (aora.tempSuspended && aora.suspendReason == "battery_saver_active")
+
+        if (pendingTransient == EdgeActivityLighting.INTERRUPTED ||
+            voice.state == AudioSessionState.INTERRUPTED
+        ) {
+            return EdgeActivityLighting.INTERRUPTED
+        }
+        if (hasPendingApproval) {
+            return EdgeActivityLighting.APPROVAL_REQUIRED
+        }
+        if (pendingTransient == EdgeActivityLighting.WAKE_VERIFIED ||
+            voice.state == AudioSessionState.WAKE_DETECTED
+        ) {
+            return EdgeActivityLighting.WAKE_VERIFIED
+        }
+
         return when (voice.state) {
-            AudioSessionState.WAKE_DETECTED,
             AudioSessionState.LISTENING -> EdgeActivityLighting.LISTENING
             AudioSessionState.SPEAKING -> EdgeActivityLighting.SPEAKING
             AudioSessionState.TRANSCRIBING -> EdgeActivityLighting.TRANSCRIBING
@@ -692,6 +751,9 @@ object AoraExperienceReducer {
                 aora.state == AoraState.THINKING -> EdgeActivityLighting.THINKING
                 pendingTransient == EdgeActivityLighting.COMPLETE ||
                     pendingTransient == EdgeActivityLighting.ERROR -> pendingTransient
+                (activeMentorSessions > 0 || tasks.any { it.id == "evo_teaching" }) &&
+                    config.edgeLearningLightingEnabled && !quietBackground ->
+                    EdgeActivityLighting.LEARNING
                 tasks.isNotEmpty() && config.edgeBackgroundWorkingLightingEnabled && !quietBackground ->
                     EdgeActivityLighting.WORKING
                 panelOpen -> EdgeActivityLighting.READY

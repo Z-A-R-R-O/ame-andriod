@@ -58,6 +58,9 @@ class AoraExperienceController @Inject constructor(
     private var pushToTalkSessionId: Long? = null
     private var lastAgentState: AgentState = AgentState.Idle
     private var lastObservedVoiceState: AudioSessionState = AudioSessionState.DISABLED
+    private var lastWakeFlashSessionId: Long = -1L
+    private var currentWakeFlashNonce: Long = 0L
+    private var currentTransitionNonce: Long = 0L
     private var latestStreamReplyText: String = ""
     private var latestUserCommandText: String = ""
     private var latestRawTranscriptText: String = ""
@@ -76,12 +79,22 @@ class AoraExperienceController @Inject constructor(
                 } else {
                     coordinator.micRmsLevel.value
                 }
-                val enteringWakeOrVoice =
-                    (voiceSnap.state == AudioSessionState.WAKE_DETECTED ||
-                        (voiceSnap.state == AudioSessionState.LISTENING &&
-                            voiceSnap.listeningMode == com.opendroid.ai.core.voice.ListeningMode.VOICE_QUERY)) &&
-                        lastObservedVoiceState != voiceSnap.state
+                val prevVoiceState = lastObservedVoiceState
+                val enteringWake = voiceSnap.state == AudioSessionState.WAKE_DETECTED &&
+                    prevVoiceState != AudioSessionState.WAKE_DETECTED
+                val enteringVoiceQuery = voiceSnap.state == AudioSessionState.LISTENING &&
+                    voiceSnap.listeningMode == com.opendroid.ai.core.voice.ListeningMode.VOICE_QUERY &&
+                    prevVoiceState != AudioSessionState.LISTENING
+                val enteringWakeOrVoice = enteringWake || enteringVoiceQuery
                 lastObservedVoiceState = voiceSnap.state
+
+                // Trigger exactly one wake flash per verified wake turn/session (never duplicate).
+                val aoraLastActMs = coordinator.aoraSnapshot.value.lastActivationEpochMs
+                val wakeFromCoordinator = enteringWake ||
+                    (enteringVoiceQuery &&
+                        aoraLastActMs > 0L &&
+                        (System.currentTimeMillis() - aoraLastActMs) < 1_800L &&
+                        voiceSnap.activeSessionId != lastWakeFlashSessionId)
 
                 if (enteringWakeOrVoice) {
                     latestStreamReplyText = ""
@@ -90,6 +103,22 @@ class AoraExperienceController @Inject constructor(
                     latestActionStatusText = ""
                     latestSpokenCharEndIndex = 0
                     latestPlaybackInterrupted = false
+                }
+                if (wakeFromCoordinator && voiceSnap.activeSessionId != lastWakeFlashSessionId) {
+                    lastWakeFlashSessionId = voiceSnap.activeSessionId
+                    currentWakeFlashNonce += 1L
+                    triggerTransientOutcome(EdgeActivityLighting.WAKE_VERIFIED)
+                } else if (voiceSnap.state == AudioSessionState.INTERRUPTED &&
+                    prevVoiceState != AudioSessionState.INTERRUPTED
+                ) {
+                    latestPlaybackInterrupted = true
+                    triggerTransientOutcome(EdgeActivityLighting.INTERRUPTED)
+                } else if (voiceSnap.state == AudioSessionState.SPEAKING &&
+                    _experience.value.pendingTransientOutcome == EdgeActivityLighting.WAKE_VERIFIED
+                ) {
+                    // Cancel stale wake flash if turn already progressed into speaking.
+                    transientJob?.cancel()
+                    rebuildSnapshot(pendingTransientOutcome = null)
                 }
 
                 val livePartial = voiceSnap.partialTranscript.trim()
@@ -105,6 +134,7 @@ class AoraExperienceController @Inject constructor(
                 rebuildSnapshot(
                     voice = voiceSnap,
                     amplitude = amp,
+                    vadSpeechActive = coordinator.aoraSnapshot.value.metrics.vadActive || amp > 0.04f,
                     panelOpen = if (enteringWakeOrVoice) true else _experience.value.panelOpen,
                     panelExpanded = if (enteringWakeOrVoice) true else _experience.value.panelExpanded,
                     userPartialTranscript = if (voiceSnap.state == AudioSessionState.LISTENING) livePartial else _experience.value.userPartialTranscript,
@@ -488,7 +518,10 @@ class AoraExperienceController @Inject constructor(
                 )
             }
             is AgentState.Idle -> {
-                val hadPlan = prev is AgentState.ExecutingPlan || prev is AgentState.Thinking
+                val hadCompletion = (prev is AgentState.ExecutingPlan ||
+                    prev is AgentState.Thinking ||
+                    prev is AgentState.Speaking) &&
+                    coordinator.snapshot.value.state != AudioSessionState.INTERRUPTED
                 val cleaned = _experience.value.tasks.filterNot {
                     it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
                 }
@@ -502,7 +535,7 @@ class AoraExperienceController @Inject constructor(
                     understandingStage = latestUnderstandingStage,
                     pendingApproval = null
                 )
-                if (hadPlan) {
+                if (hadCompletion) {
                     triggerTransientOutcome(EdgeActivityLighting.COMPLETE)
                 }
             }
@@ -610,9 +643,16 @@ class AoraExperienceController @Inject constructor(
         transientJob?.cancel()
         transientToken += 1L
         val token = transientToken
+        val holdMs = when (outcome) {
+            EdgeActivityLighting.WAKE_VERIFIED -> LumenRenderer.WAKE_FLASH_DURATION_MS
+            EdgeActivityLighting.COMPLETE -> LumenRenderer.COMPLETE_FLASH_DURATION_MS + 120L
+            EdgeActivityLighting.ERROR -> LumenRenderer.ERROR_PULSE_DURATION_MS + 120L
+            EdgeActivityLighting.INTERRUPTED -> LumenRenderer.INTERRUPTED_DECAY_DURATION_MS + 60L
+            else -> 900L
+        }
         rebuildSnapshot(pendingTransientOutcome = outcome)
         transientJob = scope.launch {
-            delay(if (outcome == EdgeActivityLighting.COMPLETE) 1500L else 1200L)
+            delay(holdMs)
             if (token == transientToken && _experience.value.pendingTransientOutcome == outcome) {
                 rebuildSnapshot(pendingTransientOutcome = null)
             }
@@ -628,6 +668,7 @@ class AoraExperienceController @Inject constructor(
         pendingTransientOutcome: EdgeActivityLighting? = _experience.value.pendingTransientOutcome,
         tasks: List<AoraTaskSnapshot> = _experience.value.tasks,
         amplitude: Float = _experience.value.audioAmplitude,
+        vadSpeechActive: Boolean = _experience.value.vadSpeechActive,
         overlayPermitted: Boolean = _experience.value.overlayPermitted,
         dndQuietActive: Boolean = _experience.value.dndQuietActive,
         powerSaveActive: Boolean = _experience.value.powerSaveActive,
@@ -646,6 +687,7 @@ class AoraExperienceController @Inject constructor(
         playbackInterrupted: Boolean = _experience.value.playbackInterrupted,
         pendingApproval: PendingEdgeApproval? = _experience.value.pendingApproval
     ) {
+        val prevActivity = _experience.value.activity
         val nextActivity = AoraExperienceReducer.reduceActivity(
             voice = voice,
             aora = aora,
@@ -654,8 +696,13 @@ class AoraExperienceController @Inject constructor(
             pendingTransient = pendingTransientOutcome,
             config = edgeConfig,
             dndQuietActive = dndQuietActive,
-            powerSaveActive = powerSaveActive
+            powerSaveActive = powerSaveActive,
+            hasPendingApproval = pendingApproval != null,
+            activeMentorSessions = activeMentorSessions
         )
+        if (nextActivity != prevActivity) {
+            currentTransitionNonce += 1L
+        }
         val pose = lovqController.pose.value
         _experience.value = _experience.value.copy(
             voice = voice,
@@ -668,11 +715,15 @@ class AoraExperienceController @Inject constructor(
             tasks = tasks,
             emotionName = pose.expressionName,
             audioAmplitude = amplitude.coerceIn(0f, 1f),
+            vadSpeechActive = vadSpeechActive,
             overlayPermitted = overlayPermitted,
             dndQuietActive = dndQuietActive,
             powerSaveActive = powerSaveActive,
             edgeConfig = edgeConfig,
             sessionId = voice.activeSessionId,
+            wakeFlashNonce = currentWakeFlashNonce,
+            wakeFlashSessionId = lastWakeFlashSessionId,
+            transitionNonce = currentTransitionNonce,
             activeLearningLabel = activeLearningLabel,
             activeLearningDetail = activeLearningDetail,
             pendingClarificationCount = pendingClarificationCount,

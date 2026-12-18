@@ -323,10 +323,12 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/aora/AoraEdgeOverlayService.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraExperienceController.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraOverlayNavigationBridge.kt",
+        "app/src/main/java/com/opendroid/ai/core/aora/LumenRenderer.kt",
         "app/src/main/java/com/opendroid/ai/core/service/AoraSentinelService.kt",
         "app/src/main/java/com/opendroid/ai/core/service/AmeVoiceInteractionService.kt",
         "app/src/main/res/xml/aora_voice_interaction_service.xml",
         "app/src/test/java/com/opendroid/ai/core/aora/AoraArchitectureTest.kt",
+        "app/src/test/java/com/opendroid/ai/core/aora/LumenRendererAndStateTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/aora/AoraS24InstrumentedTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/aora/AlwaysAliveS24QualificationTest.kt",
         # AME-003 PROJECT FLOW (HEAR VII CRYSTAL x LINGUA ULTRA x AORA x EDGE LIVE)

@@ -155,19 +155,23 @@ class AoraEdgeOverlayService : Service() {
             val quietSuppress = state.dndQuietActive ||
                 state.powerSaveActive ||
                 (state.aora.tempSuspended && state.aora.suspendReason == "battery_saver_active")
-            val animates = state.activity.animatesPerimeter &&
-                ((state.activity == EdgeActivityLighting.WORKING && cfg.edgeBackgroundWorkingLightingEnabled && !quietSuppress) ||
-                    (state.activity != EdgeActivityLighting.WORKING && cfg.edgeVoiceLightingEnabled))
-            if (animates &&
-                state.activity != EdgeActivityLighting.IDLE &&
-                state.activity != EdgeActivityLighting.READY &&
-                state.activity != EdgeActivityLighting.ECHO
-            ) {
+            val isBackgroundOnly = state.activity == EdgeActivityLighting.WORKING ||
+                state.activity == EdgeActivityLighting.LEARNING
+            val allowedByState = state.activity.animatesPerimeter &&
+                cfg.isLightingAllowedFor(state.activity) &&
+                (!isBackgroundOnly || !quietSuppress)
+            if (allowedByState) {
                 pView.visibility = View.VISIBLE
-                pView.updateState(state.activity, state.audioAmplitude, cfg.lightingPct / 100f, reduced)
+                pView.updateLumenState(
+                    next = state.activity,
+                    rawAudioAmp = state.audioAmplitude,
+                    vadActive = state.vadSpeechActive,
+                    cfg = cfg,
+                    reduced = reduced,
+                    transitionNonce = state.transitionNonce
+                )
             } else {
-                pView.stopLoop()
-                pView.visibility = View.GONE
+                pView.stopAndHide()
             }
         }
 
@@ -334,9 +338,17 @@ class AoraEdgeOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         val handle = EdgeHandleView(this).apply {
             contentDescription = "Ameila edge handle"
@@ -843,30 +855,93 @@ class AoraEdgeOverlayService : Service() {
     }
 
     private inner class EdgePerimeterView(context: Context) : View(context), Choreographer.FrameCallback {
-        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-        }
-        private val rect = RectF()
+        private val drawer = LumenRenderer.CanvasDrawer()
+        private val smoother = LumenSignalSmoother()
+        private var displayCorners: LumenDisplayCorners? = null
         private var activity = EdgeActivityLighting.IDLE
-        private var amp = 0f
-        private var lightingScale = 0.65f
+        private var config = AoraEdgeConfig()
+        private var rawAmp = 0f
+        private var vadActive = false
+        private var smoothedAudio = 0f
         private var reducedMotion = false
         private var running = false
         private var startedMs = 0L
+        private var lastTransitionNonce = -1L
 
-        fun updateState(next: EdgeActivityLighting, audioAmp: Float, light: Float, reduced: Boolean) {
+        private fun refreshCorners() {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w > 0f && h > 0f) {
+                displayCorners = LumenDisplayCorners.resolveFromWindow(
+                    context = context,
+                    windowInsets = rootWindowInsets,
+                    widthPx = w,
+                    heightPx = h,
+                    density = resources.displayMetrics.density
+                )
+            }
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            refreshCorners()
+        }
+
+        override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+            displayCorners = if (width > 0 && height > 0) {
+                LumenDisplayCorners.resolveFromWindow(
+                    context = context,
+                    windowInsets = insets,
+                    widthPx = width.toFloat(),
+                    heightPx = height.toFloat(),
+                    density = resources.displayMetrics.density
+                )
+            } else {
+                null
+            }
+            return super.onApplyWindowInsets(insets)
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            refreshCorners()
+        }
+
+        fun updateLumenState(
+            next: EdgeActivityLighting,
+            rawAudioAmp: Float,
+            vadActive: Boolean,
+            cfg: AoraEdgeConfig,
+            reduced: Boolean,
+            transitionNonce: Long
+        ) {
+            val stateChanged = activity != next || transitionNonce != lastTransitionNonce
             activity = next
-            amp = audioAmp
-            lightingScale = light
+            config = cfg
+            rawAmp = rawAudioAmp
+            this.vadActive = vadActive
             reducedMotion = reduced
+            smoothedAudio = smoother.updateAudio(rawAudioAmp, cfg.audioSensitivity, vadActive)
+
+            if (stateChanged) {
+                lastTransitionNonce = transitionNonce
+                startedMs = SystemClock.uptimeMillis()
+            }
+
             if (reduced) {
                 stopLoop()
                 invalidate()
             } else if (!running) {
                 running = true
-                startedMs = SystemClock.uptimeMillis()
+                if (startedMs == 0L) startedMs = SystemClock.uptimeMillis()
                 Choreographer.getInstance().postFrameCallback(this)
             }
+        }
+
+        fun stopAndHide() {
+            stopLoop()
+            smoother.reset()
+            visibility = View.GONE
         }
 
         fun stopLoop() {
@@ -874,6 +949,11 @@ class AoraEdgeOverlayService : Service() {
                 running = false
                 Choreographer.getInstance().removeFrameCallback(this)
             }
+        }
+
+        override fun onDetachedFromWindow() {
+            stopLoop()
+            super.onDetachedFromWindow()
         }
 
         override fun doFrame(frameTimeNanos: Long) {
@@ -884,41 +964,45 @@ class AoraEdgeOverlayService : Service() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            if (activity == EdgeActivityLighting.IDLE ||
-                activity == EdgeActivityLighting.READY ||
-                activity == EdgeActivityLighting.ECHO
-            ) return
-            val elapsedSec = (SystemClock.uptimeMillis() - startedMs) / 1000f
-            val baseAlpha = when (activity) {
-                EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING ->
-                    (0.35f + 0.65f * amp) * (0.72f + 0.28f * sin(elapsedSec * 5f))
-                EdgeActivityLighting.THINKING, EdgeActivityLighting.TRANSCRIBING ->
-                    0.45f + 0.35f * (0.5f + 0.5f * cos(elapsedSec * 2.5f))
-                EdgeActivityLighting.WORKING ->
-                    0.22f + 0.22f * (0.5f + 0.5f * sin(elapsedSec * 1.4f))
-                EdgeActivityLighting.COMPLETE ->
-                    (1f - (elapsedSec / 1.4f).coerceIn(0f, 1f)) * 0.9f
-                EdgeActivityLighting.ERROR -> {
-                    val pulse = abs(sin(elapsedSec * PI.toFloat() * 4f))
-                    if (elapsedSec > 1.0f) 0f else pulse
-                }
-                else -> 0f
-            }
-            val finalAlpha = (baseAlpha * lightingScale * 255f).toInt().coerceIn(0, 230)
-            if (finalAlpha <= 2) return
-            val corner = dp(24f).toFloat()
-            // Soft inner silver glow halo matching MONO 08 `.edge-rim { box-shadow: inset 0 0 12px #fff5 }`
-            val haloW = dp(8f).toFloat()
-            strokePaint.strokeWidth = haloW
-            strokePaint.color = Color.argb((finalAlpha * 0.24f).toInt().coerceIn(0, 80), 255, 255, 255)
-            rect.set(haloW / 2f, haloW / 2f, width - haloW / 2f, height - haloW / 2f)
-            canvas.drawRoundRect(rect, corner, corner, strokePaint)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val corners = displayCorners ?: LumenDisplayCorners.resolveFromWindow(
+                context = context,
+                windowInsets = rootWindowInsets,
+                widthPx = w,
+                heightPx = h,
+                density = resources.displayMetrics.density
+            ).also { displayCorners = it }
 
-            val sw = dp(2f).toFloat()
-            strokePaint.strokeWidth = sw
-            strokePaint.color = Color.argb(finalAlpha, 235, 235, 235)
-            rect.set(sw / 2f, sw / 2f, width - sw / 2f, height - sw / 2f)
-            canvas.drawRoundRect(rect, corner, corner, strokePaint)
+            smoothedAudio = smoother.updateAudio(rawAmp, config.audioSensitivity, vadActive)
+            val elapsedMs = (SystemClock.uptimeMillis() - startedMs).coerceAtLeast(0L)
+            val frame = LumenRenderer.computeFrame(
+                activity = activity,
+                elapsedMs = elapsedMs,
+                smoothedAudioAmp = smoothedAudio,
+                vadActive = vadActive,
+                config = config,
+                reducedMotion = reducedMotion,
+                smoother = smoother
+            )
+            if (frame.isInvisible && !frame.needsContinuousFrames) {
+                stopLoop()
+                visibility = GONE
+                return
+            }
+            drawer.draw(
+                canvas = canvas,
+                width = w,
+                height = h,
+                corners = corners,
+                density = resources.displayMetrics.density,
+                config = config,
+                frame = frame
+            )
+            if (!frame.needsContinuousFrames && !reducedMotion) {
+                stopLoop()
+            }
         }
     }
 

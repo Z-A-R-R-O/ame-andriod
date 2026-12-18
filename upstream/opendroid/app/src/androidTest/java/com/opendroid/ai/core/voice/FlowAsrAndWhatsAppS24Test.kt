@@ -2,15 +2,22 @@ package com.opendroid.ai.core.voice
 
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.BatteryManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.view.WindowManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.opendroid.ai.core.actions.InstalledAppResolver
 import com.opendroid.ai.core.agent.ReflexFastActionRouter
 import com.opendroid.ai.core.agent.ReflexRouteDecision
+import com.opendroid.ai.core.aora.AoraEdgeConfig
+import com.opendroid.ai.core.aora.EdgeActivityLighting
+import com.opendroid.ai.core.aora.LumenDisplayCorners
+import com.opendroid.ai.core.aora.LumenRenderer
 import com.opendroid.ai.core.personality.EnglishOutputPolicy
 import com.opendroid.ai.di.ResonanceSingletonEntryPoint
 import dagger.hilt.android.EntryPointAccessors
@@ -70,6 +77,46 @@ class FlowAsrAndWhatsAppS24Test {
             assertTrue(tanglishDecision is ReflexRouteDecision.LaunchApp)
             assertEquals("com.whatsapp", (tanglishDecision as ReflexRouteDecision.LaunchApp).candidate.packageName)
         }
+
+        // Verify physical Galaxy S24 rounded-corner geometry + LumenRenderer offscreen bitmap pass
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        val density = ctx.resources.displayMetrics.density
+        val bounds = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && wm != null) {
+            wm.currentWindowMetrics.bounds
+        } else {
+            android.graphics.Rect(0, 0, ctx.resources.displayMetrics.widthPixels, ctx.resources.displayMetrics.heightPixels)
+        }
+        val corners = LumenDisplayCorners.resolveFromWindow(
+            context = ctx,
+            windowInsets = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) wm?.currentWindowMetrics?.windowInsets else null,
+            widthPx = bounds.width().toFloat(),
+            heightPx = bounds.height().toFloat(),
+            density = density
+        )
+        Log.i(
+            TAG,
+            "LUMEN_S24_GEOMETRY w=${bounds.width()} h=${bounds.height()} corners=[${corners.topLeftPx},${corners.topRightPx},${corners.bottomRightPx},${corners.bottomLeftPx}]"
+        )
+        assertTrue(corners.topLeftPx > 0f && corners.bottomRightPx > 0f)
+        val drawer = LumenRenderer.CanvasDrawer()
+        val cfg = AoraEdgeConfig()
+        val bmp = Bitmap.createBitmap(240, 520, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        for (st in listOf(
+            EdgeActivityLighting.WAKE_VERIFIED,
+            EdgeActivityLighting.LISTENING,
+            EdgeActivityLighting.THINKING,
+            EdgeActivityLighting.SPEAKING,
+            EdgeActivityLighting.LEARNING,
+            EdgeActivityLighting.APPROVAL_REQUIRED,
+            EdgeActivityLighting.COMPLETE,
+            EdgeActivityLighting.ERROR,
+            EdgeActivityLighting.INTERRUPTED
+        )) {
+            val frame = LumenRenderer.computeFrame(st, 120L, 0.7f, st == EdgeActivityLighting.LISTENING, cfg, false)
+            drawer.draw(canvas, 240f, 520f, LumenDisplayCorners(28f, 28f, 28f, 28f), density, cfg, frame)
+        }
+        bmp.recycle()
 
         // Collect thermal + battery + memory baseline before ASR sweeps
         val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
