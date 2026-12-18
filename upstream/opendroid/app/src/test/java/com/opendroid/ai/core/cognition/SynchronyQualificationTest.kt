@@ -7,14 +7,23 @@ import androidx.test.core.app.ApplicationProvider
 import com.opendroid.ai.core.personality.AmePersonalityMode
 import com.opendroid.ai.core.personality.BloomUltraPersonalityEngine
 import com.opendroid.ai.core.personality.ConversationEmotionEngine
+import com.opendroid.ai.core.personality.EmotionalReactionEngine
 import com.opendroid.ai.core.personality.TentativeEmotion
+import com.opendroid.ai.core.llm.LLMProvider
+import com.opendroid.ai.core.llm.LLMRequest
+import com.opendroid.ai.core.llm.LLMResponse
 import com.opendroid.ai.core.voice.AudioSessionState
+import com.opendroid.ai.core.voice.SpeechUnderstandingEngine
 import com.opendroid.ai.core.voice.VoicePipelineTracer
 import com.opendroid.ai.data.db.OpenDroidDatabase
 import com.opendroid.ai.data.db.entities.MemoryAccessScope
 import com.opendroid.ai.data.db.entities.MemoryProvenance
 import com.opendroid.ai.data.db.entities.MnemosyneCategory
 import com.opendroid.ai.data.models.ChatMessage
+import com.opendroid.ai.data.models.LLMConfig
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -238,5 +247,154 @@ class SynchronyQualificationTest {
         val e1 = emo.analyze("I'm super exhausted today.", recentMessages = listOf(ChatMessage("1", "hi", ChatMessage.Sender.USER)))
         assertEquals(TentativeEmotion.TIRED, e1.tentativeEmotion)
         assertEquals(AmePersonalityMode.CALM, e1.recommendedMode)
+    }
+
+    @Test
+    fun `streaming failover recovers before first token but halts without repeating after partial output`() = runBlocking {
+        var backupCallsPreToken = 0
+        var backupCallsMidStream = 0
+        val catalog = listOf(
+            ProviderConnectionSpec(
+                id = "google_gemini",
+                displayName = "Google Gemini",
+                providerName = "Google Gemini",
+                defaultModelId = "gemini-2.5-flash",
+                enabled = true,
+                healthy = true,
+                credentialRef = "keystore:gemini"
+            ),
+            ProviderConnectionSpec(
+                id = "litert_lm_on_device",
+                displayName = "LiteRT-LM (On-device)",
+                providerName = "LiteRT-LM (On-device)",
+                defaultModelId = "qwen-2.5-0.5b-it-litert",
+                privacyTier = PrivacyTier.LOCAL_PRIVATE,
+                enabled = true,
+                healthy = true
+            )
+        )
+        val cfg = LLMConfig(
+            activeProvider = "Google Gemini",
+            modelExecutionMode = ModelExecutionMode.FAILOVER,
+            fallbackProviders = listOf("LiteRT-LM (On-device)")
+        )
+
+        // 1. Pre-first-token failure fails over cleanly without duplicating speech
+        val enginePre = PrismOrchestrationEngine { name ->
+            object : LLMProvider {
+                override val name: String = name
+                override val availableModels: List<String> = listOf("m")
+                override suspend fun complete(request: LLMRequest) = LLMResponse("ok", 1, "m", name, 1)
+                override fun streamComplete(request: LLMRequest): Flow<String> = if (name == "Google Gemini") {
+                    flow { throw IllegalStateException("connect failed before first token") }
+                } else {
+                    backupCallsPreToken += 1
+                    flowOf("Clean offline failover reply.")
+                }
+                override suspend fun isAvailable(): Boolean = true
+            }
+        }
+        val chunksPre = mutableListOf<String>()
+        val resPre = enginePre.orchestrateStreamingTurn(
+            config = cfg,
+            systemPrompt = "You are Ameila.",
+            messages = listOf(ChatMessage("1", "Hi", ChatMessage.Sender.USER)),
+            catalogOverride = catalog,
+            onChunk = { chunksPre += it }
+        )
+        assertTrue(resPre.usedFailover)
+        assertEquals(1, backupCallsPreToken)
+        assertEquals(listOf("Clean offline failover reply."), chunksPre)
+
+        // 2. Mid-stream failure AFTER partial output must NOT call backup from scratch (no repeat/contradiction)
+        val engineMid = PrismOrchestrationEngine { name ->
+            object : LLMProvider {
+                override val name: String = name
+                override val availableModels: List<String> = listOf("m")
+                override suspend fun complete(request: LLMRequest) = LLMResponse("ok", 1, "m", name, 1)
+                override fun streamComplete(request: LLMRequest): Flow<String> = if (name == "Google Gemini") {
+                    flow {
+                        emit("Already spoken partial sentence. ")
+                        throw IllegalStateException("socket drop mid stream")
+                    }
+                } else {
+                    backupCallsMidStream += 1
+                    flowOf("Contradictory repeated restart!")
+                }
+                override suspend fun isAvailable(): Boolean = true
+            }
+        }
+        val chunksMid = mutableListOf<String>()
+        val err = runCatching {
+            engineMid.orchestrateStreamingTurn(
+                config = cfg,
+                systemPrompt = "You are Ameila.",
+                messages = listOf(ChatMessage("1", "Hi", ChatMessage.Sender.USER)),
+                catalogOverride = catalog,
+                onChunk = { chunksMid += it }
+            )
+        }.exceptionOrNull()
+        assertNotNull(err)
+        assertTrue(err!!.message!!.contains("halted mid-stream"))
+        assertEquals(0, backupCallsMidStream)
+        assertEquals(listOf("Already spoken partial sentence. "), chunksMid)
+    }
+
+    @Test
+    fun `deferred memory writes survive flush and restart with soft forget vs hard delete distinction`() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = File(tempDir, "convergence_restart.db")
+        val db1 = Room.databaseBuilder(ctx, OpenDroidDatabase::class.java, dbFile.absolutePath)
+            .allowMainThreadQueries()
+            .build()
+        val engine1 = MnemosyneUltraEngine(db1.mnemosyneDao())
+        val orchestrator = NexusCognitiveOrchestrator(
+            speechUnderstandingEngine = SpeechUnderstandingEngine(),
+            conversationEmotionEngine = ConversationEmotionEngine(),
+            emotionalReactionEngine = EmotionalReactionEngine(),
+            diagnosticsRecorder = NexusDiagnosticsRecorder(),
+            mnemosyneUltraEngine = engine1,
+            unifiedStateStore = UnifiedConversationStateStore()
+        )
+        orchestrator.prepareTurn(
+            requestId = "req-1",
+            conversationId = "sess-persist",
+            rawInput = "Remember that I prefer dark roast espresso on Mondays.",
+            modality = InputModality.TEXT,
+            llmConfig = LLMConfig(),
+            recentMessages = emptyList()
+        )
+        orchestrator.flushPendingMemories()
+        val extra = engine1.recordMemory(
+            category = MnemosyneCategory.PREFERENCE,
+            logicalKey = "snack_note",
+            content = "Zarro likes roasted almonds while coding.",
+            sessionId = "sess-persist"
+        )!!
+        val forgotten = engine1.recordMemory(
+            category = MnemosyneCategory.SEMANTIC,
+            logicalKey = "temp_gate",
+            content = "Temporary visitor pass was G12.",
+            sessionId = "sess-persist"
+        )!!
+        assertTrue(engine1.softForgetMemory(forgotten.id))
+        engine1.deleteMemoryAndIndexes(extra.id)
+        db1.close()
+
+        // Reopen fresh DB instance simulating app restart
+        val db2 = Room.databaseBuilder(ctx, OpenDroidDatabase::class.java, dbFile.absolutePath)
+            .allowMainThreadQueries()
+            .build()
+        val engine2 = MnemosyneUltraEngine(db2.mnemosyneDao())
+        val persisted = engine2.queryHybrid("dark roast espresso", allowLocalOnlyMemories = true)
+        assertTrue(persisted.items.any { it.entity.content.contains("dark roast espresso") })
+        // Hard-deleted record does not return anywhere
+        assertEquals(null, db2.mnemosyneDao().getById(extra.id))
+        // Soft-forgotten record stays hidden on active query, remains auditable on historical query
+        val activeForgot = engine2.queryHybrid("visitor pass G12", allowLocalOnlyMemories = true)
+        assertFalse(activeForgot.items.any { it.entity.id == forgotten.id })
+        val histForgot = engine2.queryHybrid("previously visitor pass G12", allowLocalOnlyMemories = true)
+        assertTrue(histForgot.items.any { it.entity.id == forgotten.id && it.isHistoricalSuperseded })
+        db2.close()
     }
 }

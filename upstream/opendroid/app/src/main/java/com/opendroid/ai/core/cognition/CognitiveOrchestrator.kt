@@ -32,6 +32,8 @@ import com.opendroid.ai.data.models.selectedModelFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
@@ -71,6 +75,8 @@ interface CognitiveOrchestrator {
     val diagnostics: StateFlow<List<CognitiveDiagnosticRecord>>
 
     suspend fun prewarmMemoryIndex() {}
+
+    suspend fun flushPendingMemories() {}
 
     suspend fun prepareTurn(
         requestId: String,
@@ -127,6 +133,7 @@ class NexusCognitiveOrchestrator private constructor(
 
     private var unifiedStateStore = UnifiedConversationStateStore()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var pendingIngestJob: Job? = null
 
     @Inject
     constructor(
@@ -163,6 +170,14 @@ class NexusCognitiveOrchestrator private constructor(
 
     override suspend fun prewarmMemoryIndex() {
         runCatching { mnemosyneUltraEngine?.ensureWarmIndexLoaded() }
+    }
+
+    override suspend fun flushPendingMemories() {
+        pendingIngestJob?.let { job ->
+            if (job.isActive) {
+                runCatching { job.join() }
+            }
+        }
     }
 
     private val _executionState = MutableStateFlow(CognitiveExecutionState.IDLE)
@@ -262,6 +277,9 @@ class NexusCognitiveOrchestrator private constructor(
         var memCacheHit = false
         val mnemosyneHits = if (mnemosyneEngine != null) {
             runCatching {
+                pendingIngestJob?.let { inFlight ->
+                    if (inFlight.isActive) withTimeoutOrNull(150L) { inFlight.join() }
+                }
                 val hRes = mnemosyneEngine.queryHybrid(
                     queryText = understanding.normalizedTranscript,
                     maxResults = 4,
@@ -269,8 +287,12 @@ class NexusCognitiveOrchestrator private constructor(
                     nowMs = nowMs
                 )
                 memCacheHit = hRes.cacheHit
-                // Persist any durable facts from rawInput asynchronously AFTER retrieval so writes never stall TTFT
-                bgScope.launch { runCatching { mnemosyneEngine.ingestUserTurn(rawInput, conversationId) } }
+                // Persist any durable facts from rawInput asynchronously NonCancellable AFTER retrieval
+                pendingIngestJob = bgScope.launch {
+                    withContext(NonCancellable) {
+                        runCatching { mnemosyneEngine.ingestUserTurn(rawInput, conversationId) }
+                    }
+                }
                 hRes.items
             }.getOrDefault(emptyList())
         } else {

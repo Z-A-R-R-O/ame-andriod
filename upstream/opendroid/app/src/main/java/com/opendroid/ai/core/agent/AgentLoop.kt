@@ -856,9 +856,11 @@ class AgentLoop @Inject constructor(
                     imageBase64 = screenshotBase64
                 )
                 conversationRepository.insertMessage(sessionId, userMsg)
-                // Persist working/episodic memory & regex extraction asynchronously so it never blocks TTFT
+                // Persist working/episodic memory & regex extraction asynchronously (NonCancellable so interruption never loses memory)
                 scope.launch(Dispatchers.IO) {
-                    runCatching { memoryManager.storeMessage(userMsg, sessionId) }
+                    withContext(NonCancellable) {
+                        runCatching { memoryManager.storeMessage(userMsg, sessionId) }
+                    }
                 }
 
                 if (isAnsweringPendingQuestion) {

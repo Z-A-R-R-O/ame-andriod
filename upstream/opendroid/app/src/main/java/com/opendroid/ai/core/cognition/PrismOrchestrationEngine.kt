@@ -207,6 +207,12 @@ class PrismOrchestrationEngine private constructor(
                 _lastOrchestration.value = finalized
                 return finalized
             }
+            // SYNCHRONY/CONVERGENCE safety: once partial text was already emitted to TTS/UI,
+            // never invoke a backup provider from scratch (which would repeat or contradict spoken output).
+            if (clean.isNotEmpty()) {
+                val partialErr = failedErr?.localizedMessage ?: "mid-stream interruption"
+                throw IllegalStateException("PRISM streaming ${effectiveMode.label} halted mid-stream after partial output from ${spec.providerName}: $partialErr")
+            }
         }
         val errs = outcomes.joinToString("; ") { "${it.providerName}: ${it.failureReason ?: "failed"}" }
         throw IllegalStateException("PRISM streaming ${effectiveMode.label} failed: $errs")
