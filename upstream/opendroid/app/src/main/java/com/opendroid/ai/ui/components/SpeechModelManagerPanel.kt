@@ -63,7 +63,7 @@ fun SpeechModelManagerPanel(
     ) {
         AmeSectionHeader(
             title = "Offline Speech Recognition Models",
-            subtitle = "Downloaded models run entirely offline via Sherpa-ONNX (MIT) with bundled Silero VAD."
+            subtitle = "Downloaded models run entirely offline via whisper.cpp (GGML Q5) & Sherpa-ONNX (INT8) with Silero VAD."
         )
 
         if (availableStorageMb != null) {
@@ -81,7 +81,8 @@ fun SpeechModelManagerPanel(
         SpeechModelId.entries.forEach { modelId ->
             val status = availability[modelId] ?: SpeechModelAvailability.NotInstalled
             val activeDownload = downloadProgress?.takeIf { it.modelId == modelId }
-            val isRecommended = modelId == SpeechModelId.WHISPER_BASE_INT8
+            val isRecommended = modelId == SpeechModelId.WHISPER_LARGE_V3_TURBO_Q5 ||
+                modelId == SpeechModelId.WHISPER_BASE_INT8
             val sizeMb = modelId.totalBytes / (1024L * 1024L)
             val isSelected = selectedModelId == modelId
 
@@ -215,7 +216,7 @@ fun SpeechModelManagerPanel(
         val sizeMb = modelId.totalBytes / (1024L * 1024L)
         AmeConfirmDialog(
             title = "Download ${modelId.displayName}?",
-            message = "This downloads approximately $sizeMb MB of INT8 ONNX weights (${modelId.licenseSpdx} license) and verifies SHA-256 checksums before enabling offline transcription.\n\n${modelId.description}",
+            message = "This downloads approximately $sizeMb MB of quantized weights (${modelId.licenseSpdx} license) and verifies SHA-256 checksums before enabling offline transcription.\n\n${modelId.description}",
             confirmLabel = "Download ($sizeMb MB)",
             onConfirm = {
                 onSelectModel(modelId)

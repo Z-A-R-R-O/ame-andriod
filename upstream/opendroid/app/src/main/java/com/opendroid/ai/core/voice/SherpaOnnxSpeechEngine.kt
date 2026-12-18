@@ -206,6 +206,10 @@ class SherpaWhisperDecoder(
                 unloadLocked()
                 return Result.failure(IllegalStateException("${modelId.displayName} uses OnlineRecognizer streaming path"))
             }
+            if (modelId.architecture == SpeechModelArchitecture.WHISPER_GGML) {
+                unloadLocked()
+                return Result.failure(IllegalStateException("${modelId.displayName} uses whisper.cpp GGML backend"))
+            }
 
             unloadLocked()
             val tStartNs = elapsedRealtimeNanos()
@@ -234,6 +238,7 @@ class SherpaWhisperDecoder(
                         debug = false,
                         provider = "cpu"
                     )
+                    SpeechModelArchitecture.WHISPER_GGML,
                     SpeechModelArchitecture.STREAMING_ZIPFORMER ->
                         error("Unreachable")
                 }

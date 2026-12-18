@@ -111,6 +111,39 @@ target_link_options(ame_origin_train_jni PRIVATE
     -Wl,-z,max-page-size=16384
 )
 
+add_library(whisper-core STATIC
+    whisper/whisper.cpp
+    whisper/aneforge/whisper-aneforge.cpp
+)
+target_include_directories(whisper-core PUBLIC
+    "${CMAKE_CURRENT_LIST_DIR}/whisper"
+    "${CMAKE_CURRENT_LIST_DIR}/omnivoice/ggml/include"
+)
+target_compile_definitions(whisper-core PRIVATE
+    WHISPER_VERSION="1.9.6"
+)
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_compile_options(whisper-core PRIVATE -march=armv8.2-a+dotprod+i8mm+fp16 -O3 -DNDEBUG)
+else()
+    target_compile_options(whisper-core PRIVATE -O3 -DNDEBUG)
+endif()
+target_link_libraries(whisper-core PUBLIC ggml ggml-base ggml-cpu ggml-vulkan)
+
+add_library(ame_whisper_jni SHARED
+    ame_whisper_jni.cpp
+)
+target_link_libraries(ame_whisper_jni PRIVATE
+    whisper-core
+    android
+    log
+    atomic
+    m
+)
+target_link_options(ame_whisper_jni PRIVATE
+    -Wl,--gc-sections
+    -Wl,-z,max-page-size=16384
+)
+
 if(BUILD_OV_OPT_BENCH)
     set(OV_BENCH_SRC "" CACHE FILEPATH "Optional path to CLI benchmark source")
     if(OV_BENCH_SRC AND EXISTS "${OV_BENCH_SRC}")

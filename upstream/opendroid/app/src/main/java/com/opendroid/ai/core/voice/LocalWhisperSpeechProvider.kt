@@ -2,11 +2,17 @@ package com.opendroid.ai.core.voice
 
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.math.sqrt
 
 /**
  * Genuine on-device speech recognition provider using bounded volatile PCM buffers,
- * Silero VAD endpointing, and lazy-loaded multilingual Whisper INT8 inference.
+ * Silero VAD + acoustic noise-floor adaptive endpointing, bounded watchdogs, and
+ * lazy-loaded multilingual Whisper / whisper.cpp GGML inference.
  */
 class LocalWhisperSpeechProvider(
     private val audioSource: WakeAudioCaptureSource,
@@ -19,7 +25,15 @@ class LocalWhisperSpeechProvider(
     private val streamingAsr: StreamingPartialAsrPort? = null,
     private val workerExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "AmeLocalAsrWorker").apply { isDaemon = true }
-    }
+    },
+    private val prewarmExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "AmeLocalAsrPrewarm").apply { isDaemon = true }
+    },
+    private val watchdogExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "AmeSpeechEndpointWatchdog").apply { isDaemon = true }
+    },
+    private val initialNoSpeechTimeoutMs: Long = INITIAL_NO_SPEECH_TIMEOUT_MS,
+    private val finalizationWatchdogMs: Long = FINALIZATION_WATCHDOG_MS
 ) : SpeechRecognitionProvider {
 
     override val backend: ActiveSpeechBackend = ActiveSpeechBackend.LOCAL_WHISPER
@@ -38,11 +52,15 @@ class LocalWhisperSpeechProvider(
     private var lastSpeechOffset = 0
     private var speechSamplesAccumulated = 0
     private var trailingSilenceSamples = 0
+    private var continuousAcousticSilenceSamples = 0
+    private var adaptiveNoiseFloorRms = INITIAL_NOISE_FLOOR_RMS
     private var vadSegmentsObserved = 0
     private var usedWakePreRoll = false
     private var denoiserActive = false
     private var streamingActive = false
     private var lastEmittedPartial = ""
+    private var noSpeechWatchdogFuture: ScheduledFuture<*>? = null
+    private var finalizeWatchdogFuture: ScheduledFuture<*>? = null
     private val measuredDecodeMsByModel = java.util.concurrent.ConcurrentHashMap<SpeechModelId, Long>()
 
     private var onPartialCb: ((String) -> Unit)? = null
@@ -69,10 +87,16 @@ class LocalWhisperSpeechProvider(
         }
 
     fun prewarmStreamingCompanion() {
-        val sr = streamingAsr ?: return
-        if (!sr.isModelInstalled || sr.isLoaded) return
-        workerExecutor.execute {
-            runCatching { sr.ensureLoaded(numThreads = 2) }
+        prewarmExecutor.execute {
+            runCatching { vadPort.initialize() }
+            val sr = streamingAsr
+            if (sr != null && sr.isModelInstalled && !sr.isLoaded) {
+                runCatching { sr.ensureLoaded(numThreads = 2) }
+            }
+            val denoiser = speechDenoiser
+            if (denoiser != null) {
+                runCatching { denoiser.prepare() }
+            }
         }
     }
 
@@ -104,19 +128,21 @@ class LocalWhisperSpeechProvider(
         }
 
         // Configure underlying VAD internal silence shorter so adaptiveHangoverSamples controls
-        // the exact end-of-speech cutoff without double-waiting (target < 500 ms for FAST/BALANCED).
+        // the exact end-of-speech cutoff without double-waiting.
         vadPort.configure(
             minSilenceDurationSec = when (effectiveOptions.qualityProfile) {
-                SpeechRecognitionQualityProfile.FAST -> 0.24f
-                SpeechRecognitionQualityProfile.BALANCED -> 0.28f
-                SpeechRecognitionQualityProfile.ACCURATE -> 0.42f
+                SpeechRecognitionQualityProfile.FAST -> 0.22f
+                SpeechRecognitionQualityProfile.BALANCED -> 0.26f
+                SpeechRecognitionQualityProfile.ACCURATE -> 0.38f
             },
             speechThreshold = SherpaSileroVad.DEFAULT_SPEECH_THRESHOLD
         )
-        val vadInit = vadPort.initialize()
-        if (vadInit.isFailure) {
-            onError(vadInit.exceptionOrNull()?.message ?: "Unable to initialize local VAD")
-            return
+        if (!vadPort.isInitialized) {
+            val vadInit = vadPort.initialize()
+            if (vadInit.isFailure) {
+                onError(vadInit.exceptionOrNull()?.message ?: "Unable to initialize local VAD")
+                return
+            }
         }
 
         val supportsEnglishStreaming =
@@ -125,6 +151,8 @@ class LocalWhisperSpeechProvider(
             supportsEnglishStreaming &&
             (effectiveOptions.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN || streamingAsr.isModelInstalled)
         val denoiserReady = if (speechDenoiser != null && effectiveOptions.enableNeuralNoiseSuppression) {
+            // Prepare GTCRN synchronously only when quick/deterministic; in real wake-handoff prewarm
+            // prepares it asynchronously so microphone activation is never delayed.
             speechDenoiser.prepare().isSuccess
         } else {
             false
@@ -152,6 +180,8 @@ class LocalWhisperSpeechProvider(
             lastSpeechOffset = 0
             speechSamplesAccumulated = 0
             trailingSilenceSamples = 0
+            continuousAcousticSilenceSamples = 0
+            adaptiveNoiseFloorRms = INITIAL_NOISE_FLOOR_RMS
             vadSegmentsObserved = 0
             denoiserActive = denoiserReady
             lastEmittedPartial = ""
@@ -159,6 +189,11 @@ class LocalWhisperSpeechProvider(
             onEndOfSpeechCb = onEndOfSpeech
             onResultCb = onResult
             onErrorCb = onError
+            if (initialNoSpeechTimeoutMs > 0L) {
+                noSpeechWatchdogFuture = watchdogExecutor.schedule({
+                    onInitialNoSpeechWatchdog(sessionId)
+                }, initialNoSpeechTimeoutMs, TimeUnit.MILLISECONDS)
+            }
 
             vadPort.reset()
             streamingActive = if (wantStreamingCompanion && streamingAsr != null && streamingAsr.isLoaded) {
@@ -196,10 +231,11 @@ class LocalWhisperSpeechProvider(
             lock.unlock()
         }
 
-        if (wantStreamingCompanion && streamingAsr != null && !streamingAsr.isLoaded) {
-            // Warm Zipformer asynchronously so subsequent frames/turns stream without stalling mic start.
-            workerExecutor.execute {
-                streamingAsr.ensureLoaded(numThreads = 2)
+        val srForPrewarm = streamingAsr
+        if (wantStreamingCompanion && srForPrewarm != null && !srForPrewarm.isLoaded) {
+            // Warm Zipformer asynchronously on prewarmExecutor so decode thread stays free.
+            prewarmExecutor.execute {
+                runCatching { srForPrewarm.ensureLoaded(numThreads = 2) }
             }
         }
 
@@ -270,10 +306,20 @@ class LocalWhisperSpeechProvider(
                 }
 
                 val chunkSamplesEffective = if (cleaned.isNotEmpty()) cleaned.size else n
+                val chunkRms = computeSliceRms(cleaned, chunkSamplesEffective)
                 val speechNow = vadPort.isSpeechDetected()
+                if (!speechNow && chunkRms < adaptiveNoiseFloorRms * 1.45f) {
+                    adaptiveNoiseFloorRms = (adaptiveNoiseFloorRms * 0.85f + chunkRms * 0.15f)
+                        .coerceIn(MIN_NOISE_FLOOR_RMS, MAX_NOISE_FLOOR_RMS)
+                }
+                val acousticQuietThreshold = maxOf(MIN_ACOUSTIC_SILENCE_RMS, adaptiveNoiseFloorRms * 1.45f)
+                val acousticSilentNow = chunkRms <= acousticQuietThreshold
+
                 if (speechNow) {
                     if (!sawSpeech) {
                         sawSpeech = true
+                        noSpeechWatchdogFuture?.cancel(false)
+                        noSpeechWatchdogFuture = null
                         notifySpeechStarted = true
                         firstSpeechOffset = chunkStartOffset
                         pipelineTracer?.markFirstSpeechSample()
@@ -282,10 +328,20 @@ class LocalWhisperSpeechProvider(
                     speechSamplesAccumulated += chunkSamplesEffective
                     silentSamplesBeforeSpeech = 0
                     trailingSilenceSamples = 0
+                    if (acousticSilentNow) {
+                        continuousAcousticSilenceSamples += chunkSamplesEffective
+                    } else {
+                        continuousAcousticSilenceSamples = 0
+                    }
                 } else if (!sawSpeech) {
                     silentSamplesBeforeSpeech += n
                 } else {
                     trailingSilenceSamples += chunkSamplesEffective
+                    if (acousticSilentNow) {
+                        continuousAcousticSilenceSamples += chunkSamplesEffective
+                    } else {
+                        continuousAcousticSilenceSamples = 0
+                    }
                 }
 
                 // Observe completed VAD segments; when a deterministic test stub emits a segment immediately while
@@ -305,6 +361,11 @@ class LocalWhisperSpeechProvider(
                     partialText = lastEmittedPartial,
                     profile = currentOptions.qualityProfile
                 )
+                val acousticCeiling = acousticCeilingSamples(
+                    speechSamplesAccumulated = speechSamplesAccumulated,
+                    partialText = lastEmittedPartial,
+                    profile = currentOptions.qualityProfile
+                )
                 if (syntheticExternalSegment != null) {
                     capturedCopyForVadSegment = syntheticExternalSegment
                     finalizeReason = "vad_segment_direct"
@@ -313,9 +374,15 @@ class LocalWhisperSpeechProvider(
                     capturedCopyForVadSegment = extractUtteranceWindowLocked()
                     finalizeReason = "adaptive_vad_hangover"
                     shouldFinalize = true
+                } else if (sawSpeech && continuousAcousticSilenceSamples >= acousticCeiling) {
+                    capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                    finalizeReason = "acoustic_silence_ceiling"
+                    shouldFinalize = true
                 } else if (!sawSpeech && silentSamplesBeforeSpeech >= MAX_INITIAL_SILENCE_SAMPLES) {
                     // Timeout waiting for speech start
                     isCapturing = false
+                    noSpeechWatchdogFuture?.cancel(false)
+                    noSpeechWatchdogFuture = null
                     val errCb = onErrorCb
                     clearCallbacksLocked()
                     clearBufferLocked()
@@ -377,6 +444,7 @@ class LocalWhisperSpeechProvider(
         } finally {
             lock.unlock()
         }
+        runCatching { whisperDecoder.abortDecode() }
         audioSource.stop()
     }
 
@@ -408,6 +476,8 @@ class LocalWhisperSpeechProvider(
         try {
             if (!isCapturing || sessionId != activeSessionId) return
             isCapturing = false
+            noSpeechWatchdogFuture?.cancel(false)
+            noSpeechWatchdogFuture = null
             endCb = onEndOfSpeechCb
             resCb = onResultCb
             errCb = onErrorCb
@@ -470,9 +540,28 @@ class LocalWhisperSpeechProvider(
             return
         }
 
+        val outcomeDelivered = AtomicBoolean(false)
+        val watchdogFuture: ScheduledFuture<*>? = if (finalizationWatchdogMs > 0L) {
+            watchdogExecutor.schedule({
+                if (outcomeDelivered.compareAndSet(false, true)) {
+                    runCatching { whisperDecoder.abortDecode() }
+                    errCb?.invoke("Speech finalization timeout")
+                }
+            }, finalizationWatchdogMs, TimeUnit.MILLISECONDS)
+        } else {
+            null
+        }
+        lock.lock()
+        try {
+            finalizeWatchdogFuture?.cancel(false)
+            finalizeWatchdogFuture = watchdogFuture
+        } finally {
+            lock.unlock()
+        }
+
         workerExecutor.execute {
             try {
-                if (sessionId != activeSessionId) {
+                if (sessionId != activeSessionId || outcomeDelivered.get()) {
                     pcmToDecode.fill(0f)
                     return@execute
                 }
@@ -514,7 +603,7 @@ class LocalWhisperSpeechProvider(
                     }
 
                     if (streamingFailureReason != null && optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN) {
-                        if (sessionId == activeSessionId) {
+                        if (sessionId == activeSessionId && outcomeDelivered.compareAndSet(false, true)) {
                             errCb?.invoke(streamingFailureReason)
                         }
                         return@execute
@@ -539,37 +628,40 @@ class LocalWhisperSpeechProvider(
                         (streamFormattedCandidate.isNotBlank() || optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN)
                     ) {
                         if (optionsSnapshot.unloadModelAfterResult) streamingAsr?.unload()
-                        if (streamFormattedCandidate.isBlank()) {
-                            val wakeStrippedOnly = wakePreRollSession && rawStreamText.isNotBlank()
-                            errCb?.invoke(
-                                if (wakeStrippedOnly) {
-                                    "WAKE_ONLY: Waiting for command after wake phrase"
-                                } else {
-                                    "No transcription results found"
-                                }
-                            )
-                        } else {
-                            val diag = buildDiagnosticsSnapshot(
-                                captureStats = captureStats,
-                                denoiserActive = hadDenoiser,
-                                vadSegmentCount = observedVadSegments,
-                                usedSecondaryPass = false,
-                                modelIdUsed = SpeechModelId.ZIPFORMER_STREAMING_EN.id,
-                                endpointReason = endpointReason
-                            )
-                            resCb?.invoke(
-                                SpeechTranscriptResult(
-                                    text = streamFormattedCandidate,
-                                    originalRawText = rawStreamText.trim(),
-                                    detectedLanguage = "en",
-                                    backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
-                                    inferenceMs = 0L,
-                                    audioDurationMs = audioDurMs,
-                                    confidenceSignal = deriveAcousticClarityConfidence(captureStats, streamFormattedCandidate),
-                                    usedSecondaryPass = false,
-                                    inputDiagnostics = diag
+                        if (outcomeDelivered.compareAndSet(false, true)) {
+                            if (streamFormattedCandidate.isBlank()) {
+                                val wakeStrippedOnly = wakePreRollSession && rawStreamText.isNotBlank()
+                                errCb?.invoke(
+                                    if (wakeStrippedOnly) {
+                                        "WAKE_ONLY: Waiting for command after wake phrase"
+                                    } else {
+                                        "No transcription results found"
+                                    }
                                 )
-                            )
+                            } else {
+                                val diag = buildDiagnosticsSnapshot(
+                                    captureStats = captureStats,
+                                    denoiserActive = hadDenoiser,
+                                    vadSegmentCount = observedVadSegments,
+                                    usedSecondaryPass = false,
+                                    modelIdUsed = SpeechModelId.ZIPFORMER_STREAMING_EN.id,
+                                    endpointReason = endpointReason,
+                                    backendDetail = "Sherpa-ONNX (Zipformer Streaming INT8)"
+                                )
+                                resCb?.invoke(
+                                    SpeechTranscriptResult(
+                                        text = streamFormattedCandidate,
+                                        originalRawText = rawStreamText.trim(),
+                                        detectedLanguage = "en",
+                                        backendUsed = ActiveSpeechBackend.LOCAL_WHISPER,
+                                        inferenceMs = 0L,
+                                        audioDurationMs = audioDurMs,
+                                        confidenceSignal = deriveAcousticClarityConfidence(captureStats, streamFormattedCandidate),
+                                        usedSecondaryPass = false,
+                                        inputDiagnostics = diag
+                                    )
+                                )
+                            }
                         }
                         return@execute
                     }
@@ -580,6 +672,7 @@ class LocalWhisperSpeechProvider(
                 } else {
                     optionsSnapshot.languageCode
                 }
+                val initialPromptHint = buildInitialPromptHint(optionsSnapshot)
                 val wasLoaded = whisperDecoder.isLoaded
                 val loadRes = whisperDecoder.ensureLoaded(
                     optionsSnapshot.selectedModelId,
@@ -588,19 +681,21 @@ class LocalWhisperSpeechProvider(
                 )
                 pipelineTracer?.markAsrInit(cold = !wasLoaded, durationMs = whisperDecoder.lastLoadDurationMs)
                 if (loadRes.isFailure) {
-                    if (sessionId == activeSessionId) {
+                    if (sessionId == activeSessionId && outcomeDelivered.compareAndSet(false, true)) {
                         errCb?.invoke(loadRes.exceptionOrNull()?.message ?: "Model load error")
                     }
                     return@execute
                 }
-                if (sessionId != activeSessionId) return@execute
+                if (sessionId != activeSessionId || outcomeDelivered.get()) return@execute
 
                 val primaryDecodeStartMs = android.os.SystemClock.elapsedRealtime()
-                val primaryDecode = whisperDecoder.decode(pcmToDecode, decoderLanguageCode)
-                if (sessionId != activeSessionId) return@execute
+                val primaryDecode = whisperDecoder.decode(pcmToDecode, decoderLanguageCode, initialPromptHint)
+                if (sessionId != activeSessionId || outcomeDelivered.get()) return@execute
 
                 if (primaryDecode.isFailure) {
-                    errCb?.invoke(primaryDecode.exceptionOrNull()?.message ?: "Offline transcription failed")
+                    if (outcomeDelivered.compareAndSet(false, true)) {
+                        errCb?.invoke(primaryDecode.exceptionOrNull()?.message ?: "Offline transcription failed")
+                    }
                     return@execute
                 }
                 measuredDecodeMsByModel[optionsSnapshot.selectedModelId] =
@@ -620,9 +715,9 @@ class LocalWhisperSpeechProvider(
                             decoderLanguageCode,
                             optionsSnapshot.qualityProfile.whisperThreads
                         )
-                        if (secLoad.isSuccess && sessionId == activeSessionId) {
-                            val secDecode = whisperDecoder.decode(pcmToDecode, decoderLanguageCode)
-                            if (secDecode.isSuccess && sessionId == activeSessionId) {
+                        if (secLoad.isSuccess && sessionId == activeSessionId && !outcomeDelivered.get()) {
+                            val secDecode = whisperDecoder.decode(pcmToDecode, decoderLanguageCode, initialPromptHint)
+                            if (secDecode.isSuccess && sessionId == activeSessionId && !outcomeDelivered.get()) {
                                 val secResult = secDecode.getOrThrow()
                                 val secClean = normalizeWithOptions(secResult.text, optionsSnapshot, wakePreRollSession)
                                 usedSecondary = true
@@ -643,48 +738,60 @@ class LocalWhisperSpeechProvider(
                 }
 
                 val finalNormalized = normalizeWithOptions(primaryResult.text, optionsSnapshot, wakePreRollSession)
-                if (finalNormalized.isBlank()) {
-                    val wakeStrippedOnly = wakePreRollSession && primaryResult.text.isNotBlank()
-                    errCb?.invoke(
-                        if (wakeStrippedOnly) {
-                            "WAKE_ONLY: Waiting for command after wake phrase"
-                        } else {
-                            "No transcription results found"
-                        }
-                    )
-                } else {
-                    val confidence = deriveFinalConfidenceSignal(
-                        finalText = finalNormalized,
-                        alternativeText = altHypothesis,
-                        usedSecondary = usedSecondary,
-                        captureStats = captureStats
-                    )
-                    val diag = buildDiagnosticsSnapshot(
-                        captureStats = captureStats,
-                        denoiserActive = hadDenoiser,
-                        vadSegmentCount = observedVadSegments,
-                        usedSecondaryPass = usedSecondary,
-                        modelIdUsed = usedModelId.id,
-                        endpointReason = endpointReason
-                    )
-                    resCb?.invoke(
-                        primaryResult.copy(
-                            text = finalNormalized,
-                            originalRawText = primaryResult.text.trim(),
-                            alternativeText = altHypothesis,
-                            confidenceSignal = confidence,
-                            usedSecondaryPass = usedSecondary,
-                            inputDiagnostics = diag
+                if (outcomeDelivered.compareAndSet(false, true)) {
+                    if (finalNormalized.isBlank()) {
+                        val wakeStrippedOnly = wakePreRollSession && primaryResult.text.isNotBlank()
+                        errCb?.invoke(
+                            if (wakeStrippedOnly) {
+                                "WAKE_ONLY: Waiting for command after wake phrase"
+                            } else {
+                                "No transcription results found"
+                            }
                         )
-                    )
+                    } else {
+                        val confidence = deriveFinalConfidenceSignal(
+                            finalText = finalNormalized,
+                            alternativeText = altHypothesis,
+                            usedSecondary = usedSecondary,
+                            captureStats = captureStats
+                        )
+                        val diag = buildDiagnosticsSnapshot(
+                            captureStats = captureStats,
+                            denoiserActive = hadDenoiser,
+                            vadSegmentCount = observedVadSegments,
+                            usedSecondaryPass = usedSecondary,
+                            modelIdUsed = usedModelId.id,
+                            endpointReason = endpointReason,
+                            backendDetail = whisperDecoder.activeBackendDetail
+                        )
+                        resCb?.invoke(
+                            primaryResult.copy(
+                                text = finalNormalized,
+                                originalRawText = primaryResult.text.trim(),
+                                alternativeText = altHypothesis,
+                                confidenceSignal = confidence,
+                                usedSecondaryPass = usedSecondary,
+                                inputDiagnostics = diag
+                            )
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                if (sessionId == activeSessionId && outcomeDelivered.compareAndSet(false, true)) {
+                    errCb?.invoke(t.message ?: "Offline transcription failed")
                 }
             } finally {
+                watchdogFuture?.cancel(false)
                 pcmToDecode.fill(0f)
                 if (optionsSnapshot.unloadModelAfterResult && whisperDecoder.isLoaded) {
                     whisperDecoder.unload()
                 }
             }
         }
+    }
+
+    private fun onInitialNoSpeechWatchdog(sessionId: Long) {
+        failSession(sessionId, "Speech input timeout")
     }
 
     private fun failSession(sessionId: Long, error: String) {
@@ -829,34 +936,99 @@ class LocalWhisperSpeechProvider(
         return true
     }
 
+    private fun adaptiveTargetSeconds(
+        speechSamplesAccumulated: Int,
+        partialText: String,
+        profile: SpeechRecognitionQualityProfile
+    ): Float {
+        // Target end-of-speech windows:
+        // - Short complete command: 350-500 ms (420 ms BALANCED)
+        // - Normal utterance: 500-750 ms (600 ms BALANCED)
+        // - Incomplete sentence / hesitation pause: 800-1,200 ms (960 ms BALANCED)
+        val trimmed = partialText.trim()
+        val lastToken = trimmed.lowercase()
+            .substringAfterLast(' ')
+            .trimEnd(',', '.', '…', '!', '?')
+        val endsWithContinuationWord = lastToken in CONTINUATION_TRAILING_WORDS ||
+            trimmed.endsWith("...") ||
+            trimmed.endsWith(",")
+        val tokensCount = trimmed.split(Regex("""\s+""")).count { it.isNotBlank() }
+        val isShortCompleteCommand = tokensCount >= 2 &&
+            !endsWithContinuationWord &&
+            speechSamplesAccumulated in SHORT_COMMAND_MIN_SAMPLES..SHORT_COMMAND_MAX_SAMPLES
+
+        val baseNormalSec = when (profile) {
+            SpeechRecognitionQualityProfile.FAST -> 0.50f
+            SpeechRecognitionQualityProfile.BALANCED -> 0.60f
+            SpeechRecognitionQualityProfile.ACCURATE -> 0.74f
+        }
+        val shortCommandSec = when (profile) {
+            SpeechRecognitionQualityProfile.FAST -> 0.36f
+            SpeechRecognitionQualityProfile.BALANCED -> 0.42f
+            SpeechRecognitionQualityProfile.ACCURATE -> 0.50f
+        }
+        val incompletePauseSec = when (profile) {
+            SpeechRecognitionQualityProfile.FAST -> 0.84f
+            SpeechRecognitionQualityProfile.BALANCED -> 0.96f
+            SpeechRecognitionQualityProfile.ACCURATE -> 1.15f
+        }
+        return when {
+            speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES ->
+                incompletePauseSec
+            endsWithContinuationWord ->
+                incompletePauseSec
+            isShortCompleteCommand ->
+                shortCommandSec
+            else ->
+                baseNormalSec
+        }
+    }
+
     private fun adaptiveHangoverSamples(
         speechSamplesAccumulated: Int,
         partialText: String,
         profile: SpeechRecognitionQualityProfile
     ): Int {
-        // Total end-of-speech pause target: FAST=320ms, BALANCED=440ms, ACCURATE=660ms;
-        // extend briefly (~780ms) on early openings or trailing incomplete conjunctions/hesitations.
-        val baseTotalSec = when (profile) {
-            SpeechRecognitionQualityProfile.FAST -> 0.32f
-            SpeechRecognitionQualityProfile.BALANCED -> 0.44f
-            SpeechRecognitionQualityProfile.ACCURATE -> 0.66f
-        }
-        val lastToken = partialText.trim().lowercase()
-            .substringAfterLast(' ')
-            .trimEnd(',', '.', '…')
-        val endsWithContinuationWord = lastToken in CONTINUATION_TRAILING_WORDS ||
-            partialText.trim().endsWith("...") ||
-            partialText.trim().endsWith(",")
-        val targetTotalSec = when {
-            speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES ->
-                maxOf(baseTotalSec, 0.78f).coerceAtMost(0.92f)
-            endsWithContinuationWord ->
-                maxOf(baseTotalSec, 0.76f).coerceAtMost(0.90f)
-            else -> baseTotalSec
-        }
+        val targetTotalSec = adaptiveTargetSeconds(speechSamplesAccumulated, partialText, profile)
         val alreadyWaitedSec = (vadPort.internalSilenceMs / 1000f).coerceAtLeast(0f)
         val remainingSec = (targetTotalSec - alreadyWaitedSec).coerceAtLeast(0.06f)
         return (remainingSec * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
+    }
+
+    private fun acousticCeilingSamples(
+        speechSamplesAccumulated: Int,
+        partialText: String,
+        profile: SpeechRecognitionQualityProfile
+    ): Int {
+        val targetSec = adaptiveTargetSeconds(speechSamplesAccumulated, partialText, profile) + 0.25f
+        return (targetSec.coerceIn(0.65f, 1.45f) * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
+    }
+
+    private fun buildInitialPromptHint(options: SpeechRecognitionOptions): String {
+        val terms = buildList {
+            add("Ameila")
+            add("Zarro")
+            addAll(options.customVocabulary)
+            add("WhatsApp")
+            add("Chrome")
+            add("pannu")
+        }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(16)
+        return terms.joinToString(", ")
+    }
+
+    private fun computeSliceRms(samples: FloatArray, count: Int): Float {
+        val n = count.coerceIn(0, samples.size)
+        if (n <= 0) return 0f
+        var sumSq = 0.0
+        for (i in 0 until n) {
+            val s = samples[i]
+            sumSq += s * s
+        }
+        return sqrt((sumSq / n).coerceAtLeast(0.0)).toFloat()
     }
 
     private fun extractUtteranceWindowLocked(): FloatArray {
@@ -1001,7 +1173,8 @@ class LocalWhisperSpeechProvider(
         vadSegmentCount: Int,
         usedSecondaryPass: Boolean,
         modelIdUsed: String,
-        endpointReason: String
+        endpointReason: String,
+        backendDetail: String = ""
     ): SpeechInputDiagnosticSnapshot = SpeechInputDiagnosticSnapshot(
         audioSourceLabel = captureStats.audioSourceLabel,
         platformNoiseSuppressorAttached = captureStats.noiseSuppressorAttached,
@@ -1014,7 +1187,8 @@ class LocalWhisperSpeechProvider(
         vadSegmentCount = vadSegmentCount,
         usedSecondaryPass = usedSecondaryPass,
         modelIdUsed = modelIdUsed,
-        endpointReason = endpointReason
+        endpointReason = endpointReason,
+        backendDetail = backendDetail
     )
 
     private fun stopInternalLocked(clearAudio: Boolean) {
@@ -1025,10 +1199,16 @@ class LocalWhisperSpeechProvider(
         lastSpeechOffset = 0
         speechSamplesAccumulated = 0
         trailingSilenceSamples = 0
+        continuousAcousticSilenceSamples = 0
+        adaptiveNoiseFloorRms = INITIAL_NOISE_FLOOR_RMS
         vadSegmentsObserved = 0
         streamingActive = false
         denoiserActive = false
         lastEmittedPartial = ""
+        noSpeechWatchdogFuture?.cancel(false)
+        noSpeechWatchdogFuture = null
+        finalizeWatchdogFuture?.cancel(false)
+        finalizeWatchdogFuture = null
         clearCallbacksLocked()
         if (clearAudio) {
             clearBufferLocked()
@@ -1047,14 +1227,23 @@ class LocalWhisperSpeechProvider(
 
     companion object {
         const val MAX_UTTERANCE_SAMPLES = 16000 * 25 // 25s volatile cap (~1.6 MB)
+        const val INITIAL_NO_SPEECH_TIMEOUT_MS = 5_000L
+        const val FINALIZATION_WATCHDOG_MS = 12_000L
         private const val INITIAL_BUFFER_CAPACITY = 16000 * 4
-        private const val MAX_INITIAL_SILENCE_SAMPLES = 16000 * 6
-        private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 105 / 100 // 1.05s
+        private const val MAX_INITIAL_SILENCE_SAMPLES = 16000 * 5
+        private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 95 / 100 // 0.95s
+        private const val SHORT_COMMAND_MIN_SAMPLES = 16000 * 40 / 100 // 400 ms
+        private const val SHORT_COMMAND_MAX_SAMPLES = 16000 * 240 / 100 // 2.40 s
         private const val SPEECH_LEAD_MARGIN_SAMPLES = 16000 * 380 / 1000 // 380 ms preserves quiet initial consonants
         private const val SPEECH_TAIL_MARGIN_SAMPLES = 16000 * 360 / 1000 // 360 ms preserves soft ending syllables
+        private const val INITIAL_NOISE_FLOOR_RMS = 0.004f
+        private const val MIN_NOISE_FLOOR_RMS = 0.0005f
+        private const val MAX_NOISE_FLOOR_RMS = 0.025f
+        private const val MIN_ACOUSTIC_SILENCE_RMS = 0.0075f
         private val CONTINUATION_TRAILING_WORDS = setOf(
-            "and", "but", "or", "so", "because", "if", "when", "while", "wait",
-            "um", "uh", "hmm", "hmmm", "the", "my", "to", "for", "about", "with", "like", "actually"
+            "and", "but", "or", "so", "because", "if", "when", "while", "wait", "actually",
+            "illa", "illai", "um", "uh", "hmm", "hmmm", "the", "my", "to", "for", "about",
+            "with", "like", "open", "search"
         )
         private val MULTILINGUAL_ESCALATION_MARKERS = setOf(
             "vanakkam", "nandri", "enna", "eppadi", "machan", "nanba", "sollu", "pannu",

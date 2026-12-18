@@ -151,6 +151,7 @@ enum class KokoroBackendMode(val label: String, val subtitle: String) {
 @Serializable
 enum class SpeechModelArchitecture {
     WHISPER,
+    WHISPER_GGML,
     OMNILINGUAL_CTC,
     STREAMING_ZIPFORMER
 }
@@ -306,6 +307,38 @@ enum class SpeechModelId(
         ),
         architecture = SpeechModelArchitecture.STREAMING_ZIPFORMER,
         isStreamingCompanion = true
+    ),
+    WHISPER_LARGE_V3_TURBO_Q5(
+        id = "whisper-large-v3-turbo-q5",
+        displayName = "Whisper Large-v3 Turbo (Q5)",
+        description = "Next-gen multilingual GGML Q5_0 model (~547 MiB via whisper.cpp). Highest accuracy for English, Tamil, Hindi, Tagalog & Tanglish.",
+        licenseSpdx = "MIT",
+        totalBytes = 574_041_195L,
+        files = listOf(
+            SpeechModelFileSpec(
+                fileName = "ggml-large-v3-turbo-q5_0.bin",
+                expectedBytes = 574_041_195L,
+                expectedSha256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+                downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
+            )
+        ),
+        architecture = SpeechModelArchitecture.WHISPER_GGML
+    ),
+    WHISPER_SMALL_Q5_1(
+        id = "whisper-small-q5",
+        displayName = "Whisper Small Multilingual (Q5)",
+        description = "Compact multilingual GGML Q5_1 comparator (~181 MiB via whisper.cpp).",
+        licenseSpdx = "MIT",
+        totalBytes = 190_085_487L,
+        files = listOf(
+            SpeechModelFileSpec(
+                fileName = "ggml-small-q5_1.bin",
+                expectedBytes = 190_085_487L,
+                expectedSha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+                downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+            )
+        ),
+        architecture = SpeechModelArchitecture.WHISPER_GGML
     );
 
     val encoderFileName: String get() = files.first().fileName
@@ -391,7 +424,8 @@ data class SpeechInputDiagnosticSnapshot(
     val vadSegmentCount: Int = 0,
     val usedSecondaryPass: Boolean = false,
     val modelIdUsed: String = "",
-    val endpointReason: String = ""
+    val endpointReason: String = "",
+    val backendDetail: String = ""
 )
 
 /**
@@ -521,11 +555,15 @@ interface OfflineWhisperDecoderPort {
     val isLoaded: Boolean
     val loadedModelId: SpeechModelId?
     val lastLoadDurationMs: Long
+    val activeBackendDetail: String get() = ""
 
     fun ensureLoaded(modelId: SpeechModelId, languageCode: String, numThreads: Int): Result<Unit> =
         ensureLoaded(modelId, languageCode)
     fun ensureLoaded(modelId: SpeechModelId, languageCode: String): Result<Unit>
     fun decode(pcm16k: FloatArray, languageCode: String): Result<SpeechTranscriptResult>
+    fun decode(pcm16k: FloatArray, languageCode: String, initialPrompt: String?): Result<SpeechTranscriptResult> =
+        decode(pcm16k, languageCode)
+    fun abortDecode() {}
     fun unload()
 }
 

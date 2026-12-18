@@ -54,6 +54,8 @@ class AoraExperienceController @Inject constructor(
 
     private var transientJob: Job? = null
     private var transientToken: Long = 0L
+    private var autoMinimizeJob: Job? = null
+    private var panelOpenedByVoiceTurn: Boolean = false
     private var activeVoiceDictationSessionId: Long? = null
     private var pushToTalkSessionId: Long? = null
     private var lastAgentState: AgentState = AgentState.Idle
@@ -97,6 +99,8 @@ class AoraExperienceController @Inject constructor(
                         voiceSnap.activeSessionId != lastWakeFlashSessionId)
 
                 if (enteringWakeOrVoice) {
+                    autoMinimizeJob?.cancel()
+                    panelOpenedByVoiceTurn = true
                     latestStreamReplyText = ""
                     latestUserCommandText = ""
                     latestRawTranscriptText = ""
@@ -131,13 +135,23 @@ class AoraExperienceController @Inject constructor(
                     playbackStage = coordinator.playbackStatus.value.stage
                 )
 
+                val settledBackToReady = voiceSnap.state in setOf(AudioSessionState.STANDBY, AudioSessionState.DISABLED) &&
+                    prevVoiceState in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING, AudioSessionState.THINKING, AudioSessionState.SPEAKING)
                 rebuildSnapshot(
                     voice = voiceSnap,
                     amplitude = amp,
-                    vadSpeechActive = coordinator.aoraSnapshot.value.metrics.vadActive || amp > 0.018f,
+                    vadSpeechActive = if (voiceSnap.state == AudioSessionState.LISTENING) {
+                        coordinator.aoraSnapshot.value.metrics.vadActive || amp > 0.018f
+                    } else {
+                        false
+                    },
                     panelOpen = if (enteringWakeOrVoice) true else _experience.value.panelOpen,
                     panelExpanded = if (enteringWakeOrVoice) true else _experience.value.panelExpanded,
-                    userPartialTranscript = if (voiceSnap.state == AudioSessionState.LISTENING) livePartial else _experience.value.userPartialTranscript,
+                    userPartialTranscript = when (voiceSnap.state) {
+                        AudioSessionState.LISTENING -> livePartial
+                        AudioSessionState.STANDBY, AudioSessionState.DISABLED -> ""
+                        else -> _experience.value.userPartialTranscript
+                    },
                     finalCommandText = latestUserCommandText,
                     rawTranscript = latestRawTranscriptText,
                     understandingStage = latestUnderstandingStage,
@@ -146,6 +160,9 @@ class AoraExperienceController @Inject constructor(
                     spokenCharEndIndex = latestSpokenCharEndIndex,
                     playbackInterrupted = latestPlaybackInterrupted
                 )
+                if (settledBackToReady && lastAgentState is AgentState.Idle) {
+                    scheduleAutoMinimizeAfterTurnLocked()
+                }
             }
         }
         scope.launch {
@@ -286,6 +303,10 @@ class AoraExperienceController @Inject constructor(
     }
 
     fun setPanelOpen(open: Boolean) {
+        if (!open) {
+            autoMinimizeJob?.cancel()
+            panelOpenedByVoiceTurn = false
+        }
         rebuildSnapshot(panelOpen = open)
     }
 
@@ -394,12 +415,16 @@ class AoraExperienceController @Inject constructor(
     }
 
     fun onEdgeHandleSwipeInward() {
+        autoMinimizeJob?.cancel()
+        panelOpenedByVoiceTurn = false
         refreshOverlayPermission()
         setPanelOpen(true)
     }
 
     fun onEdgePanelMinimize() {
         // Minimize hides panel strictly without canceling ongoing tasks or voice/TTS sessions!
+        autoMinimizeJob?.cancel()
+        panelOpenedByVoiceTurn = false
         setPanelOpen(false)
     }
 
@@ -526,7 +551,7 @@ class AoraExperienceController @Inject constructor(
                     prev is AgentState.Speaking) &&
                     coordinator.snapshot.value.state != AudioSessionState.INTERRUPTED
                 val cleaned = _experience.value.tasks.filterNot {
-                    it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
+                    it.id == "agent_plan" || it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
                 }
                 latestUnderstandingStage = computeUnderstandingStage(
                     voiceState = coordinator.snapshot.value.state,
@@ -540,11 +565,12 @@ class AoraExperienceController @Inject constructor(
                 )
                 if (hadCompletion) {
                     triggerTransientOutcome(EdgeActivityLighting.COMPLETE)
+                    scheduleAutoMinimizeAfterTurnLocked()
                 }
             }
             is AgentState.Error -> {
                 val cleaned = _experience.value.tasks.filterNot {
-                    it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
+                    it.id == "agent_plan" || it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
                 }
                 latestActionStatusText = com.opendroid.ai.core.personality.EnglishOutputPolicy.enforceAssistantText(
                     state.message,
@@ -660,6 +686,40 @@ class AoraExperienceController @Inject constructor(
                 rebuildSnapshot(pendingTransientOutcome = null)
             }
         }
+    }
+
+    private fun scheduleAutoMinimizeAfterTurnLocked() {
+        if (!panelOpenedByVoiceTurn) return
+        val voiceState = coordinator.snapshot.value.state
+        if (voiceState in setOf(
+                AudioSessionState.WAKE_DETECTED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.TRANSCRIBING,
+                AudioSessionState.SPEAKING
+            )
+        ) {
+            return
+        }
+        if (_experience.value.pendingApproval != null) return
+        autoMinimizeJob?.cancel()
+        autoMinimizeJob = scope.launch {
+            delay(AUTO_MINIMIZE_AFTER_TURN_MS)
+            val snap = _experience.value
+            val voiceStillBusy = snap.voice.state in setOf(
+                AudioSessionState.WAKE_DETECTED,
+                AudioSessionState.LISTENING,
+                AudioSessionState.TRANSCRIBING,
+                AudioSessionState.SPEAKING
+            )
+            if (panelOpenedByVoiceTurn && !voiceStillBusy && snap.pendingApproval == null && snap.tasks.isEmpty()) {
+                panelOpenedByVoiceTurn = false
+                rebuildSnapshot(panelOpen = false, userPartialTranscript = "")
+            }
+        }
+    }
+
+    companion object {
+        private const val AUTO_MINIMIZE_AFTER_TURN_MS = 2_200L
     }
 
     private fun rebuildSnapshot(

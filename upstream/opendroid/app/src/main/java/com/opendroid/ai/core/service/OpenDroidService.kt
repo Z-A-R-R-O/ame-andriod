@@ -282,22 +282,31 @@ class OpenDroidService : Service() {
                 startListeningForQuery()
             }
             AoraProcessBridge.ACTION_SENTINEL_WAKE -> {
+                val tIpcRecvNs = android.os.SystemClock.elapsedRealtimeNanos()
                 val phrase = intent.getStringExtra(AoraProcessBridge.EXTRA_PHRASE) ?: "@Hey_Ameila"
                 val wakeTail = intent.getFloatArrayExtra(AoraProcessBridge.EXTRA_WAKE_TAIL_FLOATS)
+                val tWakeNs = intent.getLongExtra(AoraProcessBridge.EXTRA_WAKE_DETECT_NS, 0L)
+                val releaseMicMs = intent.getLongExtra(AoraProcessBridge.EXTRA_RELEASE_MIC_MS, -1L)
+                val tIpcSendNs = intent.getLongExtra(AoraProcessBridge.EXTRA_IPC_SEND_NS, 0L)
+                val ipcTravelMs = if (tIpcSendNs > 0L) ((tIpcRecvNs - tIpcSendNs) / 1_000_000L).coerceAtLeast(0L) else -1L
                 sentinelRunningReported = false
                 val persisted = com.opendroid.ai.core.aora.AlwaysAliveHealthStore.read(this)
                 if (persisted.alwaysAliveEnabled && !audioSessionCoordinator.snapshot.value.emergencyStopped) {
                     audioSessionCoordinator.setWakeWordEnabled(true)
                     audioSessionCoordinator.setAoraTempSuspended(false, "sentinel_wake_ipc")
                 }
-                android.util.Log.i(
-                    "AoraLiveDiag",
-                    "STAGE=IPC_RECEIVED phrase=$phrase tailSamples=${wakeTail?.size ?: 0} muted=${latestConfig.voiceOutputMuted}"
-                )
                 // Do NOT play an audible ack beep over the continuous user command;
                 // EDGE auto-expands visually via AoraExperienceController.
                 audioSessionCoordinator.notifyExternalSentinelWake(phrase = phrase, wakeTail = wakeTail)
-                android.util.Log.i("AoraLiveDiag", "STAGE=SPEECH_HANDOFF_DISPATCHED state=${audioSessionCoordinator.snapshot.value.state}")
+                val tAsrReadyNs = android.os.SystemClock.elapsedRealtimeNanos()
+                val asrHandoffMs = ((tAsrReadyNs - tIpcRecvNs) / 1_000_000L).coerceAtLeast(0L)
+                val totalWakeToAsrMs = if (tWakeNs > 0L) ((tAsrReadyNs - tWakeNs) / 1_000_000L).coerceAtLeast(0L) else -1L
+                android.util.Log.i(
+                    "AoraLiveDiag",
+                    "STAGE=WAKE_TIMELINE phrase=$phrase tailSamples=${wakeTail?.size ?: 0} " +
+                        "releaseMicMs=$releaseMicMs ipcTravelMs=$ipcTravelMs asrReadyMs=$asrHandoffMs " +
+                        "totalWakeToAsrMs=$totalWakeToAsrMs state=${audioSessionCoordinator.snapshot.value.state}"
+                )
             }
         }
         return START_STICKY

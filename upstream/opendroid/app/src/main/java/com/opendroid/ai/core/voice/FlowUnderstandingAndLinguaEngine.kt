@@ -140,6 +140,29 @@ object FlowUnderstandingAndLinguaEngine {
         return remainder to matchedWake
     }
 
+    private val TAMIL_SCRIPT_TO_TANGLISH_GLOSSES = listOf(
+        "வாட்ஸ்அப்" to "WhatsApp",
+        "குரோம்" to "Chrome",
+        "ஓபன் பண்ணுங்க" to "open pannungo",
+        "ஓபன் பண்ணு" to "open pannu",
+        "திறந்து வை" to "open pannu",
+        "பண்ண வேண்டாம்" to "panna vendam",
+        "வேண்டாம்" to "vendam",
+        "இல்ல" to "illa",
+        "இல்லை" to "illa",
+        "நிறுத்து" to "niruthu"
+    )
+
+    private fun normalizeTamilScriptCommands(text: String): String {
+        var normalized = text
+        for ((ta, lat) in TAMIL_SCRIPT_TO_TANGLISH_GLOSSES) {
+            if (normalized.contains(ta)) {
+                normalized = normalized.replace(ta, lat)
+            }
+        }
+        return normalized
+    }
+
     fun analyze(
         rawTranscript: String,
         alternativeCandidates: List<String> = emptyList(),
@@ -147,7 +170,9 @@ object FlowUnderstandingAndLinguaEngine {
         understanding: SpeechUnderstandingResult? = null,
         wakeTriggered: Boolean = false
     ): FlowTranscriptUnderstanding {
-        val baseCorrected = understanding?.normalizedTranscript?.takeIf { it.isNotBlank() } ?: rawTranscript.trim()
+        val rawPrepped = normalizeTamilScriptCommands(rawTranscript)
+        val understoodPrepped = understanding?.normalizedTranscript?.takeIf { it.isNotBlank() }?.let(::normalizeTamilScriptCommands)
+        val baseCorrected = understoodPrepped ?: rawPrepped.trim()
         val (commandOnly, matchedWake) = stripWakePrefix(baseCorrected, wakeTriggered = wakeTriggered || LEADING_WAKE_PREFIX_REGEX.containsMatchIn(baseCorrected))
 
         if (wakeTriggered && commandOnly.isEmpty() && matchedWake != null) {

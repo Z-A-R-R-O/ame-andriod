@@ -32,12 +32,14 @@ import com.opendroid.ai.core.voice.OfflineWhisperDecoderPort
 import com.opendroid.ai.core.voice.OmniVoiceAdaptiveController
 import com.opendroid.ai.core.voice.OmniVoiceTtsEngine
 import com.opendroid.ai.core.voice.RoutedNeuralTtsEngine
+import com.opendroid.ai.core.voice.RoutedOfflineWhisperDecoder
 import com.opendroid.ai.core.voice.RoutedSpeechRecognitionEngine
 import com.opendroid.ai.core.voice.SherpaKokoroTtsEngine
 import com.opendroid.ai.core.voice.SherpaOnlineSpeechDenoiser
 import com.opendroid.ai.core.voice.SherpaSileroVad
 import com.opendroid.ai.core.voice.SherpaStreamingZipformerEngine
 import com.opendroid.ai.core.voice.SherpaWhisperDecoder
+import com.opendroid.ai.core.voice.WhisperCppDecoder
 import com.opendroid.ai.core.voice.SpeechDenoiserPort
 import com.opendroid.ai.core.voice.SpeechModelId
 import com.opendroid.ai.core.voice.SpeechModelManager
@@ -218,8 +220,9 @@ object AppModule {
     @Singleton
     fun provideOfflineWhisperDecoderPort(
         speechModelManager: SpeechModelManager
-    ): OfflineWhisperDecoderPort = SherpaWhisperDecoder(
-        modelManager = speechModelManager
+    ): OfflineWhisperDecoderPort = RoutedOfflineWhisperDecoder(
+        sherpaDecoder = SherpaWhisperDecoder(modelManager = speechModelManager),
+        whisperCppDecoder = WhisperCppDecoder(modelManager = speechModelManager, preferGpu = false)
     )
 
     @Provides

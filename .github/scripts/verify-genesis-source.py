@@ -346,11 +346,17 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/voice/MediaPipeKokoroTtsEngine.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/ProjectFlowQualificationTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/FlowAsrAndWhatsAppS24Test.kt",
+        # AME-003 PROJECT SONIC ULTRA (WHISPER TURBO x INSTANT WAKE x INTELLIGENT ENDPOINT)
+        "app/src/main/cpp/ame_whisper_jni.cpp",
+        "app/src/main/java/com/opendroid/ai/core/voice/WhisperCppDecoder.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/SonicUltraEndpointAndModelTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/SonicUltraS24QualificationTest.kt",
     }
 )
 
 ALLOWED_DOWNSTREAM_PREFIXES = (
     "app/src/main/cpp/omnivoice/",
+    "app/src/main/cpp/whisper/",
     "app/src/main/cpp/third_party/",
     "app/src/main/res/mipmap-",
     # AME-003 LOVQ x AORA Native Integration

@@ -381,11 +381,11 @@ class AndroidWakeAudioSource(
                                 noiseFloorRms = rawChunkRms.coerceIn(0.0004f, 0.008f)
                                 agcInitialized = true
                             } else if (rawChunkRms < noiseFloorRms * 1.4f) {
-                                noiseFloorRms = (noiseFloorRms * 0.90f + rawChunkRms * 0.10f).coerceIn(0.0004f, 0.008f)
+                                noiseFloorRms = (noiseFloorRms * 0.78f + rawChunkRms * 0.22f).coerceIn(0.0004f, 0.008f)
                             }
 
                             // Speech-safe Automatic Gain Control (AGC): boost quiet low-volume speech cleanly
-                            // into Sherpa-ONNX / Silero VAD / Whisper dynamic range without clipping or amplifying silence.
+                            // into Sherpa-ONNX / Silero VAD / Whisper dynamic range without amplifying trailing pause hum.
                             val speechMargin = maxOf(0.0015f, noiseFloorRms * 1.55f)
                             val desiredGain = if (rawChunkRms >= speechMargin) {
                                 val targetGain = (AGC_TARGET_RMS / rawChunkRms.coerceAtLeast(0.002f)).coerceIn(1.0f, AGC_MAX_GAIN)
@@ -395,7 +395,7 @@ class AndroidWakeAudioSource(
                                 1.0f
                             }
                             agcGain = if (desiredGain < agcGain) {
-                                agcGain * 0.45f + desiredGain * 0.55f // fast downward attack against sudden loud transients
+                                agcGain * 0.28f + desiredGain * 0.72f // fast release so quiet pauses never hold elevated noise gain
                             } else {
                                 agcGain * 0.80f + desiredGain * 0.20f // smooth upward boost
                             }

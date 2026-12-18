@@ -16,42 +16,44 @@ import com.opendroid.ai.core.security.LegacyPreferenceMigration
 import com.opendroid.ai.core.voice.OfflineKokoroTtsPort
 import com.opendroid.ai.data.crash.CrashLogRepository
 import com.opendroid.ai.data.repository.SettingsRepository
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.HiltAndroidApp
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 @HiltAndroidApp
 class OpenDroidApp : Application() {
 
-    @Inject
-    lateinit var legacyPoisonedMemoryCleanup: dagger.Lazy<LegacyPoisonedMemoryCleanup>
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface MainProcessDependencies {
+        fun lazyPoisonedMemoryCleanup(): dagger.Lazy<LegacyPoisonedMemoryCleanup>
+        fun lazyPersonalGrowthEngine(): dagger.Lazy<PersonalGrowthEngine>
+        fun lazyCrashLogRepository(): dagger.Lazy<CrashLogRepository>
+        fun legacyPreferenceMigration(): LegacyPreferenceMigration
+        fun lazySettingsRepository(): dagger.Lazy<SettingsRepository>
+        fun lazyLiteRTProvider(): dagger.Lazy<LiteRTLMProvider>
+        fun lazyKokoroTts(): dagger.Lazy<OfflineKokoroTtsPort>
+        fun lazyLlmProviderFactory(): dagger.Lazy<LLMProviderFactory>
+    }
 
-    @Inject
-    lateinit var personalGrowthEngine: dagger.Lazy<PersonalGrowthEngine>
+    private val deps: MainProcessDependencies by lazy {
+        EntryPointAccessors.fromApplication(this, MainProcessDependencies::class.java)
+    }
 
-    @Inject
-    lateinit var crashLogRepository: dagger.Lazy<CrashLogRepository>
+    val settingsRepository: dagger.Lazy<SettingsRepository>
+        get() = deps.lazySettingsRepository()
 
-    @Inject
-    lateinit var legacyPreferenceMigration: LegacyPreferenceMigration
+    val llmProviderFactory: dagger.Lazy<LLMProviderFactory>
+        get() = deps.lazyLlmProviderFactory()
 
-    @Inject
-    lateinit var settingsRepository: dagger.Lazy<SettingsRepository>
-
-    @Inject
-    lateinit var liteRTProvider: dagger.Lazy<LiteRTLMProvider>
-
-    @Inject
-    lateinit var kokoroTts: dagger.Lazy<OfflineKokoroTtsPort>
-
-    @Inject
-    lateinit var llmProviderFactory: dagger.Lazy<LLMProviderFactory>
-
-    private val appScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val appScope by lazy { CoroutineScope(Dispatchers.IO + SupervisorJob()) }
 
     @Volatile
     private var cachedDeviceMetadata: DeviceMetadata? = null
@@ -62,7 +64,7 @@ class OpenDroidApp : Application() {
         OnDeviceEngineReleaseMonitor(
             scope = appScope,
             releaseDelayMs = 120_000L
-        ) { liteRTProvider.get().releaseEngine() }
+        ) { deps.lazyLiteRTProvider().get().releaseEngine() }
     }
 
     override fun onCreate() {
@@ -77,23 +79,23 @@ class OpenDroidApp : Application() {
         installCrashHandler()
 
         // Retire legacy preference files off the main thread; splash & onboarding await it.
-        legacyPreferenceMigration.start()
+        deps.legacyPreferenceMigration().start()
 
         appScope.launch {
             if (cachedDeviceMetadata == null) {
                 runCatching { cachedDeviceMetadata = DeviceMetadata.fromContext(this@OpenDroidApp) }
             }
             try {
-                legacyPoisonedMemoryCleanup.get().cleanPoisonedMemories()
+                deps.lazyPoisonedMemoryCleanup().get().cleanPoisonedMemories()
             } catch (_: Exception) {
             }
             try {
-                personalGrowthEngine.get().pruneDuplicateRoutineMemories()
+                deps.lazyPersonalGrowthEngine().get().pruneDuplicateRoutineMemories()
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to collapse duplicate routine memories", e)
             }
             engineReleaseMonitor.watch(
-                settingsRepository.get().llmConfig.map { cfg ->
+                deps.lazySettingsRepository().get().llmConfig.map { cfg ->
                     val usesOnDevicePool = cfg.modelExecutionMode in setOf(
                         com.opendroid.ai.core.cognition.ModelExecutionMode.SMART_AUTO,
                         com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
@@ -112,8 +114,8 @@ class OpenDroidApp : Application() {
         super.onTrimMemory(level)
         if (isSentinelProcess()) return
         engineReleaseMonitor.onTrimMemory(level)
-        if (kokoroTts.get().isLoaded) {
-            kokoroTts.get().onTrimMemory(level)
+        if (deps.lazyKokoroTts().get().isLoaded) {
+            deps.lazyKokoroTts().get().onTrimMemory(level)
         }
     }
 
@@ -121,7 +123,9 @@ class OpenDroidApp : Application() {
         val processName = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             getProcessName()
         } else {
-            ""
+            runCatching {
+                java.io.File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n', '\r')
+            }.getOrDefault("")
         }
         return processName.endsWith(":aora")
     }
@@ -130,11 +134,11 @@ class OpenDroidApp : Application() {
         try {
             val lazySink = object : CrashLogSink {
                 override fun record(record: CrashLogRecord) {
-                    crashLogRepository.get().record(record)
+                    deps.lazyCrashLogRepository().get().record(record)
                 }
 
                 override fun prune(keepMostRecent: Int) {
-                    crashLogRepository.get().prune(keepMostRecent)
+                    deps.lazyCrashLogRepository().get().prune(keepMostRecent)
                 }
             }
             val metadata = cachedDeviceMetadata ?: runCatching {

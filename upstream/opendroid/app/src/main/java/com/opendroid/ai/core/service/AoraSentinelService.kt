@@ -146,7 +146,8 @@ class AoraSentinelService : Service() {
                     customPhonemes = customPhonemes,
                     sensitivity = runCatching { WakeSensitivity.valueOf(sensName) }.getOrNull()
                         ?: currentConfig.sensitivity,
-                    cooldownMs = cooldownMs
+                    cooldownMs = cooldownMs,
+                    numThreads = 1
                 )
                 val speakerGuard = intent?.getBooleanExtra(EXTRA_SPEAKER_GUARD, false) ?: false
                 currentConfig = nextConfig
@@ -286,6 +287,7 @@ class AoraSentinelService : Service() {
     }
 
     private fun handleWakeFromSentinel(wakeDetector: LocalWakeWordDetector) {
+        val tWakeNs = android.os.SystemClock.elapsedRealtimeNanos()
         standbyActive = false
         val diag = wakeDetector.diagnostics.value
         val matchedPhrase = diag.lastDetectedPhrase ?: "@Hey_Ameila"
@@ -297,10 +299,12 @@ class AoraSentinelService : Service() {
         )
         AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
         val tail = wakeDetector.consumeLastWakeAudioTail()
+        val tReleaseStartNs = android.os.SystemClock.elapsedRealtimeNanos()
         wakeDetector.stopListening()
         // Synchronously release :aora's AudioRecord handle before triggering main-process ASR
         // so Samsung Exynos AudioFlinger doesn't block or fail the main capture handover.
         wakeDetector.releaseCaptureHardwareSync()
+        val releaseMicMs = ((android.os.SystemClock.elapsedRealtimeNanos() - tReleaseStartNs) / 1_000_000L).coerceAtLeast(0L)
         pushTelemetry(running = false)
 
         // Acquire brief partial WakeLock so Exynos SoC finishes IPC + OpenDroidService wakeup reliably when screen is off
@@ -312,14 +316,22 @@ class AoraSentinelService : Service() {
             }
         }.getOrNull()
 
+        val tIpcSendNs = android.os.SystemClock.elapsedRealtimeNanos()
         val triggerIntent = Intent(this, OpenDroidService::class.java).apply {
             action = AoraProcessBridge.ACTION_SENTINEL_WAKE
             putExtra(AoraProcessBridge.EXTRA_PHRASE, matchedPhrase)
+            putExtra(AoraProcessBridge.EXTRA_WAKE_DETECT_NS, tWakeNs)
+            putExtra(AoraProcessBridge.EXTRA_RELEASE_MIC_MS, releaseMicMs)
+            putExtra(AoraProcessBridge.EXTRA_IPC_SEND_NS, tIpcSendNs)
             if (tail != null && tail.isNotEmpty()) {
                 putExtra(AoraProcessBridge.EXTRA_WAKE_TAIL_FLOATS, tail)
             }
         }
-        Log.i("AoraLiveDiag", "STAGE=IPC_SENDING phrase=$matchedPhrase tailSamples=${tail?.size ?: 0} rms=${"%.4f".format(diag.lastWakeRms)}")
+        Log.i(
+            "AoraLiveDiag",
+            "STAGE=IPC_SENDING phrase=$matchedPhrase tailSamples=${tail?.size ?: 0} " +
+                "rms=${"%.4f".format(diag.lastWakeRms)} kwsFrameMs=${"%.2f".format(diag.lastFrameInferenceMs)} releaseMicMs=$releaseMicMs"
+        )
         try {
             ContextCompat.startForegroundService(this, triggerIntent)
         } catch (t: Throwable) {
