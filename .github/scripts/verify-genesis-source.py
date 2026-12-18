@@ -293,6 +293,12 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/ui/screens/ModelHubScreen.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/ResonanceVoiceIntegrationTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/ResonanceS24InstrumentedTest.kt",
+        # AME-002 OPERATION HEARTBEAT (HEAR III x FLASH IV x RESTORE x BLOOM V x ANGELIC Expression)
+        "app/src/main/java/com/opendroid/ai/core/llm/OnDeviceEngineReleaseMonitor.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/Gpt2BpeStreamDecoder.kt",
+        "app/src/main/java/com/opendroid/ai/core/llm/providers/LiteRTEngineHost.kt",
+        "app/src/test/java/com/opendroid/ai/core/heartbeat/HeartbeatQualificationTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/cognition/HeartbeatS24InstrumentedTest.kt",
     }
 )
 
