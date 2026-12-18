@@ -81,6 +81,8 @@ class MediaPipeKokoroTtsEngine(
 
     private val playbackGeneration = AtomicLong(0L)
     private val isSynthesizing = AtomicBoolean(false)
+    private val pausedByFocus = AtomicBoolean(false)
+    private val pauseLock = java.lang.Object()
 
     @Volatile
     private var activeTrack: AudioTrack? = null
@@ -399,8 +401,46 @@ class MediaPipeKokoroTtsEngine(
         return session
     }
 
+    override fun pausePlayback(): Boolean {
+        val hasSession = synchronized(streamLock) { activeSession != null || activeTrack != null }
+        if (!hasSession) return false
+        pausedByFocus.set(true)
+        synchronized(streamLock) {
+            activeTrack?.let { tr ->
+                runCatching {
+                    if (tr.playState == AudioTrack.PLAYSTATE_PLAYING) tr.pause()
+                }
+            }
+        }
+        return true
+    }
+
+    override fun resumePlayback(): Boolean {
+        val hasSession = synchronized(streamLock) { activeSession != null || activeTrack != null }
+        pausedByFocus.set(false)
+        synchronized(streamLock) {
+            activeTrack?.let { tr ->
+                runCatching {
+                    if (hasSession && tr.state == AudioTrack.STATE_INITIALIZED) tr.play()
+                }
+            }
+        }
+        synchronized(pauseLock) { pauseLock.notifyAll() }
+        return hasSession
+    }
+
+    override fun setTransientDucking(ducked: Boolean) {
+        synchronized(streamLock) {
+            activeTrack?.let { tr ->
+                runCatching { tr.setVolume(if (ducked) 0.25f else 1.0f) }
+            }
+        }
+    }
+
     override fun stop() {
         playbackGeneration.incrementAndGet()
+        pausedByFocus.set(false)
+        synchronized(pauseLock) { pauseLock.notifyAll() }
         synchronized(streamLock) {
             activeSession?.signalStopWithoutCallback()
             activeSession = null
@@ -707,14 +747,19 @@ class MediaPipeKokoroTtsEngine(
                 val writtenInit = targetTrack.write(firstChunk.samples, 0, prefillMax, AudioTrack.WRITE_BLOCKING)
                 if (writtenInit < 0) return false
                 totalFramesWritten += writtenInit
-                if (stopped.get() || playbackGeneration.get() != sessionGen) return false
-                synchronized(streamLock) {
-                    if (stopped.get() || playbackGeneration.get() != sessionGen) return@synchronized
-                    activeTrack = targetTrack
-                    targetTrack.play()
-                    trackStarted = true
+                while (true) {
+                    if (!waitWhilePausedIfActive()) return false
+                    if (stopped.get() || playbackGeneration.get() != sessionGen) return false
+                    synchronized(streamLock) {
+                        if (stopped.get() || playbackGeneration.get() != sessionGen) return false
+                        if (!pausedByFocus.get()) {
+                            activeTrack = targetTrack
+                            targetTrack.play()
+                            trackStarted = true
+                        }
+                    }
+                    if (trackStarted) break
                 }
-                if (!trackStarted) return false
                 if (firstChunk.isCachedReaction) {
                     pipelineTracer?.markCachedReactionPlaybackStart()
                 } else {
@@ -824,6 +869,7 @@ class MediaPipeKokoroTtsEngine(
             var pos = offset
             val chunkStep = 2048
             while (pos < samples.size && !stopped.get() && playbackGeneration.get() == sessionGen) {
+                if (!waitWhilePausedIfActive()) return writtenTotal
                 val len = minOf(chunkStep, samples.size - pos)
                 val res = try {
                     track.write(samples, pos, len, AudioTrack.WRITE_BLOCKING)
@@ -835,6 +881,20 @@ class MediaPipeKokoroTtsEngine(
                 pos += res
             }
             return writtenTotal
+        }
+
+        private fun waitWhilePausedIfActive(): Boolean {
+            if (!pausedByFocus.get()) return true
+            synchronized(pauseLock) {
+                while (pausedByFocus.get() && !stopped.get() && playbackGeneration.get() == sessionGen) {
+                    try {
+                        pauseLock.wait(250L)
+                    } catch (_: InterruptedException) {
+                        return false
+                    }
+                }
+            }
+            return !stopped.get() && playbackGeneration.get() == sessionGen
         }
 
         private fun waitForDrainSafely(track: AudioTrack, totalFramesWritten: Long) {

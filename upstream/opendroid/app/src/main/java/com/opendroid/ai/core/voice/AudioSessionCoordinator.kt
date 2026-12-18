@@ -846,12 +846,21 @@ class AudioSessionCoordinator(
                         AudioSessionState.SPEAKING
                     )
                 ) {
+                    val interruptedUtterance = activePlaybackMessageId
                     interruptAllInternalLocked(
                         reason = "audio_focus_lost",
                         enterDisabledImmediately = false,
                         preserveEmergencyStop = emergencyStopped,
                         abandonFocus = true
                     )
+                    if (interruptedUtterance != null) {
+                        _playbackStatus.value = VoicePlaybackStatus(
+                            stage = VoicePlaybackStage.FAILED,
+                            activeMessageId = interruptedUtterance,
+                            failureReason = audioFocusController.blockedFocusReason(),
+                            lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+                        )
+                    }
                     if (_state.value == AudioSessionState.INTERRUPTED) {
                         transitionToLocked(
                             target = AudioSessionState.DISABLED,
@@ -876,6 +885,9 @@ class AudioSessionCoordinator(
                     ttsPausedForFocus = true
                     ttsPausedUtteranceId = activeTtsUtteranceId
                     ttsPausedAtMs = clockMs()
+                    _playbackStatus.value = _playbackStatus.value.copy(
+                        failureReason = "Temporarily paused by another audio session"
+                    )
                     transitionToLocked(
                         target = AudioSessionState.INTERRUPTED,
                         reason = "audio_focus_lost_transient",
@@ -919,6 +931,7 @@ class AudioSessionCoordinator(
                         _state.value == AudioSessionState.INTERRUPTED &&
                         ttsEngine.resumeAfterTransientFocus()
                     if (canResume) {
+                        _playbackStatus.value = _playbackStatus.value.copy(failureReason = null)
                         transitionToLocked(
                             target = AudioSessionState.SPEAKING,
                             reason = "tts_resumed_after_focus",
@@ -1177,12 +1190,13 @@ class AudioSessionCoordinator(
         }
         lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
         if (!focusGranted) {
+            val focusReason = audioFocusController.blockedFocusReason()
             _playbackStatus.value = VoicePlaybackStatus(
                 stage = VoicePlaybackStage.FAILED,
                 activeMessageId = messageId,
-                failureReason = "Audio focus denied by another app"
+                failureReason = focusReason
             )
-            recordErrorTransitionLocked("tts_focus_denied", "Unable to acquire audio focus for speech output")
+            recordErrorTransitionLocked("tts_focus_denied", focusReason)
             return ""
         }
 
@@ -1245,12 +1259,13 @@ class AudioSessionCoordinator(
         }
         lastAudioFocusStatus = if (focusGranted) AudioFocusStatus.GRANTED else AudioFocusStatus.LOST_TRANSIENT
         if (!focusGranted) {
+            val focusReason = audioFocusController.blockedFocusReason()
             _playbackStatus.value = VoicePlaybackStatus(
                 stage = VoicePlaybackStage.FAILED,
                 activeMessageId = messageId,
-                failureReason = "Audio focus denied by another app"
+                failureReason = focusReason
             )
-            recordErrorTransitionLocked("tts_focus_denied", "Unable to acquire audio focus for streaming speech output")
+            recordErrorTransitionLocked("tts_focus_denied", focusReason)
             return ""
         }
         clearLastErrorLocked()

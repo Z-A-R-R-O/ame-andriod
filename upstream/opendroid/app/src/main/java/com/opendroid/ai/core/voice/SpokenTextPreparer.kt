@@ -20,6 +20,7 @@ object SpokenTextPreparer {
     private val horizontalRuleRegex = Regex("""(?m)^\s*(?:[-*_]\s*){3,}$""")
     private val multiWhitespaceRegex = Regex("""[ \t]{2,}""")
     private val multiNewlineRegex = Regex("""\n{2,}""")
+    private val accidentalDoubleDotRegex = Regex("""(?<!\.)\.{2}(?!\.)""")
 
     fun prepareForSpeech(rawText: String): String {
         if (rawText.isBlank()) return ""
@@ -44,7 +45,7 @@ object SpokenTextPreparer {
         cleaned = cleaned
             .replace(multiNewlineRegex, ". ")
             .replace('\n', ' ')
-            .replace("..", ".")
+            .replace(accidentalDoubleDotRegex, ".")
             .replace(",.", ".")
             .replace(multiWhitespaceRegex, " ")
             .trim()

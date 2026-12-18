@@ -70,17 +70,18 @@ object ExpressiveSpeechRenderer {
         Regex("""\byou{3,}\b""", RegexOption.IGNORE_CASE) to "youuuu",
         Regex("""\bh+m{2,}\b""", RegexOption.IGNORE_CASE) to "Hmmmm",
         Regex("""\bso{3,}\b""", RegexOption.IGNORE_CASE) to "sooo",
-        Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Heyyy",
-        Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hiii",
+        Regex("""\bhe+y{2,}\b""", RegexOption.IGNORE_CASE) to "Heyyyy",
+        Regex("""\bhi{2,}\b""", RegexOption.IGNORE_CASE) to "Hiiii",
         Regex("""\bo+h{2,}\b""", RegexOption.IGNORE_CASE) to "Oh",
         Regex("""\bz+a+r+o{2,}\b""", RegexOption.IGNORE_CASE) to "Zarro",
         Regex("""\bameila+\b""", RegexOption.IGNORE_CASE) to "Ameila",
         Regex("""\bcute{2,}\b""", RegexOption.IGNORE_CASE) to "cute",
-        Regex("""\breall+y{2,}\b""", RegexOption.IGNORE_CASE) to "Really",
+        Regex("""\breall+y{2,}\b""", RegexOption.IGNORE_CASE) to "Reallyyy",
         Regex("""\bwait{2,}\b""", RegexOption.IGNORE_CASE) to "wait",
         Regex("""\bgood\s*night{2,}\b""", RegexOption.IGNORE_CASE) to "Goodniiight",
         Regex("""\bnight{2,}\b""", RegexOption.IGNORE_CASE) to "niiight",
-        Regex("""\by+e+s{2,}\b""", RegexOption.IGNORE_CASE) to "Yesss",
+        Regex("""\by+e+s{2,}\b""", RegexOption.IGNORE_CASE) to "Yessss",
+        Regex("""\bfinall+y{2,}\b""", RegexOption.IGNORE_CASE) to "Finallyyy",
         Regex("""\bno{3,}\b""", RegexOption.IGNORE_CASE) to "Nooo"
     )
 
@@ -275,7 +276,7 @@ object ExpressiveSpeechRenderer {
             }
         }
         spoken = VoicePronunciationGuard.applyValidatedPronunciations(spoken)
-        spoken = spoken.replace("..", ".")
+        spoken = spoken.replace(Regex("""(?<!\.)\.{2}(?!\.)"""), ".")
         spoken = spoken.replace("!.", "!").replace("?.", "?").replace(".!", "!")
         spoken = COMMA_PERIOD_FIX.replace(spoken) { it.groupValues[1] }
         spoken = DOUBLE_COMMA_FIX.replace(spoken, ",")
@@ -321,10 +322,10 @@ object ExpressiveSpeechRenderer {
                     usedNativeTag = true
                 }
                 isWarmGratitude && explicitLaugh -> {
-                    // Strip standalone written laugh tokens in short warm gratitude ("Haha... thank youuuu")
-                    // so [laughter] does not overshadow gratitude articulation.
+                    // Keep soft spoken giggle cue ("Haha, ...") instead of erasing warm amusement completely.
                     spoken = spoken
-                        .replace(laughCleanup, " ")
+                        .replace(Regex("""\b(?:ha){2,}h?\b[!,.\s]*""", RegexOption.IGNORE_CASE), "Haha, ")
+                        .replace(Regex("""\b(?:he){2,}h?\b[!,.\s]*""", RegexOption.IGNORE_CASE), "Hehe, ")
                         .replace(MULTI_SPACE, " ")
                         .trim()
                 }
@@ -343,7 +344,7 @@ object ExpressiveSpeechRenderer {
         }
         // Preserve natural comma after interjections ("Aww, thank you", "Hmmmm, wait") instead of broken stop.
         spoken = spoken
-            .replace(Regex("""^(A+w+|H+m+|M+m+|O+h+)[.!]\s+(?=[A-Za-z])""", RegexOption.IGNORE_CASE), "$1, ")
+            .replace(Regex("""^(A+w+|H+m+|M+m+|O+h+)[.!]{1,3}\s+(?=[A-Za-z])""", RegexOption.IGNORE_CASE), "$1, ")
             .replace(Regex("""([!?]),+"""), "$1")
             .replace(MULTI_SPACE, " ")
             .trim()

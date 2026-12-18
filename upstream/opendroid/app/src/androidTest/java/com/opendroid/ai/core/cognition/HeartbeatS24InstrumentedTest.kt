@@ -7,6 +7,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.opendroid.ai.core.personality.AmePersonalityMode
 import com.opendroid.ai.core.personality.TentativeEmotion
+import com.opendroid.ai.core.voice.AudioFocusController
+import com.opendroid.ai.core.voice.AudioFocusStatus
 import com.opendroid.ai.core.voice.CadencePacingEngine
 import com.opendroid.ai.core.voice.ExpressiveSpeechRenderer
 import com.opendroid.ai.core.voice.LocalWhisperSpeechProvider
@@ -364,6 +366,224 @@ class HeartbeatS24InstrumentedTest {
         }
         Unit
     }
+
+    @Test
+    fun lifelikeEndToEndS24AuditionAndEmotionalDeliveryComparison(): Unit = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val entry = EntryPointAccessors.fromApplication(ctx.applicationContext, ResonanceSingletonEntryPoint::class.java)
+        val agentLoop = entry.agentLoop()
+        val coordinator = entry.audioCoordinator()
+        val repo = entry.conversationRepository()
+        val settingsRepo = entry.settingsRepository()
+        val origin = entry.originLocalEngine()
+        val omni = entry.omniVoiceTtsEngine()
+        val speechMgr = entry.speechModelManager()
+        val tracer = entry.voicePipelineTracer()
+
+        val savedCfg = settingsRepo.llmConfig.first()
+        val outDir = File(ctx.getExternalFilesDir(null), "lifelike_audition").apply { mkdirs() }
+        val sessionId = repo.createSession("LIFELIKE S24 Verification")
+
+        try {
+            // ── 1. Export 34 fresh LIFELIKE expressive ANGELIC WAVs (including identical phrases across emotions) ──
+            val lifelikePrompts = buildLifelikeAuditionPrompts()
+            val wavMetrics = mutableListOf<String>()
+            var wavGenerated = 0
+            for ((idx, item) in lifelikePrompts.withIndex()) {
+                val rendered = ExpressiveSpeechRenderer.render(
+                    rawResponseText = item.text,
+                    emotion = item.emotion,
+                    personalityMode = item.mode,
+                    expressivenessIntensity = 0.80f,
+                    forKokoroBackend = false,
+                    expressionMode = WhiteExpressionMode.WHITE_ALIVE_HYBRID,
+                    forOmniVoiceBackend = true
+                )
+                val cadence = CadencePacingEngine.planClauseCadence(
+                    clauseText = rendered.normalizedSpokenText,
+                    emotion = item.emotion,
+                    personalityMode = item.mode,
+                    clauseIndex = 0,
+                    totalClauses = 1
+                )
+                val wavFile = File(outDir, "${String.format(Locale.US, "%02d", idx + 1)}_${item.slug}.wav")
+                if (origin.currentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE) {
+                    delay(1_500L)
+                }
+                val res = omni.synthesizeForAudition(
+                    text = cadence.shapedClauseText,
+                    identityId = ResonanceIdentityCatalog.ANGELIC_IDENTITY_ID,
+                    mode = OmniVoiceGenerationMode.NATURAL,
+                    pace = (0.96f * cadence.targetVocalRate).coerceIn(0.84f, 1.15f),
+                    seedOverride = 101L
+                )
+                assertTrue("Lifelike sample ${idx + 1} (${item.slug}) failed: ${res.errorMessage}", res.samples.isNotEmpty())
+                writeWav16Mono(wavFile, res.samples, res.sampleRateHz)
+                wavGenerated += 1
+                val peak = res.samples.maxOfOrNull { abs(it) } ?: 0f
+                wavMetrics += "${wavFile.name}|text=${item.text}|spoken=${cadence.shapedClauseText}|synthMs=${res.wallSynthMs}|rtf=${"%.2f".format(Locale.US, res.rtf)}|peak=${"%.3f".format(Locale.US, peak)}"
+            }
+            assertTrue("Expected >= 30 expressive LIFELIKE WAVs, got $wavGenerated", wavGenerated >= 30)
+            File(outDir, "lifelike_manifest.txt").writeText(wavMetrics.joinToString("\n"))
+            Log.i(TAG, "LIFELIKE_WAV_EXPORT count=$wavGenerated dir=${outDir.absolutePath}")
+
+            // ── 2. HEAR IV ASR comparison on identical WAVs (English + Multilingual staged assets) ──
+            val probeWav = File(outDir, "01_bloom6_greeting.wav")
+            val (raw24k, rawSr) = readWavMonoFloats(probeWav)
+            val pcm16k = PcmAudioUtils.resampleLinear(raw24k, rawSr, 16_000)
+            val streamInput = FloatArray(4800 + pcm16k.size + 16000)
+            System.arraycopy(pcm16k, 0, streamInput, 4800, pcm16k.size)
+
+            val vad = SherpaSileroVad(ctx)
+            val zipformer = SherpaStreamingZipformerEngine(speechMgr)
+            val whisper = SherpaWhisperDecoder(speechMgr)
+            zipformer.ensureLoaded(numThreads = 2)
+            val source = FeedCaptureSource()
+            val provider = LocalWhisperSpeechProvider(
+                audioSource = source,
+                vadPort = vad,
+                whisperDecoder = whisper,
+                modelManager = speechMgr,
+                hasMicPermission = { true },
+                pipelineTracer = tracer,
+                streamingAsr = zipformer
+            )
+            var zipPartial = ""
+            var eosWallMs = -1L
+            var finalWallMs = -1L
+            var balRes: SpeechTranscriptResult? = null
+            val latch = CountDownLatch(1)
+            val tCap0 = SystemClock.elapsedRealtime()
+            var tLastPush = 0L
+            provider.startCapture(
+                options = SpeechRecognitionOptions(
+                    languageCode = "en",
+                    qualityProfile = SpeechRecognitionQualityProfile.BALANCED,
+                    selectedModelId = SpeechModelId.WHISPER_BASE_INT8
+                ),
+                preBufferedPcm = null,
+                onPartialResult = { p -> if (p.isNotBlank() && p != "Listening...") zipPartial = p },
+                onEndOfSpeech = { eosWallMs = SystemClock.elapsedRealtime() - tLastPush },
+                onResult = { r ->
+                    finalWallMs = SystemClock.elapsedRealtime() - tCap0
+                    balRes = r
+                    latch.countDown()
+                },
+                onError = { latch.countDown() }
+            )
+            val speechEnd = 4800 + pcm16k.size
+            source.pushFrames(streamInput.copyOfRange(0, speechEnd), 512)
+            tLastPush = SystemClock.elapsedRealtime()
+            var pos = speechEnd
+            while (pos < streamInput.size && eosWallMs < 0) {
+                val n = minOf(512, streamInput.size - pos)
+                source.pushFrames(streamInput.copyOfRange(pos, pos + n), 512)
+                pos += n
+            }
+            assertTrue("HEAR IV timed out", latch.await(8, TimeUnit.SECONDS))
+            assertNotNull("Expected HEAR IV transcript", balRes)
+            Log.i(TAG, "HEAR_IV_BALANCED eosWallMs=$eosWallMs totalMs=$finalWallMs model=${balRes?.inputDiagnostics?.modelIdUsed} partial='$zipPartial' final='${balRes?.text}'")
+
+            val testCtx = InstrumentationRegistry.getInstrumentation().context
+            val multiReport = mutableListOf<String>()
+            for (assetName in listOf("asr_eval/en_02.wav", "asr_eval/hi_01.wav", "asr_eval/ta_01.wav", "asr_eval/mix_en_hi.wav")) {
+                val pcmAsset = runCatching {
+                    testCtx.assets.open(assetName).use { ins ->
+                        val tmp = File(ctx.cacheDir, assetName.replace('/', '_'))
+                        tmp.writeBytes(ins.readBytes())
+                        val (floats, sr) = readWavMonoFloats(tmp)
+                        tmp.delete()
+                        if (sr == 16_000) floats else PcmAudioUtils.resampleLinear(floats, sr, 16_000)
+                    }
+                }.getOrNull() ?: continue
+                for (mid in listOf(SpeechModelId.WHISPER_BASE_INT8, SpeechModelId.OMNILINGUAL_300M_INT8)) {
+                    if (speechMgr.validateInstalledModel(mid) is SpeechModelAvailability.Installed &&
+                        whisper.ensureLoaded(mid, "", 4).isSuccess
+                    ) {
+                        val dec = whisper.decode(pcmAsset, "").getOrNull()
+                        multiReport += "$assetName@${mid.id}:infMs=${dec?.inferenceMs},txt='${dec?.text?.take(48)}'"
+                    }
+                }
+            }
+            Log.i(TAG, "HEAR_IV_MULTILINGUAL ${multiReport.joinToString(" | ")}")
+            vad.release()
+            zipformer.unload()
+            whisper.unload()
+
+            // ── 3. BLOOM VI Live Conversation Prompts + Voice Delivery Check ──
+            val hasGemini = savedCfg.apiKeys["Google Gemini"].orEmpty().isNotBlank()
+            settingsRepo.updateConfig {
+                it.copy(
+                    activeProvider = if (hasGemini) "Google Gemini" else "LiteRT-LM (On-device)",
+                    activeModel = if (hasGemini) savedCfg.selectedModelFor("Google Gemini").ifBlank { "gemini-2.5-flash" } else "qwen-2.5-0.5b-it-litert",
+                    aiResponseProfile = AiResponseProfile.INSTANT,
+                    responseModalityPolicy = ResponseModalityPolicy.ALWAYS_SPEAK,
+                    voiceOutputMuted = false
+                )
+            }
+            val prompts = listOf(
+                "Hey Ameila!",
+                "You're adorable.",
+                "We finally did it!",
+                "Wait, I think something is wrong."
+            )
+            var expected = 0
+            for (q in prompts) {
+                val t0 = SystemClock.elapsedRealtime()
+                expected += 1
+                agentLoop.processQuery(q, ctx, explicitSessionId = sessionId)
+                val deadline = SystemClock.elapsedRealtime() + 20_000L
+                var sawSpeak = false
+                var backend = ""
+                var replyCount = 0
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val ps = coordinator.playbackStatus.value
+                    if (ps.stage == VoicePlaybackStage.SPEAKING) {
+                        sawSpeak = true
+                        backend = ps.backendLabel
+                    }
+                    replyCount = repo.getMessages(sessionId).first().count { it.sender == ChatMessage.Sender.AGENT }
+                    if (replyCount >= expected && sawSpeak) break
+                    delay(80L)
+                }
+                val onsetMs = SystemClock.elapsedRealtime() - t0
+                coordinator.stopSpeaking()
+                val reply = repo.getMessages(sessionId).first().lastOrNull { it.sender == ChatMessage.Sender.AGENT }?.text.orEmpty()
+                assertTrue("Expected reply for '$q'", reply.isNotBlank())
+                assertFalse("Leaked OpenDroid identity: $reply", reply.contains("I'm OpenDroid", ignoreCase = true))
+                assertTrue("Expected audible SPEAKING for '$q'", sawSpeak)
+                Log.i(TAG, "LIFELIKE_CONV q='$q' onsetMs=$onsetMs backend='$backend' reply='$reply'")
+            }
+        } finally {
+            coordinator.stopSpeaking()
+            repo.deleteSession(sessionId)
+            settingsRepo.updateConfig { savedCfg }
+        }
+        Unit
+    }
+
+    private fun buildLifelikeAuditionPrompts(): List<ExpressivePrompt> = listOf(
+        // Set A: BLOOM VI target expressions
+        ExpressivePrompt("bloom6_greeting", "Heyyyyyyy, Zarroooo! Hehe... what's up?", TentativeEmotion.HAPPY, AmePersonalityMode.EVERYDAY),
+        ExpressivePrompt("bloom6_adorable", "Awwwwww! Haha... reallyyy? Thank youuuu!", TentativeEmotion.GRATITUDE, AmePersonalityMode.PLAYFUL),
+        ExpressivePrompt("bloom6_victory", "Yesssssss! Finallyyy! Haha, that's amazing!", TentativeEmotion.EXCITED, AmePersonalityMode.CELEBRATION),
+        ExpressivePrompt("bloom6_issue", "Hmmmm... okay, let's figure this out.", TentativeEmotion.CONCERN, AmePersonalityMode.THOUGHTFUL),
+
+        // Set B: Identical Phrase 1 across 3 emotional deliveries
+        ExpressivePrompt("cmp1_playful", "Hey Zarro, hold on a second, look at this.", TentativeEmotion.PLAYFUL, AmePersonalityMode.PLAYFUL),
+        ExpressivePrompt("cmp1_calm", "Hey Zarro, hold on a second, look at this.", TentativeEmotion.TIRED, AmePersonalityMode.CALM),
+        ExpressivePrompt("cmp1_excited", "Hey Zarro, hold on a second, look at this.", TentativeEmotion.EXCITED, AmePersonalityMode.CELEBRATION),
+
+        // Set B: Identical Phrase 2 across 3 emotional deliveries
+        ExpressivePrompt("cmp2_caring", "You really stayed up to finish this with me?", TentativeEmotion.GRATITUDE, AmePersonalityMode.CARING),
+        ExpressivePrompt("cmp2_amused", "You really stayed up to finish this with me?", TentativeEmotion.AMUSEMENT, AmePersonalityMode.PLAYFUL),
+        ExpressivePrompt("cmp2_focused", "You really stayed up to finish this with me?", TentativeEmotion.FOCUSED, AmePersonalityMode.FOCUSED),
+
+        // Set B: Identical Phrase 3 across 3 emotional deliveries
+        ExpressivePrompt("cmp3_celebrate", "Okay, let's test the Galaxy S24 build right now.", TentativeEmotion.EXCITED, AmePersonalityMode.CELEBRATION),
+        ExpressivePrompt("cmp3_thoughtful", "Okay, let's test the Galaxy S24 build right now.", TentativeEmotion.CURIOUS, AmePersonalityMode.THOUGHTFUL),
+        ExpressivePrompt("cmp3_focused", "Okay, let's test the Galaxy S24 build right now.", TentativeEmotion.FOCUSED, AmePersonalityMode.FOCUSED)
+    ) + build40ExpressivePrompts().take(21)
 
     private data class ExpressivePrompt(
         val slug: String,

@@ -65,7 +65,7 @@ object PersonalDictionaryDefaults {
         PersonalDictionaryEntry(
             id = "builtin-ameila",
             canonicalTerm = "Ameila",
-            aliases = listOf("Amelia", "Amela", "Amayla", "Emayla", "Uh-may-la", "Ah-may-lah", "Amiyla"),
+            aliases = listOf("Amelia", "Amela", "Amayla", "Emayla", "Ameela", "Uh-may-la", "Ah-may-lah", "Amiyla"),
             category = PersonalDictionaryCategory.ASSISTANT,
             phoneticHint = "uh-MAY-luh (/əˈmeɪlə/)",
             scope = AliasNormalizationScope.ASSISTANT_CONTEXT_ONLY
@@ -81,7 +81,7 @@ object PersonalDictionaryDefaults {
         PersonalDictionaryEntry(
             id = "builtin-zarro",
             canonicalTerm = "Zarro",
-            aliases = listOf("Zara", "Zaro", "Zarow", "Sarro", "Zaaroo", "Zaarro", "Zero"),
+            aliases = listOf("Zara", "Zaro", "Zarow", "Zorro", "Sarro", "Zaaroo", "Zaarro", "Zero", "Hazaro", "Hezaro", "Heyzaro", "Jaaro"),
             category = PersonalDictionaryCategory.NAME,
             phoneticHint = "Zaa - Roo",
             scope = AliasNormalizationScope.ALWAYS

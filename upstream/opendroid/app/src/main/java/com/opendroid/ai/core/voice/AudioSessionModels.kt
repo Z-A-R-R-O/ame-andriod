@@ -217,6 +217,7 @@ interface TextToSpeechPort {
 interface AudioFocusController {
     fun requestFocus(forSpeechOutput: Boolean, onFocusChanged: (AudioFocusStatus) -> Unit): Boolean
     fun abandonFocus()
+    fun blockedFocusReason(): String = "Audio focus denied by another app"
 }
 
 /**

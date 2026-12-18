@@ -938,14 +938,19 @@ class OmniVoiceTtsEngine(
                 val writtenInit = targetTrack.write(first.samples, 0, prefillMax, AudioTrack.WRITE_BLOCKING)
                 if (writtenInit < 0) return false
                 totalFramesWritten += writtenInit
-                if (stopped.get() || playbackGeneration.get() != sessionGen) return false
-                synchronized(streamLock) {
-                    if (stopped.get() || playbackGeneration.get() != sessionGen) return@synchronized
-                    activeTrack = targetTrack
-                    targetTrack.play()
-                    trackStarted = true
+                while (true) {
+                    if (!waitWhilePausedIfActive()) return false
+                    if (stopped.get() || playbackGeneration.get() != sessionGen) return false
+                    synchronized(streamLock) {
+                        if (stopped.get() || playbackGeneration.get() != sessionGen) return false
+                        if (!pausedByFocus.get()) {
+                            activeTrack = targetTrack
+                            targetTrack.play()
+                            trackStarted = true
+                        }
+                    }
+                    if (trackStarted) break
                 }
-                if (!trackStarted) return false
                 pipelineTracer?.markAudioTrackApiStarted()
                 // Monitor real AudioTrack hardware playbackHeadPosition so meaningfulPlaybackMs
                 // captures true audible HAL start rather than premature API play() return.

@@ -175,7 +175,10 @@ class LocalWhisperSpeechProvider(
                         val partial = streamingAsr?.acceptAudio(tail)
                         if (!partial.isNullOrBlank()) {
                             initialPartial = PersonalVocabularyPostProcessor.formatStreamingTranscript(
-                                partial, options.customVocabulary
+                                rawText = partial,
+                                customVocabulary = options.customVocabulary,
+                                personalDictionary = options.personalDictionary,
+                                learnedCorrections = options.learnedCorrections
                             )
                             lastEmittedPartial = initialPartial.orEmpty()
                         }
@@ -250,7 +253,10 @@ class LocalWhisperSpeechProvider(
                         val rawPartial = streamingAsr.acceptAudio(cleaned)
                         if (!rawPartial.isNullOrBlank()) {
                             val formatted = PersonalVocabularyPostProcessor.formatStreamingTranscript(
-                                rawPartial, currentOptions.customVocabulary
+                                rawText = rawPartial,
+                                customVocabulary = currentOptions.customVocabulary,
+                                personalDictionary = currentOptions.personalDictionary,
+                                learnedCorrections = currentOptions.learnedCorrections
                             )
                             if (formatted.isNotBlank() && formatted != lastEmittedPartial) {
                                 lastEmittedPartial = formatted
@@ -293,6 +299,7 @@ class LocalWhisperSpeechProvider(
 
                 val requiredHangover = adaptiveHangoverSamples(
                     speechSamplesAccumulated = speechSamplesAccumulated,
+                    partialText = lastEmittedPartial,
                     profile = currentOptions.qualityProfile
                 )
                 if (syntheticExternalSegment != null) {
@@ -466,11 +473,14 @@ class LocalWhisperSpeechProvider(
                     pcmToDecode.fill(0f)
                     return@execute
                 }
+                val selectedOfflineWhisperReady =
+                    optionsSnapshot.selectedModelId != SpeechModelId.ZIPFORMER_STREAMING_EN &&
+                        modelManager.validateInstalledModel(optionsSnapshot.selectedModelId) is SpeechModelAvailability.Installed
                 val preferStreamingFinal =
                     optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN ||
                         (hadStreamingSession &&
                             (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST ||
-                                optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.BALANCED) &&
+                                (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.BALANCED && !selectedOfflineWhisperReady)) &&
                             (optionsSnapshot.languageCode.isBlank() || optionsSnapshot.languageCode.equals("en", ignoreCase = true)))
 
                 var streamFormattedCandidate = ""
@@ -501,7 +511,10 @@ class LocalWhisperSpeechProvider(
                     streamFormattedCandidate = PersonalVocabularyPostProcessor.formatStreamingTranscript(
                         rawText = rawStreamText,
                         customVocabulary = optionsSnapshot.customVocabulary,
-                        stripLeadingWakePrefix = wakePreRollSession
+                        stripLeadingWakePrefix = wakePreRollSession,
+                        personalDictionary = optionsSnapshot.personalDictionary,
+                        learnedCorrections = optionsSnapshot.learnedCorrections,
+                        isVoiceWakeTriggered = wakePreRollSession
                     )
                     val audioDurMs = (pcmToDecode.size * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
                     val looksSuspiciouslyShort =
@@ -754,19 +767,28 @@ class LocalWhisperSpeechProvider(
 
     private fun adaptiveHangoverSamples(
         speechSamplesAccumulated: Int,
+        partialText: String,
         profile: SpeechRecognitionQualityProfile
     ): Int {
-        // Total end-of-speech pause target: < 500 ms for normal utterances (FAST=320ms, BALANCED=440ms),
-        // with slightly wider multi-pause tolerance (<= 780ms) during brief (< 1.05s) openings like "Hey Ame...".
+        // Total end-of-speech pause target: FAST=320ms, BALANCED=440ms, ACCURATE=660ms;
+        // extend briefly (~780ms) on early openings or trailing incomplete conjunctions/hesitations.
         val baseTotalSec = when (profile) {
             SpeechRecognitionQualityProfile.FAST -> 0.32f
             SpeechRecognitionQualityProfile.BALANCED -> 0.44f
             SpeechRecognitionQualityProfile.ACCURATE -> 0.66f
         }
-        val targetTotalSec = if (speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES) {
-            maxOf(baseTotalSec, 0.78f).coerceAtMost(0.92f)
-        } else {
-            baseTotalSec
+        val lastToken = partialText.trim().lowercase()
+            .substringAfterLast(' ')
+            .trimEnd(',', '.', '…')
+        val endsWithContinuationWord = lastToken in CONTINUATION_TRAILING_WORDS ||
+            partialText.trim().endsWith("...") ||
+            partialText.trim().endsWith(",")
+        val targetTotalSec = when {
+            speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES ->
+                maxOf(baseTotalSec, 0.78f).coerceAtMost(0.92f)
+            endsWithContinuationWord ->
+                maxOf(baseTotalSec, 0.76f).coerceAtMost(0.90f)
+            else -> baseTotalSec
         }
         val alreadyWaitedSec = (vadPort.internalSilenceMs / 1000f).coerceAtLeast(0f)
         val remainingSec = (targetTotalSec - alreadyWaitedSec).coerceAtLeast(0.06f)
@@ -964,5 +986,9 @@ class LocalWhisperSpeechProvider(
         private const val EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES = 16000 * 105 / 100 // 1.05s
         private const val SPEECH_LEAD_MARGIN_SAMPLES = 16000 * 380 / 1000 // 380 ms preserves quiet initial consonants
         private const val SPEECH_TAIL_MARGIN_SAMPLES = 16000 * 360 / 1000 // 360 ms preserves soft ending syllables
+        private val CONTINUATION_TRAILING_WORDS = setOf(
+            "and", "but", "or", "so", "because", "if", "when", "while", "wait",
+            "um", "uh", "hmm", "hmmm", "the", "my", "to", "for", "about", "with", "like", "actually"
+        )
     }
 }

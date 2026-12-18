@@ -636,4 +636,32 @@ class AudioSessionCoordinatorTest {
         assertFalse(f.tts.isSpeaking)
         assertEquals(AudioSessionState.STANDBY, f.coordinator.state.value)
     }
+
+    @Test
+    fun `lifelike blocked audio focus exposes caller reason cleanly without mutating state`() {
+        val tracker = ExclusiveMicTracker()
+        val wake = FakeWakeEngine(tracker)
+        val speech = FakeSpeechEngine(tracker)
+        val tts = FakeTtsEngine()
+        val callFocusCtrl = object : AudioFocusController {
+            override fun requestFocus(forSpeechOutput: Boolean, onFocusChanged: (AudioFocusStatus) -> Unit): Boolean = false
+            override fun abandonFocus() {}
+            override fun blockedFocusReason(): String = "Paused during active phone or voice call"
+        }
+        val coord = AudioSessionCoordinator(
+            wakeWordEngine = wake,
+            speechEngine = speech,
+            ttsEngine = tts,
+            audioFocusController = callFocusCtrl,
+            audioRouteMonitor = FakeAudioRouteMonitor(),
+            micPermissionChecker = MicPermissionChecker { true }
+        )
+        coord.onServiceStarted(onVoiceQueryResult = {}, onApprovalUtterance = { _, _ -> })
+        coord.speakMessage(messageId = "msg-call", text = "Hi Zarro, checking updates.")
+
+        assertEquals(VoicePlaybackStage.FAILED, coord.playbackStatus.value.stage)
+        assertEquals("Paused during active phone or voice call", coord.playbackStatus.value.failureReason)
+        assertEquals(AudioSessionState.ERROR, coord.state.value)
+        assertFalse(tts.isSpeaking)
+    }
 }

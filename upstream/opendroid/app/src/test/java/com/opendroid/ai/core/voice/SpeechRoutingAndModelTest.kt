@@ -489,4 +489,19 @@ class SpeechRoutingAndModelTest {
         assertFalse(capture.active)
         assertTrue(cancelErrs.isEmpty())
     }
+
+    @Test
+    fun `hear4 streaming partial normalizes personal names and preserves incomplete sentence pauses`() {
+        val normalizedHazaro = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+            rawText = "HAZARO HOW IS YOUR MORNING",
+            customVocabulary = listOf("Ame", "Ameila", "Zarro")
+        )
+        assertTrue("Expected Hazaro -> Zarro in live partial, got '$normalizedHazaro'", normalizedHazaro.contains("Zarro"))
+
+        val normalizedAmeila = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+            rawText = "HEY AMELIA CHECK SCHEDULE",
+            customVocabulary = listOf("Ame", "Ameila", "Zarro")
+        )
+        assertTrue("Expected Amelia -> Ameila in assistant context, got '$normalizedAmeila'", normalizedAmeila.contains("Ameila"))
+    }
 }

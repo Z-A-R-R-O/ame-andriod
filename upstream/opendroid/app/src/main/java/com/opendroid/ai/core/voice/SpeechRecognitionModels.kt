@@ -578,7 +578,10 @@ object PersonalVocabularyPostProcessor {
     fun formatStreamingTranscript(
         rawText: String,
         customVocabulary: List<String>,
-        stripLeadingWakePrefix: Boolean = false
+        stripLeadingWakePrefix: Boolean = false,
+        personalDictionary: List<PersonalDictionaryEntry> = PersonalDictionaryDefaults.defaultEntries(),
+        learnedCorrections: List<LearnedSpeechCorrection> = emptyList(),
+        isVoiceWakeTriggered: Boolean = false
     ): String {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return ""
@@ -590,6 +593,13 @@ object PersonalVocabularyPostProcessor {
         } else {
             trimmed
         }
-        return apply(normalized, customVocabulary, stripLeadingWakePrefix)
+        return apply(
+            rawText = normalized,
+            customVocabulary = customVocabulary,
+            stripLeadingWakePrefix = stripLeadingWakePrefix,
+            personalDictionary = personalDictionary,
+            learnedCorrections = learnedCorrections,
+            isVoiceWakeTriggered = isVoiceWakeTriggered
+        )
     }
 }

@@ -103,6 +103,14 @@ class AndroidAudioFocusController(context: Context) : AudioFocusController {
             manager.abandonAudioFocusRequest(request)
         }
     }
+
+    override fun blockedFocusReason(): String = when (audioManager?.mode) {
+        AudioManager.MODE_IN_CALL,
+        AudioManager.MODE_IN_COMMUNICATION,
+        AudioManager.MODE_CALL_SCREENING -> "Paused during active phone or voice call"
+        AudioManager.MODE_RINGTONE -> "Paused during incoming call ringtone"
+        else -> "Blocked by another app holding exclusive audio focus"
+    }
 }
 
 /**

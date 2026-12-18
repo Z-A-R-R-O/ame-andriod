@@ -104,4 +104,47 @@ class BloomUltraPersonalityTest {
             assertFalse("Must not leak OpenDroid self-naming", prompt.contains("I'm OpenDroid", ignoreCase = true))
         }
     }
+
+    @Test
+    fun `lifelike bloom6 style calibration preserves ellipses and gratitude chuckles while suppressing focus-mode elongation`() {
+        val compactEveryday = AmeIdentityCore.buildFastConversationPrompt(
+            autoModeLabel = "MANUAL",
+            relevantContext = "Owner is Zarro.",
+            userName = "Zarro",
+            activeProvider = "Google Gemini",
+            activeModel = "gemini-2.5-flash"
+        )
+        assertTrue(compactEveryday.contains("Heyyyyyyy, Zarroooo!"))
+        assertTrue(compactEveryday.contains("Awwwwww! Haha... reallyyy? Thank youuuu!"))
+
+        val focusedDirective = BloomUltraPersonalityEngine.composeUltraStyleDirective(
+            personalityConfig = PersonalityProfileConfig(professionalMode = true),
+            emotionalContext = null,
+            understanding = null,
+            reactionPlan = null,
+            compact = true
+        )
+        assertFalse(focusedDirective.contains("Awwwwww! Haha"))
+        assertTrue(focusedDirective.contains("standard spelling", ignoreCase = true))
+
+        val withEllipsis = com.opendroid.ai.core.voice.SpokenTextPreparer.prepareForSpeech("Heyyyyyyy, Zarroooo! Hehe... what's up?")
+        assertTrue("Expected natural '...' pause preserved, got: $withEllipsis", withEllipsis.contains("..."))
+
+        val strippedFiller = BloomUltraPersonalityEngine.sanitizeGeneratedResponse(
+            "Heeyyy Zarro! Caught your note cleanly. I'm always ready to help you out!"
+        )
+        assertFalse("Unexpected stock trailing filler: $strippedFiller", strippedFiller.contains("always ready to help", ignoreCase = true))
+
+        val omniGratitude = com.opendroid.ai.core.voice.ExpressiveSpeechRenderer.render(
+            rawResponseText = "Awwwwww! Haha... reallyyy? Thank youuuu!",
+            emotion = TentativeEmotion.GRATITUDE,
+            personalityMode = AmePersonalityMode.CARING,
+            expressivenessIntensity = 0.78f,
+            forKokoroBackend = false,
+            forOmniVoiceBackend = true
+        )
+        assertTrue(omniGratitude.normalizedSpokenText.contains("Haha"))
+        assertTrue(omniGratitude.normalizedSpokenText.contains("Awwww"))
+        assertTrue(omniGratitude.normalizedSpokenText.contains("thank youuuu"))
+    }
 }

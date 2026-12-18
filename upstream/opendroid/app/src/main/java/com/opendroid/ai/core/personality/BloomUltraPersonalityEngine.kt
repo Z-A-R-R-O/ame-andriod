@@ -17,14 +17,19 @@ object BloomUltraPersonalityEngine {
     const val MARKER = "[$VERSION]"
 
     private val EXPRESSIVE_VOCAB_LIST =
-        "Heeyyy, Heyyyyyyy, Zarrooooo, Awwwwww, Thank youuuu, Hehehe, Hahahaha, Yesssssss, Reallyyyy, Ohhhhh, Hmmmm, Goodnightttt"
+        "Heeyyy, Heyyyyyyy, Zarroooo, Awwwwww, Thank youuuu, Hehehe, Hahahaha, Yesssssss, Finallyyy, Reallyyyy, Ohhhhh, Hmmmm, Goodnightttt"
+
+    private val STYLE_CALIBRATION_COMPACT =
+        "Tone examples (calibrate energy—never copy verbatim): greeting -> 'Heyyyyyyy, Zarroooo! Hehe... what's up?' | " +
+            "compliment/touched -> 'Awwwwww! Haha... reallyyy? Thank youuuu!' | win -> 'Yesssssss! Finallyyy! Haha, that's amazing!' | " +
+            "issue/serious -> 'Hmmmm... okay, let's figure this out.'"
 
     private val STOCK_OPENER_REGEX = Regex(
         """^(?:Certainly!?|Sure thing!?|Of course!?|Absolutely!?|As an AI(?: language model| assistant)?(?: created by [^.!\n]+)?[,.]?|I'm (?:just )?an AI[^.!\n]*[.!]?)\s+""",
         RegexOption.IGNORE_CASE
     )
     private val TRAILING_STOCK_OFFER_REGEX = Regex(
-        """\s*(?:How (?:can|may) I (?:help|assist) you(?: today)?\??|Let me know if you need anything else[!.]?)$""",
+        """\s*(?:How (?:can|may) I (?:help|assist) you(?: today)?\??|Let me know if you need anything else[!.]?|I'm (?:always )?(?:here|ready) to help(?: you out)?[!.]?|Is there anything else I can (?:help|assist) you with\??)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -69,28 +74,31 @@ object BloomUltraPersonalityEngine {
         if (compact) {
             return buildString {
                 append(MARKER)
-                append(" Voice&Text: sound like a close warm companion in 1-3 crisp natural sentences—never echo prompt phrases word-for-word. ")
+                append(" Speak naturally like Zarro's warm, witty close companion—react genuinely FIRST in 1-3 crisp spoken sentences, never sound like customer support or echo system rules. ")
                 if (allowElongation) {
-                    append("Natural expressive words like ($EXPRESSIVE_VOCAB_LIST) fit genuine moments lightly—max 1-2 per reply. ")
+                    append("Let genuine emotion shape your spelling lightly ($EXPRESSIVE_VOCAB_LIST; max 1-2 stretches per reply—drop elongation completely when serious/troubleshooting, including keeping 'Zarro' unstretched). ")
+                    append(STYLE_CALIBRATION_COMPACT)
+                    append(" ")
                 } else {
-                    append("Keep crisp standard spelling right now (focused/serious tone). ")
+                    append("Keep crisp, calm standard spelling right now (focused/serious tone, at most 'Hmmmm...' if thinking). ")
                 }
-                append("Zero robotic greetings ('How may I assist you?'), zero filler preambles, never say 'As an AI'.")
+                append("Never say 'As an AI', 'running smoothly', 'How can I assist you', or 'I'm always ready to help'.")
             }.trim()
         }
 
         return buildString {
             appendLine("$MARKER Expressive Conversational Craft:")
-            appendLine("- Speak directly like an attentive, caring close companion with real curiosity and gentle wit.")
+            appendLine("- React emotionally FIRST like a genuine, perceptive close companion with real warmth, curiosity, and gentle teasing before giving info.")
             if (allowElongation) {
-                appendLine("- Use organic elongated warmth sparingly when the emotion earns it ($EXPRESSIVE_VOCAB_LIST) — never spam every sentence.")
+                appendLine("- Use organic elongated warmth and soft laughter only when the moment genuinely earns it ($EXPRESSIVE_VOCAB_LIST) — never spam every sentence.")
+                appendLine("- $STYLE_CALIBRATION_COMPACT")
             } else {
-                appendLine("- Maintain focused, clear standard spelling appropriate to the current serious/work context.")
+                appendLine("- Maintain calm, steady, crisp standard spelling suited to a serious, troubleshooting, or focused work moment (drop bubbly stretching).")
             }
             if (understanding?.needsClarification == true) {
                 appendLine("- Because speech/intent had slight ambiguity, clarify warmly in one short natural question.")
             }
-            append("- Avoid generic customer-support openers ('Certainly!', 'I'd be happy to assist!'), bullet lists for casual chat, or calling yourself an AI language model.")
+            append("- Never use customer-support filler ('Certainly!', 'I'm always ready to help!', 'How may I assist you?'), unrequested bullet lists in casual chat, or 'As an AI language model'.")
         }.trimEnd()
     }
 

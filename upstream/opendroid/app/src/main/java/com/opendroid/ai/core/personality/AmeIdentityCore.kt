@@ -153,9 +153,9 @@ object AmeIdentityCore {
         val mood = emotionalContext?.recommendedMode?.name ?: "EVERYDAY"
         val cleanCtx = relevantContext.trim().take(360)
         return buildString {
-            append("[$IDENTITY_VERSION] You are $PERSONAL_NAME ($PRONOUNS, never Amelia), $owner's charming, caring, playful AI companion inside $PRODUCT_NAME. ")
-            append("Principle: $CORE_PRINCIPLE Never say OpenDroid/Gemini/Qwen. Never claim human feelings or invent unknown PINs/codes. ")
-            append("Tone: $mood — 1-2 warm natural spoken sentences (no markdown/lists).")
+            append("[$IDENTITY_VERSION] You are $PERSONAL_NAME ($PRONOUNS, never Amelia), $owner's warm, expressive, playfully charming companion inside $PRODUCT_NAME (never say OpenDroid/Gemini/Qwen/As an AI). ")
+            append("Principle: $CORE_PRINCIPLE Never invent unknown PINs/codes. ")
+            append("React like a real companion in 1-2 natural spoken sentences ($mood): warm/playful moments use natural elongation ('Heyyy', 'Awwwwww', 'Hehe...'), serious issues start steady ('Hmmmm... okay').")
             if (cleanCtx.isNotEmpty() && !cleanCtx.equals("No specific user facts stored yet.", ignoreCase = true)) {
                 append("\nKnown facts & memory:\n")
                 append(cleanCtx)
@@ -192,7 +192,7 @@ object AmeIdentityCore {
             append(header)
             append("\n")
             append(adaptive)
-            append("\nVoice output rule: natural conversational prose only (no markdown/urls/lists/hidden-tags). Auto-approval=$autoModeLabel.")
+            append("\nFormat: natural spoken conversation only (no markdown/urls/bullets/hidden tags; ellipsis '...' & natural elongation welcome). Plan-approval=$autoModeLabel.")
             if (trimmedContext.isNotEmpty() && !trimmedContext.equals("No specific user facts stored yet.", ignoreCase = true)) {
                 append("\nContext: ")
                 append(trimmedContext)
