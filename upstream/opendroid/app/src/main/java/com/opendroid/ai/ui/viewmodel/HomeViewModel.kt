@@ -171,4 +171,28 @@ class HomeViewModel @Inject constructor(
             snap.state == AudioSessionState.TRANSCRIBING ||
             snap.state == AudioSessionState.WAKE_DETECTED
     }
+
+    fun refreshOverlayPermission() {
+        aoraExperienceController.refreshOverlayPermission()
+    }
+
+    fun onEdgeHandleTap() = aoraExperienceController.onEdgeHandleTap()
+
+    fun onEdgeHandleSwipeInward() = aoraExperienceController.onEdgeHandleSwipeInward()
+
+    fun onEdgePanelMinimize() = aoraExperienceController.onEdgePanelMinimize()
+
+    fun onEdgeHoldStart() = aoraExperienceController.onEdgeHoldStart()
+
+    fun onEdgeHoldRelease() = aoraExperienceController.onEdgeHoldRelease()
+
+    fun onEdgeHoldCancel() = aoraExperienceController.onEdgeHoldCancel()
+
+    fun onEdgeStop() = aoraExperienceController.onEdgeStop()
+
+    fun startEdgeVoiceQuery() {
+        aoraExperienceController.startAuthorizedVoiceQuery(openPanel = true)
+    }
+
+    fun openEdgePanel() = aoraExperienceController.setPanelOpen(true)
 }

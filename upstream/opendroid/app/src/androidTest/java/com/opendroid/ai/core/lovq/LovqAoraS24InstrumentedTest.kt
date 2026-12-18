@@ -2,7 +2,9 @@ package com.opendroid.ai.core.lovq
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.util.Log
+import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.opendroid.ai.core.aora.AoraEdgeConfig
@@ -260,6 +262,57 @@ class LovqAoraS24InstrumentedTest {
         assertTrue("Expected LISTENING session to start immediately on wake", listeningEnteredAtNs > 0L)
         assertTrue("Expected trailing command energy preserved in pre-roll (rms=$tailRms)", tailRms > 0.01f)
         assertTrue("Expected lip-sync update well within 80 ms gate", lipSyncOffsetMs < 80L)
+    }
+
+    @Test
+    fun qualifyIrisGazeAlignmentAndBlinkOnS24() {
+        val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val assetStore = LovqAssetStore(targetContext)
+        val bundle = runBlocking { assetStore.ensureLoaded() }!!
+        val painter = LovqCanvasPainter(monochromeStrength = 0.59f)
+        val outDir = targetContext.getExternalFilesDir("aora_eval") ?: targetContext.filesDir
+        outDir.mkdirs()
+
+        val cases = listOf(
+            "iris_s24_neutral.png" to LovqFacePose(eye = 1f, blink = 1f, gaze = 0f, gazeY = 0f),
+            "iris_s24_right.png" to LovqFacePose(eye = 1f, blink = 1f, gaze = 1f, gazeY = 0f),
+            "iris_s24_left.png" to LovqFacePose(eye = 1f, blink = 1f, gaze = -1f, gazeY = 0f),
+            "iris_s24_think.png" to LovqFacePose(eye = 1f, blink = 1f, gaze = 0.45f, gazeY = -0.38f, smile = -0.12f, browLeft = 0.32f),
+            "iris_s24_halfblink.png" to LovqFacePose(eye = 1f, blink = 0.45f, gaze = 0.5f, gazeY = -0.25f),
+            "iris_s24_closed.png" to LovqFacePose(eye = 1f, blink = 0.0f, gaze = 0.8f, gazeY = 0.2f, smile = 0.65f)
+        )
+
+        var closedBitmap: Bitmap? = null
+        val frameBmp = createBitmap(768, 768)
+        val c = Canvas(frameBmp)
+        for ((name, pose) in cases) {
+            frameBmp.eraseColor(Color.TRANSPARENT)
+            painter.draw(c, 768f, 768f, bundle, pose)
+            val crop = Bitmap.createBitmap(frameBmp, 190, 270, 410, 160)
+            File(outDir, name).outputStream().use { out ->
+                crop.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (name == "iris_s24_closed.png") {
+                closedBitmap = crop.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            crop.recycle()
+        }
+        frameBmp.recycle()
+
+        // Verify closed eyelid contains zero exposed blue/cyan iris leakage pixels inside left/right eye centers
+        val closed = closedBitmap!!
+        var cyanLeakPixels = 0
+        for (y in 70..105) {
+            for (x in 80..330) {
+                val px = closed.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                if (b > r + 18 && g > r + 14) cyanLeakPixels++
+            }
+        }
+        closed.recycle()
+        assertEquals("Closed eyelid must reveal 0 iris pixels", 0, cyanLeakPixels)
     }
 
     private fun readWav16k(bytes: ByteArray): FloatArray {

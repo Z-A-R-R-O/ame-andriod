@@ -1161,6 +1161,12 @@ class SettingsViewModel private constructor(
     fun updateAoraEdgeConfig(config: AoraEdgeConfig) {
         val normalized = config.normalized()
         _llmConfig.value = _llmConfig.value.copy(aoraEdgeConfig = normalized)
+        val intent = android.content.Intent(context, com.opendroid.ai.core.aora.AoraEdgeOverlayService::class.java)
+        if (normalized.enabled && com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit.canDrawOverlays(context)) {
+            runCatching { context.startService(intent) }
+        } else {
+            runCatching { context.stopService(intent) }
+        }
         viewModelScope.launch {
             configSaver.save(
                 revert = { stored -> copy(aoraEdgeConfig = stored.aoraEdgeConfig) }
@@ -1172,6 +1178,10 @@ class SettingsViewModel private constructor(
 
     fun resetAoraEdgeConfig() {
         updateAoraEdgeConfig(AoraEdgeConfig())
+    }
+
+    fun openEdgePanel() {
+        aoraExperienceController?.setPanelOpen(true)
     }
 
     fun updateSpeechProviderMode(mode: SpeechProviderMode) {

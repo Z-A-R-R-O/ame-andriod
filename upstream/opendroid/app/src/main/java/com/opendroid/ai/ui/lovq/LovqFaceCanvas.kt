@@ -45,21 +45,44 @@ import kotlin.math.min
  */
 class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
 
-    private val eyeBuffer = createBitmap(148, 110)
-    private val eyeCanvas = Canvas(eyeBuffer)
-    private val maskBuffer = createBitmap(148, 110)
-    private val maskCanvas = Canvas(maskBuffer)
-    private val browBuffer = createBitmap(131, 68)
-    private val browCanvas = Canvas(browBuffer)
+    // Dedicated L/R scratch buffers so Android HWUI RecordingCanvas never reads a bitmap
+    // mutated by the opposite eye/brow within the same display-list frame.
+    private val eyeBufferL = createBitmap(148, 110)
+    private val eyeCanvasL = Canvas(eyeBufferL)
+    private val eyeBufferR = createBitmap(148, 110)
+    private val eyeCanvasR = Canvas(eyeBufferR)
+    private val maskBufferL = createBitmap(148, 110)
+    private val maskCanvasL = Canvas(maskBufferL)
+    private val maskBufferR = createBitmap(148, 110)
+    private val maskCanvasR = Canvas(maskBufferR)
+    private val browBufferL = createBitmap(131, 68)
+    private val browCanvasL = Canvas(browBufferL)
+    private val browBufferR = createBitmap(131, 68)
+    private val browCanvasR = Canvas(browBufferR)
 
+    private val portraitFilter = ColorMatrixColorFilter(
+        ColorMatrix().apply { setSaturation(monochromeStrength) }
+    )
     private val portraitPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
-        val cm = ColorMatrix().apply { setSaturation(monochromeStrength) }
-        colorFilter = ColorMatrixColorFilter(cm)
+        colorFilter = portraitFilter
     }
-    private var cachedPortraitSource: Bitmap? = null
+    private var cachedBundleRef: LovqAssetStore.Bundle? = null
     private var cachedFilteredPortrait: Bitmap? = null
+    private var cachedEyeFramesL: Bitmap? = null
+    private var cachedEyeFramesR: Bitmap? = null
+    private var cachedIrisL: Bitmap? = null
+    private var cachedIrisR: Bitmap? = null
+    private var cachedLashL: Bitmap? = null
+    private var cachedLashR: Bitmap? = null
+    private var cachedBrowCleanL: Bitmap? = null
+    private var cachedBrowCleanR: Bitmap? = null
+    private var cachedBrowArtL: Bitmap? = null
+    private var cachedBrowArtR: Bitmap? = null
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val alphaPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val addMaskPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    }
     private val dstInPaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
@@ -70,6 +93,7 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
             floatArrayOf(0f, 0.43f, 0.76f, 1f),
             Shader.TileMode.CLAMP
         )
+        colorFilter = portraitFilter
     }
     private val mouthFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mouthStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -121,17 +145,11 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
                 rotate(rollDeg * 0.45f, 384f, 555f)
             }
 
-            // Layer 1: Base approved portrait with pre-baked soft monochrome saturation (0.59)
-        val portraitToDraw = if (cachedPortraitSource === assets.portrait && cachedFilteredPortrait != null) {
-            cachedFilteredPortrait!!
-        } else {
-            val baked = createBitmap(assets.portrait.width, assets.portrait.height)
-            Canvas(baked).drawBitmap(assets.portrait, 0f, 0f, portraitPaint)
-            cachedPortraitSource = assets.portrait
-            cachedFilteredPortrait = baked
-            baked
-        }
-        canvas.drawBitmap(portraitToDraw, 0f, 0f, bitmapPaint)
+            // Pre-bake unified monochrome saturation onto all eye/brow/portrait layers once per bundle
+            // so blinking and gazing never trigger saturation seams while keeping per-frame draw fast.
+            ensureSaturationCache(assets)
+            val portraitToDraw = cachedFilteredPortrait ?: assets.portrait
+            canvas.drawBitmap(portraitToDraw, 0f, 0f, bitmapPaint)
 
         // Subtle blush highlight on cheek apples when expressing warmth/joy
         if (pose.blush > 0.03f) {
@@ -168,6 +186,28 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
         }
     }
 
+    private fun bakeSaturation(src: Bitmap): Bitmap {
+        val out = createBitmap(src.width, src.height)
+        Canvas(out).drawBitmap(src, 0f, 0f, portraitPaint)
+        return out
+    }
+
+    private fun ensureSaturationCache(assets: LovqAssetStore.Bundle) {
+        if (cachedBundleRef === assets && cachedFilteredPortrait != null) return
+        cachedBundleRef = assets
+        cachedFilteredPortrait = bakeSaturation(assets.portrait)
+        cachedEyeFramesL = bakeSaturation(assets.eyeFramesL)
+        cachedEyeFramesR = bakeSaturation(assets.eyeFramesR)
+        cachedIrisL = bakeSaturation(assets.irisL)
+        cachedIrisR = bakeSaturation(assets.irisR)
+        cachedLashL = bakeSaturation(assets.masterLashL)
+        cachedLashR = bakeSaturation(assets.masterLashR)
+        cachedBrowCleanL = bakeSaturation(assets.browCleanL)
+        cachedBrowCleanR = bakeSaturation(assets.browCleanR)
+        cachedBrowArtL = bakeSaturation(assets.browArtL)
+        cachedBrowArtR = bakeSaturation(assets.browArtR)
+    }
+
     private fun drawEye(
         canvas: Canvas,
         isLeft: Boolean,
@@ -176,17 +216,26 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
         openness: Float
     ) {
         val open = LovqMath.clamp(openness)
-        val gx = LovqMath.clamp(pose.gaze, -1f, 1f) * 12f
-        val gy = LovqMath.clamp(pose.gazeY, -1f, 1f) * 7f
+        val normGx = LovqMath.clamp(pose.gaze, -1f, 1f)
+        val normGy = LovqMath.clamp(pose.gazeY, -1f, 1f)
+        // Calibrated binocular excursion bounds matching anatomical aperture [262..347] (L) and [447..530] (R)
+        // so nasal tear-ducts and upper-diagonal lash corners never notch the iris and both pupils track coherently.
+        val gx = if (isLeft) {
+            normGx * (if (normGx >= 0f) 5.8f else 6.2f)
+        } else {
+            normGx * (if (normGx >= 0f) 6.2f else 5.8f)
+        }
+        val gy = normGy * 4.5f
+
         val row = if (pose.smile > 0.38f) 1 else 0
         val x = if (isLeft) 220 else 426
         val y = 296
         val w = 148
         val h = 110
-        val irisCenter = if (isLeft) 313f else 481f
-        val eyeY = 355f
+        val irisCenter = if (isLeft) 313.5f else 481.5f
+        val eyeY = 355.5f
 
-        val frames = if (isLeft) assets.eyeFramesL else assets.eyeFramesR
+        val frames = if (isLeft) (cachedEyeFramesL ?: assets.eyeFramesL) else (cachedEyeFramesR ?: assets.eyeFramesR)
         if (open < 0.999f) {
             val pos = open * 24f
             val k = pos.toInt().coerceIn(0, 24)
@@ -202,29 +251,52 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
         }
 
         val amount = hypot(gx, gy)
-        if (open > 0.16f && amount > 0.06f) {
+        if (open > 0.16f && amount > 0.10f) {
             val mask = if (isLeft) assets.gazeMaskL else assets.gazeMaskR
-            val iris = if (isLeft) assets.irisL else assets.irisR
+            val iris = if (isLeft) (cachedIrisL ?: assets.irisL) else (cachedIrisR ?: assets.irisR)
+            val eyeBuf = if (isLeft) eyeBufferL else eyeBufferR
+            val eyeCan = if (isLeft) eyeCanvasL else eyeCanvasR
+            val maskBuf = if (isLeft) maskBufferL else maskBufferR
+            val maskCan = if (isLeft) maskCanvasL else maskCanvasR
             val pos = open * 24f
             val k = pos.toInt().coerceIn(0, 24)
-            eyeCanvas.drawColor(0, PorterDuff.Mode.CLEAR)
-            eyeCanvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), scleraPaint)
+            val frac = pos - k
+
+            eyeCan.drawColor(0, PorterDuff.Mode.CLEAR)
+            eyeCan.drawRect(0f, 0f, w.toFloat(), h.toFloat(), scleraPaint)
             dstRect.set(
                 irisCenter - x - 30.5f + gx,
                 eyeY - y - 33.5f + gy,
                 irisCenter - x + 30.5f + gx,
                 eyeY - y + 33.5f + gy
             )
-            eyeCanvas.drawBitmap(iris, null, dstRect, bitmapPaint)
+            eyeCan.drawBitmap(iris, null, dstRect, bitmapPaint)
 
-            maskCanvas.drawColor(0, PorterDuff.Mode.CLEAR)
+            // Exact sub-frame eyelid aperture mask interpolation preventing iris bleed on half-blinks
+            maskCan.drawColor(0, PorterDuff.Mode.CLEAR)
             srcRect.set(k * w, row * h, (k + 1) * w, (row + 1) * h)
             dstRect.set(0f, 0f, w.toFloat(), h.toFloat())
-            maskCanvas.drawBitmap(mask, srcRect, dstRect, bitmapPaint)
-            eyeCanvas.drawBitmap(maskBuffer, 0f, 0f, dstInPaint)
+            alphaPaint.alpha = ((1f - frac) * 255f).toInt().coerceIn(0, 255)
+            maskCan.drawBitmap(mask, srcRect, dstRect, alphaPaint)
+            if (frac > 0.01f && k < 24) {
+                addMaskPaint.alpha = (frac * 255f).toInt().coerceIn(0, 255)
+                srcRect.set((k + 1) * w, row * h, (k + 2) * w, (row + 1) * h)
+                maskCan.drawBitmap(mask, srcRect, dstRect, addMaskPaint)
+            }
+            eyeCan.drawBitmap(maskBuf, 0f, 0f, dstInPaint)
 
-            alphaPaint.alpha = (LovqMath.clamp(amount / 0.8f) * LovqMath.clamp((open - 0.16f) / 0.23f) * 255f).toInt().coerceIn(0, 255)
-            canvas.drawBitmap(eyeBuffer, x.toFloat(), y.toFloat(), alphaPaint)
+            val gazeAlphaNorm = LovqMath.clamp((amount - 0.10f) / 0.18f) * LovqMath.clamp((open - 0.16f) / 0.23f)
+            alphaPaint.alpha = (gazeAlphaNorm * 255f).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(eyeBuf, x.toFloat(), y.toFloat(), alphaPaint)
+
+            // Restore eyelashes + overlapping hair tips cleanly over moving iris when eye is open
+            if (open > 0.82f) {
+                val lash = if (isLeft) (cachedLashL ?: assets.masterLashL) else (cachedLashR ?: assets.masterLashR)
+                val lashX = if (isLeft) 226f else 435f
+                val lashFade = LovqMath.clamp((open - 0.82f) / 0.18f) * gazeAlphaNorm
+                alphaPaint.alpha = (lashFade * 255f).toInt().coerceIn(0, 255)
+                canvas.drawBitmap(lash, lashX, 309f, alphaPaint)
+            }
         }
     }
 
@@ -246,11 +318,13 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
         val amount = max(s0, max(s1, s2))
         if (amount < 0.05f) return
 
-        val art = if (isLeft) assets.browArtL else assets.browArtR
+        val art = if (isLeft) (cachedBrowArtL ?: assets.browArtL) else (cachedBrowArtR ?: assets.browArtR)
         val vis = if (isLeft) assets.browVisL else assets.browVisR
-        val clean = if (isLeft) assets.browCleanL else assets.browCleanR
+        val clean = if (isLeft) (cachedBrowCleanL ?: assets.browCleanL) else (cachedBrowCleanR ?: assets.browCleanR)
 
-        browCanvas.drawColor(0, PorterDuff.Mode.CLEAR)
+        val browBuf = if (isLeft) browBufferL else browBufferR
+        val browCan = if (isLeft) browCanvasL else browCanvasR
+        browCan.drawColor(0, PorterDuff.Mode.CLEAR)
         var sx = 0
         while (sx < bw) {
             val stripW = min(3, bw - sx)
@@ -258,16 +332,16 @@ class LovqCanvasPainter(private val monochromeStrength: Float = 0.59f) {
             val dy = LovqMath.browShift(pose, isLeft, u)
             srcRect.set(sx, 0, sx + stripW, bh)
             dstRect.set(sx.toFloat(), dy, (sx + stripW).toFloat(), dy + bh)
-            browCanvas.drawBitmap(art, srcRect, dstRect, bitmapPaint)
+            browCan.drawBitmap(art, srcRect, dstRect, bitmapPaint)
             sx += 3
         }
-        browCanvas.drawBitmap(vis, 0f, 0f, dstInPaint)
+        browCan.drawBitmap(vis, 0f, 0f, dstInPaint)
 
         alphaPaint.alpha = (LovqMath.clamp(amount / 0.85f) * 255f).toInt().coerceIn(0, 255)
         canvas.drawBitmap(clean, bx.toFloat(), by.toFloat(), alphaPaint)
         srcRect.set(0, 0, bw, bh)
         dstRect.set(bx.toFloat(), by.toFloat(), (bx + bw).toFloat(), (by + bh).toFloat())
-        canvas.drawBitmap(browBuffer, srcRect, dstRect, alphaPaint)
+        canvas.drawBitmap(browBuf, srcRect, dstRect, alphaPaint)
     }
 
     private fun drawMouth(canvas: Canvas, assets: LovqAssetStore.Bundle, pose: LovqFacePose) {

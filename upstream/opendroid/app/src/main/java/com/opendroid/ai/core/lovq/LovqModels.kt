@@ -219,10 +219,10 @@ object LovqCatalog {
     )
 
     val GAZE_POINTS = listOf(
-        -0.78f to 0.02f, 0.78f to 0.02f,
-        -0.45f to -0.64f, 0.45f to -0.64f,
-        0.0f to -0.72f, -0.4f to 0.48f,
-        0.4f to 0.48f, 0.0f to 0.5f
+        -0.46f to 0.02f, 0.46f to 0.02f,
+        -0.32f to -0.34f, 0.32f to -0.34f,
+        0.0f to -0.38f, -0.26f to 0.26f,
+        0.26f to 0.26f, 0.0f to 0.0f
     )
 
     val IDLE_REACTIONS = listOf(
@@ -259,12 +259,12 @@ object LovqCatalog {
         "Amazed" to mapOf("open" to 0.8f, "round" to 0.8f, "eye" to 1.08f, "brow" to -0.4f),
         "Curious" to mapOf("open" to 0.14f, "round" to 0.9f, "tilt" to 7f, "brow" to -0.25f, "gaze" to 0.35f),
         "Confused" to mapOf("smile" to -0.55f, "eye" to 0.85f, "brow" to 0.6f, "tilt" to -6f),
-        "Thinking" to mapOf("open" to 0.05f, "smile" to -0.12f, "gaze" to 0.7f, "gazeY" to -0.6f, "tilt" to -4f),
+        "Thinking" to mapOf("open" to 0.05f, "smile" to -0.12f, "gaze" to 0.45f, "gazeY" to -0.38f, "tilt" to -4f),
         "Realization" to mapOf("smile" to 0.7f, "open" to 0.6f, "eye" to 1.06f, "brow" to -0.35f),
         "Concerned" to mapOf("smile" to -0.5f, "open" to 0.18f, "brow" to -0.35f, "eye" to 0.88f),
         "Worried" to mapOf("smile" to -0.65f, "open" to 0.25f, "brow" to 0.25f, "eye" to 0.9f),
         "Anxious" to mapOf("smile" to -0.7f, "blush" to 0.8f, "eye" to 0.83f, "brow" to 0.3f),
-        "Nervous" to mapOf("smile" to 0.25f, "gaze" to 0.75f, "blush" to 0.45f, "eye" to 0.92f),
+        "Nervous" to mapOf("smile" to 0.25f, "gaze" to 0.48f, "blush" to 0.45f, "eye" to 0.92f),
         "Relieved" to mapOf("smile" to 0.45f, "eye" to 0.03f, "tilt" to 2f),
         "Proud" to mapOf("smile" to 0.55f, "eye" to 0.12f, "tilt" to -3f),
         "Determined" to mapOf("smile" to -0.35f, "brow" to 0.85f, "eye" to 0.78f),
@@ -277,12 +277,12 @@ object LovqCatalog {
         "Disappointed" to mapOf("smile" to -0.6f, "eye" to 0.02f, "tilt" to -5f),
         "Hurt" to mapOf("smile" to -0.75f, "eye" to 0.92f, "tears" to 0.8f, "blush" to 0.3f),
         "Crying" to mapOf("smile" to -0.85f, "open" to 0.85f, "eye" to 0.02f, "tears" to 1f),
-        "Lonely" to mapOf("smile" to -0.55f, "eye" to 0.6f, "gaze" to -0.7f, "gazeY" to 0.55f),
-        "Melancholic" to mapOf("smile" to -0.3f, "eye" to 0.8f, "gaze" to 0.9f, "gazeY" to -0.55f, "tilt" to 5f),
+        "Lonely" to mapOf("smile" to -0.55f, "eye" to 0.6f, "gaze" to -0.45f, "gazeY" to 0.35f),
+        "Melancholic" to mapOf("smile" to -0.3f, "eye" to 0.8f, "gaze" to 0.52f, "gazeY" to -0.34f, "tilt" to 5f),
         "Angry" to mapOf("smile" to -0.9f, "open" to 0.65f, "brow" to 1f, "eye" to 0.8f),
         "Frustrated" to mapOf("smile" to -0.8f, "eye" to 0.03f, "brow" to 0.7f),
-        "Annoyed" to mapOf("smile" to -0.65f, "eye" to 0.58f, "brow" to 0.7f, "gaze" to 0.5f),
-        "Embarrassed" to mapOf("smile" to 0.15f, "eye" to 0.65f, "blush" to 1f, "gaze" to -0.7f),
+        "Annoyed" to mapOf("smile" to -0.65f, "eye" to 0.58f, "brow" to 0.7f, "gaze" to 0.4f),
+        "Embarrassed" to mapOf("smile" to 0.15f, "eye" to 0.65f, "blush" to 1f, "gaze" to -0.46f),
         "Flustered" to mapOf("smile" to -0.3f, "open" to 0.2f, "round" to 0.7f, "eye" to 1.05f, "blush" to 1f),
         "Playful" to mapOf("smile" to 1f, "open" to 0.48f, "wink" to 1f, "tilt" to 6f, "blush" to 0.4f),
         "Pout" to mapOf("smile" to -0.8f, "round" to 1f, "open" to 0.12f, "blush" to 0.5f),

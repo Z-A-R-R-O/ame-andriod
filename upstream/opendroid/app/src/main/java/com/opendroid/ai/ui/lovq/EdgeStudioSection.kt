@@ -1,12 +1,18 @@
 package com.opendroid.ai.ui.lovq
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +21,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
@@ -40,20 +48,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.opendroid.ai.core.aora.AoraEdgeConfig
+import com.opendroid.ai.core.aora.AoraExperienceState
 import com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit
 import com.opendroid.ai.core.aora.EdgeActivityLighting
 import com.opendroid.ai.core.aora.EdgeSide
@@ -63,6 +79,7 @@ import com.opendroid.ai.ui.theme.AppTheme
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private enum class StudioScene(val label: String, val headline: String, val subline: String) {
     HOME("Home", "14:46", "FRIDAY, 18 DECEMBER"),
@@ -85,17 +102,23 @@ fun EdgeStudioSection(
     assetStore: LovqAssetStore?,
     onConfigChange: (AoraEdgeConfig) -> Unit,
     onResetDefaults: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenLivePanel: () -> Unit = {},
+    initialExpanded: Boolean = false
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
+    val density = LocalDensity.current
 
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(initialExpanded) { mutableStateOf(initialExpanded) }
+    var positionEditMode by remember { mutableStateOf(false) }
     var simScene by remember { mutableStateOf(StudioScene.HOME) }
     var simMode by remember { mutableStateOf(EdgeActivityLighting.IDLE) }
     var simPanelOpen by remember { mutableStateOf(false) }
     var simTasks by remember { mutableIntStateOf(0) }
     var simFeedback by remember { mutableStateOf("SIMULATION · IDLE") }
+    val latestNorm by rememberUpdatedState(config.normalized())
+    val latestOnChange by rememberUpdatedState(onConfigChange)
 
     // Transient auto-settle for simulated COMPLETE / ERROR states
     LaunchedEffect(simMode, simTasks) {
@@ -148,13 +171,14 @@ fun EdgeStudioSection(
         }
 
         AnimatedVisibility(visible = expanded) {
+            val norm = config.normalized()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Permission Banner for Real System Overlay
+                // Permission Banner + Quick Live Open
                 OutlinedButton(
                     onClick = {
                         runCatching {
@@ -174,9 +198,25 @@ fun EdgeStudioSection(
                         color = colors.textPrimary
                     )
                 }
+                if (norm.enabled) {
+                    OutlinedButton(
+                        onClick = onOpenLivePanel,
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, colors.borderColor)
+                    ) {
+                        Text(
+                            text = if (overlayPermitted) {
+                                "Open Live Global EDGE Panel"
+                            } else {
+                                "Open Live In-App EDGE Panel"
+                            },
+                            fontSize = 12.sp,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
 
                 // Dummy Phone Live Preview (230 x 390 dp)
-                val norm = config.normalized()
                 val infinite = rememberInfiniteTransition(label = "edgeStudioRim")
                 val breatheAlpha by infinite.animateFloat(
                     initialValue = 0.2f,
@@ -257,64 +297,149 @@ fun EdgeStudioSection(
                         )
                     }
 
-                    // Simulated 3 x handleSizeDp Edge Handle (Right or Left)
+                    // Simulated 3 x handleSizeDp Edge Handle (supports direct Position Edit drag)
                     if (norm.enabled) {
-                        val handleAlign = if (norm.side == EdgeSide.LEFT) Alignment.CenterStart else Alignment.CenterEnd
+                        val previewH = 390f
+                        val previewHandleLen = (norm.handleSizeDp * 0.72f).coerceIn(18f, 72f)
+                        val handleTouchH = maxOf(34f, previewHandleLen + 12f)
+                        val maxHandleTop = (previewH - handleTouchH - 12f).coerceAtLeast(16f)
+                        val handleTopDp = ((previewH * (norm.verticalBiasPct / 100f)) - handleTouchH / 2f).coerceIn(16f, maxHandleTop)
+                        val handleInsetPreviewDp = (norm.handleHorizontalInsetDp * 0.75f).coerceIn(0f, 18f)
+                        val handleAlign = if (norm.side == EdgeSide.LEFT) Alignment.TopStart else Alignment.TopEnd
                         Box(
                             modifier = Modifier
                                 .align(handleAlign)
+                                .padding(
+                                    top = handleTopDp.dp,
+                                    start = if (norm.side == EdgeSide.LEFT) handleInsetPreviewDp.dp else 0.dp,
+                                    end = if (norm.side == EdgeSide.RIGHT) handleInsetPreviewDp.dp else 0.dp
+                                )
                                 .width(26.dp)
-                                .height((norm.handleSizeDp + 16).dp)
-                                .pointerInput(norm.side, simPanelOpen) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            if (simPanelOpen) {
-                                                applySim(if (simTasks > 0) EdgeActivityLighting.WORKING else EdgeActivityLighting.IDLE, open = false)
-                                            } else {
-                                                applySim(EdgeActivityLighting.LISTENING, open = true)
+                                .height(handleTouchH.dp)
+                                .then(
+                                    if (positionEditMode) {
+                                        Modifier
+                                            .border(1.dp, Color(0x88FFFFFF), RoundedCornerShape(8.dp))
+                                            .pointerInput(norm.side, positionEditMode) {
+                                                var accY = 0f
+                                                var accX = 0f
+                                                var baseY = 0
+                                                var baseX = 0
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        accY = 0f
+                                                        accX = 0f
+                                                        baseY = latestNorm.verticalBiasPct
+                                                        baseX = latestNorm.handleHorizontalInsetDp
+                                                    },
+                                                    onDrag = { _, drag ->
+                                                        accY += drag.y
+                                                        accX += drag.x
+                                                        val dyDp = with(density) { accY.toDp().value }
+                                                        val dxDp = with(density) { accX.toDp().value }
+                                                        val inwardDx = if (latestNorm.side == EdgeSide.RIGHT) -dxDp else dxDp
+                                                        val nextY = (baseY + (dyDp / previewH) * 100f).roundToInt().coerceIn(10, 85)
+                                                        val nextX = (baseX + inwardDx / 0.75f).roundToInt().coerceIn(0, 24)
+                                                        latestOnChange(latestNorm.copy(verticalBiasPct = nextY, handleHorizontalInsetDp = nextX))
+                                                    }
+                                                )
                                             }
-                                        },
-                                        onLongPress = {
-                                            applySim(EdgeActivityLighting.LISTENING, open = true)
-                                        }
-                                    )
-                                }
-                                .pointerInput(norm.side) {
-                                    var totalDrag = 0f
-                                    detectDragGestures(
-                                        onDragStart = { totalDrag = 0f },
-                                        onDrag = { _, dragAmount ->
-                                            totalDrag += dragAmount.x
-                                            val inward = if (norm.side == EdgeSide.RIGHT) -totalDrag else totalDrag
-                                            if (inward > 18f) {
-                                                applySim(if (simMode == EdgeActivityLighting.IDLE) EdgeActivityLighting.READY else simMode, open = true)
+                                    } else {
+                                        Modifier
+                                            .pointerInput(norm.side, simPanelOpen) {
+                                                detectTapGestures(
+                                                    onTap = {
+                                                        if (simPanelOpen) {
+                                                            applySim(if (simTasks > 0) EdgeActivityLighting.WORKING else EdgeActivityLighting.IDLE, open = false)
+                                                        } else {
+                                                            applySim(EdgeActivityLighting.LISTENING, open = true)
+                                                        }
+                                                    },
+                                                    onLongPress = {
+                                                        applySim(EdgeActivityLighting.LISTENING, open = true)
+                                                    }
+                                                )
                                             }
-                                        }
-                                    )
-                                },
-                            contentAlignment = handleAlign
+                                            .pointerInput(norm.side) {
+                                                var totalDrag = 0f
+                                                detectDragGestures(
+                                                    onDragStart = { totalDrag = 0f },
+                                                    onDrag = { _, dragAmount ->
+                                                        totalDrag += dragAmount.x
+                                                        val inward = if (norm.side == EdgeSide.RIGHT) -totalDrag else totalDrag
+                                                        if (inward > 18f) {
+                                                            applySim(if (simMode == EdgeActivityLighting.IDLE) EdgeActivityLighting.READY else simMode, open = true)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                    }
+                                ),
+                            contentAlignment = if (norm.side == EdgeSide.LEFT) Alignment.CenterStart else Alignment.CenterEnd
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(norm.handleSizeDp.dp)
+                                    .height(previewHandleLen.dp)
                                     .clip(RoundedCornerShape(3.dp))
                                     .background(Color.White.copy(alpha = (norm.visibilityPct / 100f).coerceIn(0.1f, 1f)))
                             )
                         }
                     }
 
-                    // Simulated Compact Expanded Panel (shared LovqFaceCanvas ONLY when open)
+                    // Simulated Compact Expanded Panel (shared LovqFaceCanvas ONLY when open; supports 2D Position Edit drag)
                     if (norm.enabled && simPanelOpen) {
-                        val cardAlign = if (norm.side == EdgeSide.LEFT) Alignment.CenterStart else Alignment.CenterEnd
+                        val previewH = 390f
+                        val panelTopDp = ((previewH * (norm.verticalBiasPct / 100f)) - 86f + (norm.panelVerticalOffsetDp * 0.5f))
+                            .coerceIn(18f, previewH - 185f)
+                        val panelEdgePadDp = (norm.panelHorizontalOffsetDp * 0.55f).coerceIn(2f, 96f)
+                        val cardAlign = if (norm.side == EdgeSide.LEFT) Alignment.TopStart else Alignment.TopEnd
                         Column(
                             modifier = Modifier
                                 .align(cardAlign)
-                                .padding(horizontal = 10.dp)
+                                .padding(
+                                    top = panelTopDp.dp,
+                                    start = if (norm.side == EdgeSide.LEFT) panelEdgePadDp.dp else 0.dp,
+                                    end = if (norm.side == EdgeSide.RIGHT) panelEdgePadDp.dp else 0.dp
+                                )
                                 .width(114.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color(0xF5101010))
-                                .border(1.dp, Color(0xFF555555), RoundedCornerShape(16.dp))
+                                .border(
+                                    width = if (positionEditMode) 1.5.dp else 1.dp,
+                                    color = if (positionEditMode) Color.White else Color(0xFF555555),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .then(
+                                    if (positionEditMode) {
+                                        Modifier.pointerInput(norm.side, positionEditMode) {
+                                            var accX = 0f
+                                            var accY = 0f
+                                            var baseX = 0
+                                            var baseY = 0
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    accX = 0f
+                                                    accY = 0f
+                                                    baseX = latestNorm.panelHorizontalOffsetDp
+                                                    baseY = latestNorm.panelVerticalOffsetDp
+                                                },
+                                                onDrag = { _, drag ->
+                                                    accX += drag.x
+                                                    accY += drag.y
+                                                    val dxDp = with(density) { accX.toDp().value }
+                                                    val dyDp = with(density) { accY.toDp().value }
+                                                    val inwardDx = if (latestNorm.side == EdgeSide.RIGHT) -dxDp else dxDp
+                                                    val nextX = (baseX + inwardDx / 0.55f).roundToInt().coerceIn(0, 140)
+                                                    val nextY = (baseY + dyDp / 0.5f).roundToInt().coerceIn(-160, 160)
+                                                    latestOnChange(latestNorm.copy(panelHorizontalOffsetDp = nextX, panelVerticalOffsetDp = nextY))
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .padding(9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -344,6 +469,17 @@ fun EdgeStudioSection(
                                         monochromeStrength = 0.14f,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(22.dp)
+                                            .align(Alignment.BottomCenter)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(Color.Transparent, Color(0xF5101010))
+                                                )
+                                            )
+                                    )
                                 }
                             }
                             Text(
@@ -352,7 +488,14 @@ fun EdgeStudioSection(
                                 fontSize = 8.sp,
                                 color = Color(0xFFAAAAAA)
                             )
-                            Text("▂▅▃▇▅▂", fontSize = 11.sp, color = Color(0xFFDDDDDD))
+                            EdgePanelWaveform(
+                                activity = simMode,
+                                amplitude = if (simMode == EdgeActivityLighting.LISTENING || simMode == EdgeActivityLighting.SPEAKING) 0.72f else 0.35f,
+                                reducedMotion = norm.reducedMotion,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(20.dp)
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -456,6 +599,79 @@ fun EdgeStudioSection(
                         modifier = Modifier.weight(1f)
                     ) { Text("Finish task", fontSize = 10.sp, maxLines = 1) }
                 }
+
+                HorizontalDivider(color = colors.borderColor)
+
+                // Advanced Position Editing (Vertical + Horizontal + Panel Offset + Drag Preview)
+                AmeSwitchRow(
+                    title = "Position Edit Mode (Drag Preview)",
+                    subtitle = "Drag the handle or open panel directly inside the phone preview above.",
+                    checked = positionEditMode,
+                    onCheckedChange = { enableEdit ->
+                        positionEditMode = enableEdit
+                        if (enableEdit) {
+                            simPanelOpen = true
+                            simFeedback = "DRAG HANDLE OR PANEL IN PREVIEW TO POSITION"
+                        } else {
+                            simFeedback = "SIMULATION · ${simMode.label}"
+                        }
+                    }
+                )
+
+                Text(
+                    text = "EDGE ${norm.side.label} · Y ${norm.verticalBiasPct}% · Handle X ${norm.handleHorizontalInsetDp}dp · Panel X ${norm.panelHorizontalOffsetDp}dp · ΔY ${if (norm.panelVerticalOffsetDp >= 0) "+" else ""}${norm.panelVerticalOffsetDp}dp",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = colors.textSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Upper" to 22, "Center" to 45, "Lower" to 68).forEach { (lbl, pct) ->
+                        FilterChip(
+                            selected = abs(norm.verticalBiasPct - pct) <= 3,
+                            onClick = { onConfigChange(norm.copy(verticalBiasPct = pct)) },
+                            label = { Text(lbl, fontSize = 10.sp) }
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onConfigChange(norm.withResetPosition()) },
+                        border = BorderStroke(1.dp, colors.borderColor)
+                    ) {
+                        Text("Reset Pos", fontSize = 10.sp, color = colors.textPrimary)
+                    }
+                }
+
+                SliderRow(
+                    label = "Vertical Position",
+                    valueText = "${norm.verticalBiasPct}%",
+                    value = norm.verticalBiasPct.toFloat(),
+                    range = 10f..85f,
+                    onValueChange = { onConfigChange(norm.copy(verticalBiasPct = it.roundToInt())) }
+                )
+                SliderRow(
+                    label = "Handle Horizontal Inset",
+                    valueText = "${norm.handleHorizontalInsetDp} dp",
+                    value = norm.handleHorizontalInsetDp.toFloat(),
+                    range = 0f..24f,
+                    onValueChange = { onConfigChange(norm.copy(handleHorizontalInsetDp = it.roundToInt())) }
+                )
+                SliderRow(
+                    label = "Panel Horizontal Offset",
+                    valueText = "${norm.panelHorizontalOffsetDp} dp",
+                    value = norm.panelHorizontalOffsetDp.toFloat(),
+                    range = 0f..140f,
+                    onValueChange = { onConfigChange(norm.copy(panelHorizontalOffsetDp = it.roundToInt())) }
+                )
+                SliderRow(
+                    label = "Panel Vertical Offset",
+                    valueText = "${if (norm.panelVerticalOffsetDp >= 0) "+" else ""}${norm.panelVerticalOffsetDp} dp",
+                    value = norm.panelVerticalOffsetDp.toFloat(),
+                    range = -160f..160f,
+                    onValueChange = { onConfigChange(norm.copy(panelVerticalOffsetDp = it.roundToInt())) }
+                )
 
                 HorizontalDivider(color = colors.borderColor)
 
@@ -575,5 +791,358 @@ private fun SliderRow(
                 inactiveTrackColor = colors.borderColor
             )
         )
+    }
+}
+
+private val EDGE_WAVE_WEIGHTS = floatArrayOf(0.28f, 0.55f, 0.85f, 0.42f, 0.72f, 1f, 0.48f, 0.78f, 0.92f, 0.52f)
+
+/**
+ * 10-bar MONO 08 waveform shared by the live In-App Edge Panel and Settings -> Edge Studio.
+ * Zero continuous animation loops when idle, hidden, or in reduced-motion mode.
+ */
+@Composable
+fun EdgePanelWaveform(
+    activity: EdgeActivityLighting,
+    amplitude: Float,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val animateBars = !reducedMotion && (
+        activity == EdgeActivityLighting.LISTENING ||
+            activity == EdgeActivityLighting.SPEAKING ||
+            activity == EdgeActivityLighting.THINKING ||
+            activity == EdgeActivityLighting.WORKING
+        )
+    val phase = if (animateBars) {
+        val infinite = rememberInfiniteTransition(label = "edgeWave")
+        val p by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (Math.PI * 2.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "edgeWavePhase"
+        )
+        p
+    } else {
+        0f
+    }
+    val amp = if (reducedMotion) {
+        0.3f
+    } else {
+        when (activity) {
+            EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING -> maxOf(0.24f, amplitude)
+            EdgeActivityLighting.THINKING, EdgeActivityLighting.WORKING -> 0.36f
+            else -> 0.14f
+        }
+    }
+    Canvas(modifier = modifier) {
+        val count = EDGE_WAVE_WEIGHTS.size
+        val barW = 2.dp.toPx()
+        val gap = 3.5.dp.toPx()
+        val totalW = count * barW + (count - 1) * gap
+        val startX = (size.width - totalW) / 2f
+        val midY = size.height / 2f
+        val maxHalfH = size.height * 0.42f
+        for (i in 0 until count) {
+            val mod = if (animateBars) 0.65f + 0.35f * abs(sin(phase * 2f + i * 0.68f)) else 1f
+            val halfH = (EDGE_WAVE_WEIGHTS[i] * amp * mod * maxHalfH).coerceAtLeast(1.5.dp.toPx())
+            val x = startX + i * (barW + gap)
+            drawRoundRect(
+                color = Color(0xFFDDDDDD),
+                topLeft = Offset(x, midY - halfH),
+                size = Size(barW, halfH * 2f),
+                cornerRadius = CornerRadius(barW, barW)
+            )
+        }
+    }
+}
+
+/**
+ * Workable in-app Universal EDGE v08 overlay mirroring [AoraEdgeOverlayService] 1:1 when global
+ * `SYSTEM_ALERT_WINDOW` is not yet granted. Yields completely when system overlay is active.
+ */
+@Composable
+fun InAppEdgeOverlay(
+    experience: AoraExperienceState,
+    lovqController: LovqSharedController,
+    assetStore: LovqAssetStore,
+    onHandleTap: () -> Unit,
+    onSwipeInward: () -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldRelease: () -> Unit,
+    onHoldCancel: () -> Unit,
+    onMinimize: () -> Unit,
+    onMicClick: () -> Unit,
+    onStopClick: () -> Unit,
+    onOpenHome: () -> Unit = {}
+) {
+    val norm = experience.edgeConfig.normalized()
+    if (!norm.enabled || experience.overlayPermitted) return
+
+    val activity = experience.activity
+    val lightingOn = activity.animatesPerimeter &&
+        activity != EdgeActivityLighting.IDLE &&
+        activity != EdgeActivityLighting.READY &&
+        ((activity == EdgeActivityLighting.WORKING && norm.edgeBackgroundWorkingLightingEnabled) ||
+            (activity != EdgeActivityLighting.WORKING && norm.edgeVoiceLightingEnabled))
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+    ) {
+        val containerH = maxHeight
+        if (lightingOn) {
+            val pulseAlpha = if (norm.reducedMotion) {
+                0.7f
+            } else {
+                val infinite = rememberInfiniteTransition(label = "inAppEdgeRim")
+                val v by infinite.animateFloat(
+                    initialValue = 0.28f,
+                    targetValue = 1.0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(
+                            durationMillis = when (activity) {
+                                EdgeActivityLighting.ERROR -> 250
+                                EdgeActivityLighting.WORKING -> 1500
+                                EdgeActivityLighting.THINKING -> 1000
+                                else -> 700
+                            }
+                        ),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "inAppRimAlpha"
+                )
+                v
+            }
+            val finalAlpha = (pulseAlpha * (0.45f + 0.55f * experience.audioAmplitude) * (norm.lightingPct / 100f))
+                .coerceIn(0f, 0.92f)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cornerPx = 22.dp.toPx()
+                val haloPx = 7.dp.toPx()
+                drawRoundRect(
+                    color = Color.White.copy(alpha = finalAlpha * 0.24f),
+                    topLeft = Offset(haloPx / 2f, haloPx / 2f),
+                    size = Size(size.width - haloPx, size.height - haloPx),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(width = haloPx)
+                )
+                val strokePx = 2.dp.toPx()
+                drawRoundRect(
+                    color = Color(0xFFEEEEEE).copy(alpha = finalAlpha),
+                    topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(width = strokePx)
+                )
+            }
+        }
+
+        val edgeAlign = if (norm.side == EdgeSide.LEFT) Alignment.TopStart else Alignment.TopEnd
+        val handleAlpha = if (activity == EdgeActivityLighting.LISTENING || activity == EdgeActivityLighting.SPEAKING) {
+            0.92f
+        } else {
+            (norm.visibilityPct / 100f).coerceIn(0.10f, 1f)
+        }
+        val handleTouchH = maxOf(56, norm.handleSizeDp + 16).dp
+        val maxHandleTop = (containerH - handleTouchH - 24.dp).coerceAtLeast(48.dp)
+        val handleTop = ((containerH * (norm.verticalBiasPct / 100f)) - handleTouchH / 2f).coerceIn(24.dp, maxHandleTop)
+        val maxPanelTop = (containerH - 260.dp).coerceAtLeast(48.dp)
+        val panelTop = ((containerH * (norm.verticalBiasPct / 100f)) - 105.dp + norm.panelVerticalOffsetDp.dp)
+            .coerceIn(36.dp, maxPanelTop)
+
+        // Expandable 132 dp MONO 08 smoked-black Edge Panel
+        AnimatedVisibility(
+            visible = experience.panelOpen,
+            enter = if (norm.reducedMotion) {
+                fadeIn(tween(0))
+            } else {
+                fadeIn(tween(280, easing = FastOutSlowInEasing)) + slideInHorizontally(
+                    initialOffsetX = { if (norm.side == EdgeSide.LEFT) -it else it },
+                    animationSpec = tween(280, easing = FastOutSlowInEasing)
+                )
+            },
+            exit = if (norm.reducedMotion) {
+                fadeOut(tween(0))
+            } else {
+                fadeOut(tween(220)) + slideOutHorizontally(
+                    targetOffsetX = { if (norm.side == EdgeSide.LEFT) -it else it },
+                    animationSpec = tween(220)
+                )
+            },
+            modifier = Modifier
+                .align(edgeAlign)
+                .padding(
+                    top = panelTop,
+                    start = if (norm.side == EdgeSide.LEFT) norm.panelHorizontalOffsetDp.dp else 0.dp,
+                    end = if (norm.side == EdgeSide.RIGHT) norm.panelHorizontalOffsetDp.dp else 0.dp
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(132.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xF5101012))
+                    .border(1.dp, Color(0xFF444444), RoundedCornerShape(18.dp))
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Ame.",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFEEEEEE),
+                        modifier = Modifier.clickable { onOpenHome() }
+                    )
+                    Text(
+                        text = "×",
+                        fontSize = 18.sp,
+                        color = Color(0xFFEEEEEE),
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .clickable { onMinimize() }
+                    )
+                }
+                if (norm.liveMascot) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    ) {
+                        LovqFaceCanvas(
+                            controller = lovqController,
+                            assetStore = assetStore,
+                            interactive = false,
+                            monochromeStrength = 0.14f,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xF5101012))
+                                    )
+                                )
+                        )
+                    }
+                }
+                Text(
+                    text = activity.label,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 0.8.sp,
+                    color = Color(0xFFBDBDBD)
+                )
+                if (experience.tasks.isNotEmpty()) {
+                    Text(
+                        text = if (experience.tasks.size == 1) "1 ACTIVE TASK" else "${experience.tasks.size} ACTIVE TASKS",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 8.5.sp,
+                        color = Color(0xFF909090)
+                    )
+                }
+                EdgePanelWaveform(
+                    activity = activity,
+                    amplitude = experience.audioAmplitude,
+                    reducedMotion = norm.reducedMotion,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 38.dp)
+                            .clickable { onMicClick() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("◉", fontSize = 16.sp, color = Color(0xFFEEEEEE))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 38.dp)
+                            .clickable { onStopClick() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("□", fontSize = 15.sp, color = Color(0xFFEEEEEE))
+                    }
+                }
+            }
+        }
+
+        // Narrow 3 x handleSizeDp touchable side handle (tap, swipe inward, 350ms hold)
+        var holdTriggered by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .align(edgeAlign)
+                .padding(
+                    top = handleTop,
+                    start = if (norm.side == EdgeSide.LEFT) norm.handleHorizontalInsetDp.dp else 0.dp,
+                    end = if (norm.side == EdgeSide.RIGHT) norm.handleHorizontalInsetDp.dp else 0.dp
+                )
+                .width(28.dp)
+                .height(handleTouchH)
+                .systemGestureExclusion()
+                .pointerInput(norm.side, experience.panelOpen) {
+                    detectTapGestures(
+                        onTap = { onHandleTap() },
+                        onLongPress = {
+                            holdTriggered = true
+                            onHoldStart()
+                        },
+                        onPress = {
+                            holdTriggered = false
+                            val released = tryAwaitRelease()
+                            if (holdTriggered) {
+                                holdTriggered = false
+                                if (released) onHoldRelease() else onHoldCancel()
+                            }
+                        }
+                    )
+                }
+                .pointerInput(norm.side) {
+                    var totalDx = 0f
+                    var swiped = false
+                    detectDragGestures(
+                        onDragStart = {
+                            totalDx = 0f
+                            swiped = false
+                        },
+                        onDrag = { _, dragAmount ->
+                            totalDx += dragAmount.x
+                            val inward = if (norm.side == EdgeSide.RIGHT) -totalDx else totalDx
+                            if (!swiped && inward > 14f) {
+                                swiped = true
+                                onSwipeInward()
+                            }
+                        }
+                    )
+                },
+            contentAlignment = if (norm.side == EdgeSide.LEFT) Alignment.CenterStart else Alignment.CenterEnd
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(norm.handleSizeDp.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFFE0E0E0).copy(alpha = handleAlpha))
+            )
+        }
     }
 }

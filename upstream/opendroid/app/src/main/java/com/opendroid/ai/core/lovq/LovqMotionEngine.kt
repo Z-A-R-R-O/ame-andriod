@@ -522,7 +522,7 @@ class LovqMotionEngine(private val rng: Random = Random.Default) {
                 goal = goal.copy(eye = 1f, tilt = 2f, gaze = 0f, gazeY = 0f, browLeft = 0.13f, browRight = 0.13f)
             }
             LovqState.THINKING -> {
-                goal = goal.copy(gaze = 0.5f, gazeY = -0.4f, tilt = -3f, browLeft = 0.32f, browRight = 0.06f, browAngleLeft = 0.12f, browAngleRight = -0.1f)
+                goal = goal.copy(gaze = 0.38f, gazeY = -0.32f, tilt = -3f, browLeft = 0.32f, browRight = 0.06f, browAngleLeft = 0.12f, browAngleRight = -0.1f)
             }
             LovqState.SPEAKING -> {
                 val emo = LovqCatalog.SPEECH_EMOTIONS[speechEmotionKey] ?: LovqCatalog.SPEECH_EMOTIONS["warm"]!!
@@ -561,15 +561,19 @@ class LovqMotionEngine(private val rng: Random = Random.Default) {
                     clipRoll = sampled.second.third
                 } else if (free && clock >= nextGlance) {
                     val target = LovqCatalog.GAZE_POINTS[rng.nextInt(LovqCatalog.GAZE_POINTS.size)]
-                    idleGaze = target
+                    idleGaze = if (target.first == 0f && target.second == 0f) null else target
                     glanceStart = clock
-                    glanceUntil = clock + 0.75f + rng.nextFloat() * 1.1f
-                    nextGlance = clock + (4f + rng.nextFloat() * 6f) * idleProfile.glanceScale
+                    glanceUntil = clock + 0.9f + rng.nextFloat() * 1.1f
+                    nextGlance = clock + (4.5f + rng.nextFloat() * 6.5f) * idleProfile.glanceScale
                 }
                 val g = idleGaze
-                if (g != null && clock < glanceUntil) {
-                    val lag = LovqMath.smoothstep((clock - glanceStart - 0.16f) / 0.45f)
-                    goal = goal.copy(gaze = g.first, gazeY = g.second, tilt = g.first * 2.2f * lag)
+                if (g != null) {
+                    if (clock < glanceUntil) {
+                        val lag = LovqMath.smoothstep((clock - glanceStart - 0.16f) / 0.45f)
+                        goal = goal.copy(gaze = g.first, gazeY = g.second, tilt = g.first * 2.2f * lag)
+                    } else {
+                        idleGaze = null
+                    }
                 }
                 val ptr = pointerGaze
                 if (ptr != null && clip == null) {
@@ -581,8 +585,8 @@ class LovqMotionEngine(private val rng: Random = Random.Default) {
 
         if (motionEnabled && clock >= nextBlink) {
             blinkStart = clock
-            nextBlink = clock + 2.2f + rng.nextFloat() * 3.8f
-            if (rng.nextFloat() > 0.82f) doubleBlinkAt = clock + 0.32f
+            nextBlink = clock + 2.5f + rng.nextFloat() * 4.0f
+            if (rng.nextFloat() > 0.84f) doubleBlinkAt = clock + 0.34f
         }
         val dbl = doubleBlinkAt
         if (motionEnabled && dbl != null && clock >= dbl) {
@@ -595,8 +599,8 @@ class LovqMotionEngine(private val rng: Random = Random.Default) {
         val kMouth = if (motionEnabled && state == LovqState.SPEAKING) LovqMath.expDecay(dt, 36f) else k
         val kTilt = if (motionEnabled) LovqMath.expDecay(dt, 5f) else 1f
 
-        val nextGazeX = LovqMath.mix(currentPose.gaze, goal.gaze, if (motionEnabled) LovqMath.expDecay(dt, 11f) else 1f)
-        val nextGazeY = LovqMath.mix(currentPose.gazeY, goal.gazeY, if (motionEnabled) LovqMath.expDecay(dt, 11f) else 1f)
+        val nextGazeX = LovqMath.mix(currentPose.gaze, goal.gaze, if (motionEnabled) LovqMath.expDecay(dt, 8.5f) else 1f)
+        val nextGazeY = LovqMath.mix(currentPose.gazeY, goal.gazeY, if (motionEnabled) LovqMath.expDecay(dt, 8.5f) else 1f)
         val nextTilt = LovqMath.mix(currentPose.tilt, goal.tilt, kTilt)
 
         val headPose = head.step(

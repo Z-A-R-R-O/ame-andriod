@@ -2,6 +2,8 @@ package com.opendroid.ai.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -31,6 +33,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.opendroid.ai.ui.lovq.InAppEdgeOverlay
 import com.opendroid.ai.ui.screens.*
 import com.opendroid.ai.ui.theme.*
 import com.opendroid.ai.ui.viewmodel.*
@@ -338,19 +341,36 @@ fun MainDashboard(
 ) {
     val context = LocalContext.current
 
-    // Start the service as soon as RECORD_AUDIO is granted, and keep checking on every
-    // resume - not just once on first composition - so a user who grants the microphone
-    // from Settings > Permissions (rather than at onboarding) gets the service started
-    // immediately on returning here, with no app restart required.
+    val homeViewModel: HomeViewModel = hiltViewModel()
+    val experienceState by homeViewModel.experienceState.collectAsState()
+
+    val micEdgeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        homeViewModel.onMicPermissionChanged()
+        if (granted) {
+            homeViewModel.startEdgeVoiceQuery()
+        }
+    }
+
     var recordAudioServiceStarted by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                homeViewModel.refreshOverlayPermission()
                 val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (granted && !recordAudioServiceStarted) {
                     recordAudioServiceStarted = true
                     com.opendroid.ai.core.service.OpenDroidService.start(context)
+                }
+                val overlayAllowed = experienceState.edgeConfig.enabled &&
+                    com.opendroid.ai.core.aora.AoraHardwareCapabilityAudit.canDrawOverlays(context)
+                val edgeIntent = android.content.Intent(context, com.opendroid.ai.core.aora.AoraEdgeOverlayService::class.java)
+                if (overlayAllowed) {
+                    runCatching { context.startService(edgeIntent) }
+                } else {
+                    runCatching { context.stopService(edgeIntent) }
                 }
             }
         }
@@ -362,8 +382,6 @@ fun MainDashboard(
 
     val reducedMotion = rememberReducedMotionEnabled()
     var currentTab by remember { mutableStateOf<Screen>(Screen.Home) }
-
-    val homeViewModel: HomeViewModel = hiltViewModel()
 
     // Ensure background/foreground permission changes propagate to the coordinator immediately
     // without forcing non-Home ViewModels & Room DAOs onto startup.
@@ -379,7 +397,8 @@ fun MainDashboard(
         Screen.Settings
     )
 
-    Scaffold(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
         bottomBar = {
             Column(
                 modifier = Modifier
@@ -519,5 +538,46 @@ fun MainDashboard(
                 }
             }
         }
+        }
+        InAppEdgeOverlay(
+            experience = experienceState,
+            lovqController = homeViewModel.lovqController,
+            assetStore = homeViewModel.lovqAssetStore,
+            onHandleTap = {
+                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic && !experienceState.panelOpen) {
+                    homeViewModel.openEdgePanel()
+                    micEdgeLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    homeViewModel.onEdgeHandleTap()
+                }
+            },
+            onSwipeInward = { homeViewModel.onEdgeHandleSwipeInward() },
+            onHoldStart = {
+                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    homeViewModel.openEdgePanel()
+                    micEdgeLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    homeViewModel.onEdgeHoldStart()
+                }
+            },
+            onHoldRelease = { homeViewModel.onEdgeHoldRelease() },
+            onHoldCancel = { homeViewModel.onEdgeHoldCancel() },
+            onMinimize = { homeViewModel.onEdgePanelMinimize() },
+            onMicClick = {
+                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    micEdgeLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    homeViewModel.onEdgeHandleTap()
+                }
+            },
+            onStopClick = { homeViewModel.onEdgeStop() },
+            onOpenHome = {
+                currentTab = Screen.Home
+                homeViewModel.onEdgePanelMinimize()
+            }
+        )
     }
 }

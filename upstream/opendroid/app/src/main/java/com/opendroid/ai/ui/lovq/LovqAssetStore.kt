@@ -39,6 +39,8 @@ class LovqAssetStore @Inject constructor(
         val eyeFramesR: Bitmap,
         val gazeMaskL: Bitmap,
         val gazeMaskR: Bitmap,
+        val masterLashL: Bitmap,
+        val masterLashR: Bitmap,
         val browCleanL: Bitmap,
         val browCleanR: Bitmap,
         val browArtL: Bitmap,
@@ -80,14 +82,20 @@ class LovqAssetStore @Inject constructor(
         val eyeFramesR = applyBlackAccent(decode("eye-frames-r.png"), mutable = true)
         val irisL = applyBlackAccent(decode("iris-l.png"), mutable = true)
         val irisR = applyBlackAccent(decode("iris-r.png"), mutable = true)
+        val masterLashL = applyBlackAccent(decode("master-lash-l.png"), mutable = true)
+        val masterLashR = applyBlackAccent(decode("master-lash-r.png"), mutable = true)
+        val gazeMaskL = repairGazeMaskNotches(decode("gaze-mask-l.png"))
+        val gazeMaskR = repairGazeMaskNotches(decode("gaze-mask-r.png"))
         return Bundle(
             portrait = portrait,
             irisL = irisL,
             irisR = irisR,
             eyeFramesL = eyeFramesL,
             eyeFramesR = eyeFramesR,
-            gazeMaskL = decode("gaze-mask-l.png"),
-            gazeMaskR = decode("gaze-mask-r.png"),
+            gazeMaskL = gazeMaskL,
+            gazeMaskR = gazeMaskR,
+            masterLashL = masterLashL,
+            masterLashR = masterLashR,
             browCleanL = decode("brow-clean-l.png"),
             browCleanR = decode("brow-clean-r.png"),
             browArtL = decode("brow-art-l.png"),
@@ -98,6 +106,81 @@ class LovqAssetStore @Inject constructor(
             mouthInterior = decode("mouth-interior.png"),
             butterfly = runCatching { decode("butterfly.png") }.getOrNull()
         )
+    }
+
+    /**
+     * Bridges small concave eyelash/reflection notches inside each horizontal scanline of the
+     * 3700x220 gaze aperture atlas so moving irises are never chewed by internal notches while
+     * strictly preserving outer eyelid height and closed-eyelid frames.
+     */
+    private fun repairGazeMaskNotches(src: Bitmap): Bitmap {
+        val out = src.copy(Bitmap.Config.ARGB_8888, true)
+        val w = out.width
+        val h = out.height
+        val row = IntArray(w)
+        val frameW = 148
+        val colsCount = (w / frameW).coerceAtLeast(1)
+        val rowsCount = 2
+        val frameH = (h / rowsCount).coerceAtLeast(1)
+        // Step 1: Fill interior horizontal holes to full 255 opacity so underlying neutral iris
+        // never bleeds through.
+        for (frRow in 0 until rowsCount) {
+            for (yOffset in 0 until frameH) {
+                val y = frRow * frameH + yOffset
+                if (y >= h) break
+                out.getPixels(row, 0, w, 0, y, w, 1)
+                for (frCol in 0 until colsCount) {
+                    val xStart = frCol * frameW
+                    val xEnd = min(w, xStart + frameW)
+                    var first = -1
+                    var last = -1
+                    for (x in xStart until xEnd) {
+                        val a = (row[x] ushr 24) and 0xFF
+                        if (a > 36) {
+                            if (first < 0) first = x
+                            last = x
+                        }
+                    }
+                    if (last - first > 2) {
+                        for (x in (first + 1) until last) {
+                            row[x] = (255 shl 24) or (row[x] and 0x00FFFFFF)
+                        }
+                    }
+                }
+                out.setPixels(row, 0, w, 0, y, w, 1)
+            }
+        }
+        // Step 2: Bridge vertical cleft gaps (<= 14 px tall, e.g., left-edge lash notch on gaze-mask-l)
+        // within each open frame while leaving k=0..3 closed frames untouched.
+        val col = IntArray(frameH)
+        for (frRow in 0 until rowsCount) {
+            val yStart = frRow * frameH
+            for (frCol in 0 until colsCount) {
+                val xStart = frCol * frameW
+                val xEnd = min(w, xStart + frameW)
+                for (x in xStart until xEnd) {
+                    out.getPixels(col, 0, 1, x, yStart, 1, frameH)
+                    var prevOpaqueY = -1
+                    var changed = false
+                    for (y in 0 until frameH) {
+                        val a = (col[y] ushr 24) and 0xFF
+                        if (a > 36) {
+                            if (prevOpaqueY >= 0 && y - prevOpaqueY in 2..14) {
+                                for (fillY in (prevOpaqueY + 1) until y) {
+                                    col[fillY] = (255 shl 24) or (col[fillY] and 0x00FFFFFF)
+                                }
+                                changed = true
+                            }
+                            prevOpaqueY = y
+                        }
+                    }
+                    if (changed) {
+                        out.setPixels(col, 0, 1, x, yStart, 1, frameH)
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun decode(name: String): Bitmap {

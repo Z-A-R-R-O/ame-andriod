@@ -1,15 +1,20 @@
 package com.opendroid.ai.core.aora
 
+import android.Manifest
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -21,9 +26,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
+import com.opendroid.ai.MainActivity
 import com.opendroid.ai.R
 import com.opendroid.ai.core.lovq.LovqSharedController
 import com.opendroid.ai.ui.lovq.LovqAssetStore
@@ -142,7 +151,47 @@ class AoraEdgeOverlayService : Service() {
         val panel = panelContainer
         if (panel != null) {
             val shouldShowPanel = state.panelOpen
-            panel.visibility = if (shouldShowPanel) View.VISIBLE else View.GONE
+            val currentlyShowing = panel.isVisible && panel.alpha > 0.5f && panel.tag == true
+            if (shouldShowPanel != currentlyShowing || panel.tag == null) {
+                panel.tag = shouldShowPanel
+                panel.animate().cancel()
+                val offscreenShift = (if (cfg.side == EdgeSide.LEFT) -1f else 1f) * dp(148f).toFloat()
+                if (shouldShowPanel) {
+                    panel.isVisible = true
+                    if (reduced) {
+                        panel.translationX = 0f
+                        panel.alpha = 1f
+                    } else {
+                        if (panel.alpha < 0.05f) {
+                            panel.translationX = offscreenShift
+                            panel.alpha = 0f
+                        }
+                        panel.animate()
+                            .translationX(0f)
+                            .alpha(1f)
+                            .setDuration(280L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .withEndAction(null)
+                            .start()
+                    }
+                } else {
+                    if (reduced || !panel.isVisible) {
+                        panel.alpha = 0f
+                        panel.isVisible = false
+                    } else {
+                        panel.animate()
+                            .translationX(offscreenShift)
+                            .alpha(0f)
+                            .setDuration(220L)
+                            .withEndAction {
+                                if (panel.tag == false) {
+                                    panel.isVisible = false
+                                }
+                            }
+                            .start()
+                    }
+                }
+            }
             panelStateLabel?.text = state.activity.label
             val tasksCount = state.tasks.size
             panelTasksLabel?.apply {
@@ -227,11 +276,13 @@ class AoraEdgeOverlayService : Service() {
     private fun buildHandleLayoutParams(cfg: AoraEdgeConfig): WindowManager.LayoutParams {
         val dm = resources.displayMetrics
         val grav = if (cfg.side == EdgeSide.LEFT) Gravity.START or Gravity.TOP else Gravity.END or Gravity.TOP
-        val topY = ((dm.heightPixels * (cfg.verticalBiasPct / 100f))).toInt()
+        val touchH = dp(maxOf(56f, cfg.handleSizeDp + 16f))
+        val maxTop = (dm.heightPixels - touchH - dp(24f)).coerceAtLeast(dp(48f))
+        val topY = ((dm.heightPixels * (cfg.verticalBiasPct / 100f)) - touchH / 2f).toInt().coerceIn(dp(24f), maxTop)
         return WindowManager.LayoutParams(
-            dp(26f),
-            dp(maxOf(48f, cfg.handleSizeDp + 16f)),
-            0,
+            dp(28f),
+            touchH,
+            dp(cfg.handleHorizontalInsetDp.toFloat()),
             topY,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -244,11 +295,14 @@ class AoraEdgeOverlayService : Service() {
     private fun buildPanelLayoutParams(cfg: AoraEdgeConfig): WindowManager.LayoutParams {
         val dm = resources.displayMetrics
         val grav = if (cfg.side == EdgeSide.LEFT) Gravity.START or Gravity.TOP else Gravity.END or Gravity.TOP
-        val topY = ((dm.heightPixels * (cfg.verticalBiasPct / 100f)) - dp(40f)).toInt().coerceAtLeast(dp(48f))
+        val maxTop = (dm.heightPixels - dp(260f)).coerceAtLeast(dp(48f))
+        val topY = ((dm.heightPixels * (cfg.verticalBiasPct / 100f)) - dp(105f) + dp(cfg.panelVerticalOffsetDp.toFloat()))
+            .toInt()
+            .coerceIn(dp(36f), maxTop)
         return WindowManager.LayoutParams(
             dp(132f),
             WindowManager.LayoutParams.WRAP_CONTENT,
-            dp(12f),
+            dp(cfg.panelHorizontalOffsetDp.toFloat()),
             topY,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -279,6 +333,7 @@ class AoraEdgeOverlayService : Service() {
             textSize = 17f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { openMainAppFromOverlay() }
         }
         val closeBtn = TextView(this).apply {
             text = getString(R.string.ame_edge_close)
@@ -342,7 +397,17 @@ class AoraEdgeOverlayService : Service() {
             gravity = Gravity.CENTER
             minWidth = dp(44f)
             minHeight = dp(38f)
-            setOnClickListener { experienceController.startAuthorizedVoiceQuery(openPanel = true) }
+            setOnClickListener {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this@AoraEdgeOverlayService,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    openMainAppFromOverlay()
+                } else {
+                    experienceController.onEdgeHandleTap()
+                }
+            }
         }
         val stopBtn = TextView(this).apply {
             text = "□"
@@ -438,6 +503,13 @@ class AoraEdgeOverlayService : Service() {
 
         override fun performClick(): Boolean = super.performClick()
 
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && w > 0 && h > 0) {
+                systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, h))
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val barW = dp(3f).toFloat()
@@ -511,32 +583,70 @@ class AoraEdgeOverlayService : Service() {
             }
             val finalAlpha = (baseAlpha * lightingScale * 255f).toInt().coerceIn(0, 230)
             if (finalAlpha <= 2) return
+            val corner = dp(24f).toFloat()
+            // Soft inner silver glow halo matching MONO 08 `.edge-rim { box-shadow: inset 0 0 12px #fff5 }`
+            val haloW = dp(8f).toFloat()
+            strokePaint.strokeWidth = haloW
+            strokePaint.color = Color.argb((finalAlpha * 0.24f).toInt().coerceIn(0, 80), 255, 255, 255)
+            rect.set(haloW / 2f, haloW / 2f, width - haloW / 2f, height - haloW / 2f)
+            canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
             val sw = dp(2f).toFloat()
             strokePaint.strokeWidth = sw
             strokePaint.color = Color.argb(finalAlpha, 235, 235, 235)
-            val corner = dp(24f).toFloat()
             rect.set(sw / 2f, sw / 2f, width - sw / 2f, height - sw / 2f)
             canvas.drawRoundRect(rect, corner, corner, strokePaint)
         }
     }
 
-    private inner class EdgeWaveView(context: Context) : View(context) {
+    private inner class EdgeWaveView(context: Context) : View(context), Choreographer.FrameCallback {
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFDDDDDD.toInt()
         }
         private val barRect = RectF()
         private var amp = 0f
         private var active = false
+        private var animRunning = false
+        private var startedMs = 0L
         private val barWeights = floatArrayOf(0.28f, 0.55f, 0.85f, 0.42f, 0.72f, 1f, 0.48f, 0.78f, 0.92f, 0.52f)
 
         fun updateWave(visible: Boolean, audioAmp: Float, activity: EdgeActivityLighting, reduced: Boolean) {
             amp = if (reduced) 0.3f else when (activity) {
-                EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING -> maxOf(0.18f, audioAmp)
-                EdgeActivityLighting.THINKING, EdgeActivityLighting.WORKING -> 0.32f
+                EdgeActivityLighting.LISTENING, EdgeActivityLighting.SPEAKING -> maxOf(0.22f, audioAmp)
+                EdgeActivityLighting.THINKING, EdgeActivityLighting.WORKING -> 0.38f
                 else -> 0.14f
             }
             active = visible
+            val shouldAnimate = visible && !reduced && (
+                activity == EdgeActivityLighting.LISTENING ||
+                    activity == EdgeActivityLighting.SPEAKING ||
+                    activity == EdgeActivityLighting.THINKING ||
+                    activity == EdgeActivityLighting.WORKING
+                )
+            if (shouldAnimate && !animRunning) {
+                animRunning = true
+                startedMs = SystemClock.uptimeMillis()
+                Choreographer.getInstance().postFrameCallback(this)
+            } else if (!shouldAnimate && animRunning) {
+                animRunning = false
+                Choreographer.getInstance().removeFrameCallback(this)
+            }
             if (visible) invalidate()
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!animRunning || !active || visibility != VISIBLE) {
+                animRunning = false
+                return
+            }
+            invalidate()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+
+        override fun onDetachedFromWindow() {
+            animRunning = false
+            Choreographer.getInstance().removeFrameCallback(this)
+            super.onDetachedFromWindow()
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -549,12 +659,23 @@ class AoraEdgeOverlayService : Service() {
             val startX = (width - totalW) / 2f
             val midY = height / 2f
             val maxHalfH = (height * 0.42f)
+            val t = (SystemClock.uptimeMillis() - startedMs) / 1000f
             for (i in 0 until count) {
-                val h = (barWeights[i] * amp * maxHalfH).coerceAtLeast(dp(2f).toFloat())
+                val mod = if (animRunning) 0.65f + 0.35f * abs(sin(t * 5.2f + i * 0.68f)) else 1f
+                val h = (barWeights[i] * amp * mod * maxHalfH).coerceAtLeast(dp(2f).toFloat())
                 val x = startX + i * (barW + gap)
                 barRect.set(x, midY - h, x + barW, midY + h)
                 canvas.drawRoundRect(barRect, barW, barW, barPaint)
             }
+        }
+    }
+
+    private fun openMainAppFromOverlay() {
+        runCatching {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(intent)
         }
     }
 
@@ -563,6 +684,8 @@ class AoraEdgeOverlayService : Service() {
         private var ctrlRef: LovqSharedController? = null
         private var active = false
         private var painter: LovqCanvasPainter? = null
+        private val fadePaint = Paint()
+        private var lastFadeH = -1
 
         fun setRenderActive(shouldRender: Boolean, store: LovqAssetStore, ctrl: LovqSharedController) {
             assetsRef = store
@@ -592,6 +715,17 @@ class AoraEdgeOverlayService : Service() {
             val assets = assetsRef?.peek() ?: return
             val pose = ctrlRef?.pose?.value ?: return
             painter?.draw(canvas, width.toFloat(), height.toFloat(), assets, pose)
+            if (height > 0 && lastFadeH != height) {
+                lastFadeH = height
+                fadePaint.shader = LinearGradient(
+                    0f, height * 0.72f, 0f, height.toFloat(),
+                    0x00101012, 0xF5101012.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            if (height > 0) {
+                canvas.drawRect(0f, height * 0.72f, width.toFloat(), height.toFloat(), fadePaint)
+            }
         }
     }
 }

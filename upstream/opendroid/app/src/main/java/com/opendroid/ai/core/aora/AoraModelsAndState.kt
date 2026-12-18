@@ -539,13 +539,27 @@ data class AoraEdgeConfig(
     val reducedMotion: Boolean = false,
     val edgeVoiceLightingEnabled: Boolean = true,
     val edgeBackgroundWorkingLightingEnabled: Boolean = true,
-    val verticalBiasPct: Int = 35
+    val verticalBiasPct: Int = 35,
+    val handleHorizontalInsetDp: Int = 0,
+    val panelHorizontalOffsetDp: Int = 12,
+    val panelVerticalOffsetDp: Int = 0
 ) {
     fun normalized(): AoraEdgeConfig = copy(
         handleSizeDp = handleSizeDp.coerceIn(24, 100),
         visibilityPct = visibilityPct.coerceIn(10, 100),
         lightingPct = lightingPct.coerceIn(10, 100),
-        verticalBiasPct = verticalBiasPct.coerceIn(15, 75)
+        verticalBiasPct = verticalBiasPct.coerceIn(10, 85),
+        handleHorizontalInsetDp = handleHorizontalInsetDp.coerceIn(0, 24),
+        panelHorizontalOffsetDp = panelHorizontalOffsetDp.coerceIn(0, 140),
+        panelVerticalOffsetDp = panelVerticalOffsetDp.coerceIn(-160, 160)
+    )
+
+    fun withResetPosition(): AoraEdgeConfig = copy(
+        side = EdgeSide.RIGHT,
+        verticalBiasPct = 35,
+        handleHorizontalInsetDp = 0,
+        panelHorizontalOffsetDp = 12,
+        panelVerticalOffsetDp = 0
     )
 }
 

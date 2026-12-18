@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -121,6 +122,7 @@ enum class SettingsCategory(
 ) {
     IDENTITY("Ameila & Personality", "Zarro-first behavior & warm voice greeting", Icons.Default.AutoAwesome),
     VOICE("Voice & Wake Detection", "Offline \"Hey Ameila\" / \"Hey AME\", speech & TTS", Icons.Default.GraphicEq),
+    EDGE("EDGE", "Edge handle, vertical/horizontal position & panel", Icons.Default.Tune),
     AI_PROVIDERS("AI Providers", "Cloud models, Ollama, Copilot & encrypted keys", Icons.Default.Psychology),
     LOCAL_MODELS("Local Models", "Offline Whisper speech models & on-device LLMs", Icons.Default.Download),
     PRIVACY("Privacy & Security", "Approvals, safety boundaries & policies", Icons.Default.Lock),
@@ -389,6 +391,7 @@ fun SettingsScreen(
                     val badge = when (category) {
                         SettingsCategory.IDENTITY -> "Zarro First"
                         SettingsCategory.VOICE -> if (!config.showFloatingButton) "Wake On" else "Wake Off"
+                        SettingsCategory.EDGE -> if (config.aoraEdgeConfig.enabled) "${config.aoraEdgeConfig.side.label} · ${config.aoraEdgeConfig.verticalBiasPct}%" else "Off"
                         SettingsCategory.AI_PROVIDERS -> config.activeProvider
                         SettingsCategory.LOCAL_MODELS -> {
                             val installed = speechModelAvailability[config.speechModelId] is SpeechModelAvailability.Installed
@@ -738,12 +741,27 @@ fun SettingsScreen(
                 }
             }
 
-            if (selectedCategory == SettingsCategory.APPEARANCE) {
+            if (selectedCategory == SettingsCategory.EDGE) {
                 item {
                     val aoraExp by viewModel.aoraExperience.collectAsState()
                     LaunchedEffect(Unit) {
                         viewModel.refreshAoraHardwareReport()
                     }
+                    EdgeStudioSection(
+                        config = config.aoraEdgeConfig,
+                        overlayPermitted = aoraExp.overlayPermitted,
+                        lovqController = viewModel.lovqController,
+                        assetStore = viewModel.lovqAssetStore,
+                        onConfigChange = { viewModel.updateAoraEdgeConfig(it) },
+                        onResetDefaults = { viewModel.resetAoraEdgeConfig() },
+                        onOpenLivePanel = { viewModel.openEdgePanel() },
+                        initialExpanded = true
+                    )
+                }
+            }
+
+            if (selectedCategory == SettingsCategory.APPEARANCE) {
+                item {
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
                         AmeSwitchRow(
                             title = if (config.isDarkMode) "Dark Appearance" else "Light Appearance",
@@ -758,15 +776,6 @@ fun SettingsScreen(
                             color = TextSecondary
                         )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    EdgeStudioSection(
-                        config = config.aoraEdgeConfig,
-                        overlayPermitted = aoraExp.overlayPermitted,
-                        lovqController = viewModel.lovqController,
-                        assetStore = viewModel.lovqAssetStore,
-                        onConfigChange = { viewModel.updateAoraEdgeConfig(it) },
-                        onResetDefaults = { viewModel.resetAoraEdgeConfig() }
-                    )
                 }
             }
 
