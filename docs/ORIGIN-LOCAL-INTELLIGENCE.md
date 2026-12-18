@@ -2,36 +2,30 @@
 
 **Product:** AME (`com.zarro.ame`)  
 **Engine Wrapper:** [`OriginLocalEngine.kt`](../upstream/opendroid/app/src/main/java/com/opendroid/ai/core/cognition/OriginLocalEngine.kt)  
-**Underlying Runtime:** `com.google.ai.edge.litertlm` (`0.14.0`) reused via [`LiteRTLMProvider.kt`](../upstream/opendroid/app/src/main/java/com/opendroid/ai/core/llm/providers/LiteRTLMProvider.kt)
+**Underlying Runtimes:** `com.google.ai.edge.litertlm:0.19.1` (for `.litertlm` packages, GPU/CPU) and `com.google.mediapipe:tasks-genai:0.10.35` (`LlmInference` for legacy `.task` packages) via [`LiteRTLMProvider.kt`](../upstream/opendroid/app/src/main/java/com/opendroid/ai/core/llm/providers/LiteRTLMProvider.kt)
 
 ---
 
-## 1. Compatibility Fix Discovered & Verified on Galaxy S24
+## 1. Promoted Default Model (`ORIGIN X`)
 
-During initial live instrumentation on `SM-S921B`, `litertlm-android:0.14.0`'s Flow wrapper (`Conversation.sendMessageAsync(prompt)`) threw `java.lang.NoSuchMethodError: SendChannel.close$default` against the project's newer `kotlinx-coroutines` runtime.
-
-- **Root fix applied:** `LiteRTLMProvider.NativeSession.textChunks(prompt)` was rewritten using `callbackFlow` around the binary-compatible callback overload `conversation.sendMessageAsync(prompt, MessageCallback, emptyMap())`.
-- **Outcome:** Crash eliminated cleanly on physical ARM64 Android hardware.
+- **Default Model ID:** `gemma-4-e2b-it-litert` (`Gemma 4 E2B-it (LiteRT)`)
+- **Artifact:** `gemma-4-E2B-it.litertlm` (`litert-community/gemma-4-E2B-it-litert-lm`, rev `c6a1202a829ddd234650c1adaebfa7215c935c8b`)
+- **Verified Size:** `2,481,831,936` bytes
+- **SHA-256:** `3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415`
+- **Verified S24 Hardware Metrics (`GPU`, Xclipse 940 OpenCL):**
+  - Cached engine init: `3,555 ms` (`27,891 ms` first uncached shader compile)
+  - Warm TTFT: `1,070 ms`
+  - Warm decode throughput: `18.73 tok/s`
+  - Peak PSS: `2,241.6 MB`
+  - Unloads cleanly to `isEngineResident() == false` in `AoraState.ZERO`.
 
 ---
 
-## 2. Staged Model & Integrity
+## 2. Emergency Fallback Model (Retained)
 
 - **Model ID:** `qwen-2.5-0.5b-it-litert` (`Qwen 2.5 0.5B-it (LiteRT)`)
 - **Artifact:** `Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task`
 - **Verified Size:** `546,660,344` bytes
-- **SHA-256:** `e608953f169aeb1bd7b9155fec2559825e08453fc209b84eda3a781ed0452fd2` (bit-for-bit matched against pinned Hugging Face revision `6c237a59eedeb06a821b21f0a59b03d346ac8bc3` and validated via `ModelArtifactVerifier`).
-
----
-
-## 3. Physical Galaxy S24 (`SM-S921B`, `RZCX10CZKRZ`) Measurements
-
-Measured via `OriginAndPrismS24InstrumentedTest.originQwen05BRunsGenuineOfflineGenerationWithRealTelemetryOnS24`:
-
-| Run | Wall Latency | TTFT | Total Gen | Output (~tokens) | Decode Speed | Total PSS | Thermal Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Cold Engine Init + Prompt | `4726 ms` | `4237 ms` | `4661 ms` | `16` | `35.4 tok/s` | `1035.2 MB` | `0 (NONE)` |
-| Warm Cached Engine Prompt | — | `2650 ms` | `2764 ms` | `5` | `35.1 tok/s` | `1038.7 MB` | `0 (NONE)` |
-
-- Warm sample output observed cleanly offline: `"Two plus two is four."`
-- Cold sample output showed occasional byte-level BPE decoded tokens around trailing emojis (e.g. `Ġ`/`ðŁĮŁ`) emitted by upstream `Qwen2.5-0.5B` tokenizer decoding; documented openly for future tokenizer post-filtering rather than masked.
+- **SHA-256:** `e608953f169aeb1bd7b9155fec2559825e08453fc209b84eda3a781ed0452fd2` (rev `6c237a59eedeb06a821b21f0a59b03d346ac8bc3`)
+- **Backend:** Routed to `MediaPipe-CPU` (`LlmInference`) when `.task` extension is detected, because `litertlm-android:0.19.1` enforces `.litertlm` metadata limits on legacy `.task` executors.
+- **Measured on S24 (`MediaPipe-CPU`):** `initMs=162 ms`, `warmTtftMs=2,697 ms`, `warmTotalMs=2,760 ms`, `pssMb=1,178.2 MB`. Used automatically if Gemma 4 E2B is absent or constrained by thermals/RAM.
