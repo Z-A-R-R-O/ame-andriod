@@ -14,6 +14,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Calendar
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -40,13 +41,35 @@ data class ReflexPreferences(
 )
 
 @Serializable
+enum class ReflexPriority(val weight: Int) {
+    LOW(1),
+    NORMAL(2),
+    HIGH(3),
+    URGENT(4)
+}
+
+@Serializable
+data class ReflexQueuedEvent(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: ReflexEventKind,
+    val priority: ReflexPriority = ReflexPriority.NORMAL,
+    val dedupKey: String,
+    val title: String,
+    val detail: String,
+    val suggestedAction: String? = null,
+    val enqueuedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
 data class ReflexDispatchedAlert(
     val dedupKey: String,
     val kind: String,
     val title: String,
     val detail: String,
     val dispatchedAtMs: Long,
-    val suppressedReason: String? = null
+    val suppressedReason: String? = null,
+    val priority: String = ReflexPriority.NORMAL.name,
+    val suggestedAction: String? = null
 )
 
 /**
@@ -64,8 +87,14 @@ class ReflexUltraEngine(
     private val _history = MutableStateFlow<List<ReflexDispatchedAlert>>(emptyList())
     val history: StateFlow<List<ReflexDispatchedAlert>> = _history.asStateFlow()
 
+    private val _pendingQueue = MutableStateFlow<List<ReflexQueuedEvent>>(emptyList())
+    val pendingQueue: StateFlow<List<ReflexQueuedEvent>> = _pendingQueue.asStateFlow()
+
+    private val queueFile: File? = stateFile?.let { File(it.parentFile, "reflex_queue.json") }
+
     init {
         loadPersistedLedger()
+        loadPersistedQueue()
     }
 
     fun updatePreferences(prefs: ReflexPreferences) {
@@ -83,6 +112,84 @@ class ReflexUltraEngine(
         }
     }
 
+    fun enqueueEvent(event: ReflexQueuedEvent): Boolean {
+        if (!_preferences.value.enabled) return false
+        val existing = _pendingQueue.value
+        if (existing.any { it.dedupKey == event.dedupKey }) return false
+        _pendingQueue.value = (existing + event).sortedByDescending { it.priority.weight }.take(64)
+        persistQueue()
+        return true
+    }
+
+    fun drainDispatchableEvents(
+        nowMs: Long = System.currentTimeMillis(),
+        hour24: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        permissionGranted: Boolean = true
+    ): List<ReflexDispatchedAlert> {
+        val queued = _pendingQueue.value
+        if (queued.isEmpty()) return emptyList()
+        val remaining = mutableListOf<ReflexQueuedEvent>()
+        val results = mutableListOf<ReflexDispatchedAlert>()
+        for (item in queued.sortedByDescending { it.priority.weight }) {
+            val alert = evaluateAndRecord(
+                kind = item.kind,
+                dedupKey = item.dedupKey,
+                title = item.title,
+                detail = item.detail,
+                nowMs = nowMs,
+                hour24 = hour24,
+                permissionGranted = permissionGranted,
+                priority = item.priority,
+                suggestedAction = item.suggestedAction
+            )
+            results += alert
+            if (alert.suppressedReason == "Quiet hours active") {
+                remaining += item
+            }
+        }
+        _pendingQueue.value = remaining
+        persistQueue()
+        return results
+    }
+
+    /**
+     * Scans overdue commitments and unfinished projects on explicit request / authorized tick
+     * without running intrusive background monitoring loops (SYNCHRONY Section 07).
+     */
+    suspend fun scanUnfinishedAndOverdue(
+        synapse: SynapseAndChronosEngine,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ReflexQueuedEvent> {
+        if (!_preferences.value.enabled) return emptyList()
+        val enqueued = mutableListOf<ReflexQueuedEvent>()
+        for (c in synapse.getOverdueCommitments(nowMs).take(5)) {
+            val evt = ReflexQueuedEvent(
+                kind = ReflexEventKind.UPCOMING_COMMITMENT,
+                priority = ReflexPriority.HIGH,
+                dedupKey = "overdue:${c.logicalKey}:${c.dueAtMs}",
+                title = "Overdue commitment",
+                detail = c.content,
+                suggestedAction = "Resume or reschedule '${c.content.take(48)}'",
+                enqueuedAtMs = nowMs
+            )
+            if (enqueueEvent(evt)) enqueued += evt
+        }
+        for (p in synapse.getUnfinishedProjects(allowLocalOnly = true).take(5)) {
+            val projName = p.projectTag ?: "project"
+            val evt = ReflexQueuedEvent(
+                kind = ReflexEventKind.PROJECT_CHANGED,
+                priority = ReflexPriority.NORMAL,
+                dedupKey = "unfinished:$projName:${p.logicalKey}",
+                title = "Unfinished project: $projName",
+                detail = p.content,
+                suggestedAction = "Continue $projName: ${p.content.take(48)}",
+                enqueuedAtMs = nowMs
+            )
+            if (enqueueEvent(evt)) enqueued += evt
+        }
+        return enqueued
+    }
+
     fun evaluateAndRecord(
         kind: ReflexEventKind,
         dedupKey: String,
@@ -90,16 +197,19 @@ class ReflexUltraEngine(
         detail: String,
         nowMs: Long = System.currentTimeMillis(),
         hour24: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
-        permissionGranted: Boolean = true
+        permissionGranted: Boolean = true,
+        priority: ReflexPriority = ReflexPriority.NORMAL,
+        suggestedAction: String? = null
     ): ReflexDispatchedAlert {
         val prefs = _preferences.value
+        val bypassQuiet = priority == ReflexPriority.URGENT && permissionGranted
         val suppressedReason = when {
             !prefs.enabled -> "Reflex alerts disabled"
             !permissionGranted -> "Permission not granted"
             kind == ReflexEventKind.TASK_COMPLETED && !prefs.notifyOnTaskCompletion -> "Task alerts muted"
             kind == ReflexEventKind.UPCOMING_COMMITMENT && !prefs.notifyOnCommitments -> "Commitment alerts muted"
             kind == ReflexEventKind.PROVIDER_FAILED && !prefs.notifyOnProviderFailover -> "Failover alerts muted"
-            isWithinQuietHours(hour24, prefs) && kind != ReflexEventKind.MEMORY_CORRECTION -> "Quiet hours active"
+            !bypassQuiet && isWithinQuietHours(hour24, prefs) && kind != ReflexEventKind.MEMORY_CORRECTION -> "Quiet hours active"
             else -> {
                 val prev = lastSeenByKey[dedupKey]
                 if (prev != null && (nowMs - prev) < prefs.cooldownMillis) {
@@ -119,11 +229,29 @@ class ReflexUltraEngine(
             title = title,
             detail = detail,
             dispatchedAtMs = nowMs,
-            suppressedReason = suppressedReason
+            suppressedReason = suppressedReason,
+            priority = priority.name,
+            suggestedAction = suggestedAction
         )
         _history.value = (listOf(alert) + _history.value).take(50)
         persistLedger()
         return alert
+    }
+
+    private fun loadPersistedQueue() {
+        val file = queueFile ?: return
+        if (!file.exists()) return
+        runCatching {
+            _pendingQueue.value = json.decodeFromString<List<ReflexQueuedEvent>>(file.readText())
+        }
+    }
+
+    private fun persistQueue() {
+        val file = queueFile ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(json.encodeToString(_pendingQueue.value))
+        }
     }
 
     private fun loadPersistedLedger() {

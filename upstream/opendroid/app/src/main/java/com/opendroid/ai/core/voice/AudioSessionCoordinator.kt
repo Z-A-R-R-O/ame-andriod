@@ -362,6 +362,7 @@ class AudioSessionCoordinator(
      * and prevents silent wake reactivation until an explicit user resume or mic request.
      */
     fun emergencyStop() = runSerialized {
+        val stopT0 = System.nanoTime()
         emergencyStopped = true
         interruptAllInternalLocked(
             reason = "emergency_stop",
@@ -378,6 +379,15 @@ class AudioSessionCoordinator(
                 priority = AudioPriority.IDLE
             )
         }
+        val stopMs = ((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L)
+        pipelineTracer?.recordCancellationMs(stopMs)
+    }
+
+    /**
+     * Triggers safe non-blocking TTS prewarm while input capture or LLM connection runs in parallel.
+     */
+    fun prewarmTtsIfSafe() {
+        runCatching { ttsEngine.warmUp() }
     }
 
     /**
@@ -406,6 +416,7 @@ class AudioSessionCoordinator(
         onResult: (String) -> Unit,
         onError: (String) -> Unit
     ): Long? {
+        prewarmTtsIfSafe()
         var startedSessionId: Long? = null
         runSerialized {
             startedSessionId = startSpeechSessionLocked(
@@ -607,6 +618,7 @@ class AudioSessionCoordinator(
      * Stops active speech synthesis/playback and disarms any queued approval listen.
      */
     fun stopSpeaking() = runSerialized {
+        val stopT0 = System.nanoTime()
         approvalListenGate.disarm()
         postSpeechAction = null
         continuousConversationArmed = false
@@ -614,6 +626,7 @@ class AudioSessionCoordinator(
         if (!ttsPlaybackActive && _state.value != AudioSessionState.SPEAKING) {
             ttsEngine.stop()
             ttsResourcesReleased = true
+            pipelineTracer?.recordCancellationMs(((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L))
             return@runSerialized
         }
         stopTtsInternalLocked()
@@ -635,6 +648,7 @@ class AudioSessionCoordinator(
             )
         }
         settleIdleOrStandbyLocked("tts_stopped_settled")
+        pipelineTracer?.recordCancellationMs(((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L))
     }
 
     /**

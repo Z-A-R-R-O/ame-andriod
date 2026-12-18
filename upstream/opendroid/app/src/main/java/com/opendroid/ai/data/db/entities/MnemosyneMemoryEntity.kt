@@ -15,7 +15,8 @@ enum class MnemosyneCategory {
     PROCEDURAL,
     PROSPECTIVE,
     TEMPORAL,
-    EXPLICIT_CORRECTION
+    EXPLICIT_CORRECTION,
+    RELATIONSHIP
 }
 
 @Serializable

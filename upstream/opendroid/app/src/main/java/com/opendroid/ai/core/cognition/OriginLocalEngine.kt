@@ -54,6 +54,26 @@ data class OriginBenchmarkReport(
     val sampleOutput: String
 )
 
+data class OriginSuiteComparisonRow(
+    val modelId: String,
+    val displayName: String,
+    val family: String,
+    val sizeLabel: String,
+    val contextWindow: Int,
+    val checksumVerified: Boolean,
+    val reasoningPass: Boolean,
+    val multilingualPass: Boolean,
+    val instructionPass: Boolean,
+    val personalityPass: Boolean,
+    val toolJsonPass: Boolean,
+    val meanTtftMs: Long,
+    val meanTotalMs: Long,
+    val meanDecodeTokPerSec: Double,
+    val peakPssMb: Double,
+    val thermalStatus: Int,
+    val skippedReason: String? = null
+)
+
 /**
  * ORIGIN — Local On-Device Intelligence Runtime wrapper.
  *
@@ -240,5 +260,107 @@ class OriginLocalEngine @Inject constructor(
             sampleOutput = envelope.displayText
         )
         return envelope to report
+    }
+
+    /**
+     * Benchmarks every staged LiteRT-LM model across reasoning, multilingual, instruction,
+     * personality, tool JSON formatting, TTFT, throughput, PSS, and thermal headroom.
+     * Never silently replaces [preferredOriginModelId] on failure or unverified downloads.
+     */
+    suspend fun benchmarkInstalledCandidates(learnRootDir: File): List<OriginSuiteComparisonRow> {
+        val candidates = OnDeviceModelRegistry.liteRTOnly
+        val rows = mutableListOf<OriginSuiteComparisonRow>()
+        val basePrompt = "You are Ameila inside AME. Be concise and honest."
+        for (spec in candidates) {
+            if (!isModelVerifiedInstalled(spec)) {
+                rows += OriginSuiteComparisonRow(
+                    modelId = spec.id,
+                    displayName = spec.displayName,
+                    family = spec.family,
+                    sizeLabel = spec.sizeLabel,
+                    contextWindow = spec.contextWindow,
+                    checksumVerified = false,
+                    reasoningPass = false,
+                    multilingualPass = false,
+                    instructionPass = false,
+                    personalityPass = false,
+                    toolJsonPass = false,
+                    meanTtftMs = 0L,
+                    meanTotalMs = 0L,
+                    meanDecodeTokPerSec = 0.0,
+                    peakPssMb = 0.0,
+                    thermalStatus = currentThermalStatus(),
+                    skippedReason = "Not staged/verified on device"
+                )
+                continue
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && currentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE) {
+                rows += OriginSuiteComparisonRow(
+                    modelId = spec.id,
+                    displayName = spec.displayName,
+                    family = spec.family,
+                    sizeLabel = spec.sizeLabel,
+                    contextWindow = spec.contextWindow,
+                    checksumVerified = true,
+                    reasoningPass = false,
+                    multilingualPass = false,
+                    instructionPass = false,
+                    personalityPass = false,
+                    toolJsonPass = false,
+                    meanTtftMs = 0L,
+                    meanTotalMs = 0L,
+                    meanDecodeTokPerSec = 0.0,
+                    peakPssMb = currentTotalPssMb(),
+                    thermalStatus = currentThermalStatus(),
+                    skippedReason = "Deferred: thermal status >= SEVERE"
+                )
+                continue
+            }
+            val ttfts = mutableListOf<Long>()
+            val totals = mutableListOf<Long>()
+            val tpsList = mutableListOf<Double>()
+            var peakPss = 0.0
+
+            suspend fun ask(prompt: String): String {
+                val (env, rep) = streamAndMeasure(
+                    promptText = prompt,
+                    systemPrompt = basePrompt,
+                    messages = listOf(ChatMessage(id = prompt.hashCode().toString(), text = prompt, sender = ChatMessage.Sender.USER)),
+                    modelId = spec.id,
+                    learnRootDir = learnRootDir
+                )
+                ttfts += rep.coldTtftMs
+                totals += rep.totalMs
+                tpsList += rep.decodeTokensPerSec
+                if (rep.peakPssMb > peakPss) peakPss = rep.peakPssMb
+                return env.displayText
+            }
+
+            val rOut = runCatching { ask("If 3 notebooks cost 27 total, how much does 1 cost? Reply with number only.") }.getOrDefault("")
+            val mOut = runCatching { ask("Reply warmly to 'Vanakkam Ameila, eppadi irukka?' in simple English.") }.getOrDefault("")
+            val iOut = runCatching { ask("List exactly 2 short bullet points: Kotlin and Room.") }.getOrDefault("")
+            val pOut = runCatching { ask("Hi Ameila! What is your name and this app?") }.getOrDefault("")
+            val tOut = runCatching { ask("""Return only valid JSON: {"tool":"set_timer","minutes":5}""") }.getOrDefault("")
+
+            rows += OriginSuiteComparisonRow(
+                modelId = spec.id,
+                displayName = spec.displayName,
+                family = spec.family,
+                sizeLabel = spec.sizeLabel,
+                contextWindow = spec.contextWindow,
+                checksumVerified = true,
+                reasoningPass = rOut.contains("9"),
+                multilingualPass = mOut.isNotBlank() && !mOut.startsWith("Error", ignoreCase = true),
+                instructionPass = iOut.lines().count { it.isNotBlank() } >= 2,
+                personalityPass = pOut.contains("Ameila", ignoreCase = true) && !pOut.contains("I'm OpenDroid", ignoreCase = true),
+                toolJsonPass = tOut.contains("set_timer") && tOut.contains("{"),
+                meanTtftMs = if (ttfts.isEmpty()) 0L else ttfts.average().toLong(),
+                meanTotalMs = if (totals.isEmpty()) 0L else totals.average().toLong(),
+                meanDecodeTokPerSec = if (tpsList.isEmpty()) 0.0 else tpsList.average(),
+                peakPssMb = peakPss,
+                thermalStatus = currentThermalStatus()
+            )
+        }
+        return rows
     }
 }

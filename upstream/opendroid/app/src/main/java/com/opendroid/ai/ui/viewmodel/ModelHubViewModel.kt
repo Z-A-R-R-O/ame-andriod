@@ -1,6 +1,10 @@
 package com.opendroid.ai.ui.viewmodel
 
+import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.opendroid.ai.core.cognition.DreamConsolidator
@@ -12,6 +16,7 @@ import com.opendroid.ai.core.cognition.OriginDatasetItem
 import com.opendroid.ai.core.cognition.OriginLearnManager
 import com.opendroid.ai.core.cognition.OriginLocalEngine
 import com.opendroid.ai.core.cognition.OriginRuntimeSnapshot
+import com.opendroid.ai.core.cognition.OriginSuiteComparisonRow
 import com.opendroid.ai.core.cognition.OriginTrainingClass
 import com.opendroid.ai.core.cognition.PrismModelHub
 import com.opendroid.ai.core.cognition.PrismOrchestrationEngine
@@ -20,6 +25,11 @@ import com.opendroid.ai.core.cognition.ProviderConnectionSpec
 import com.opendroid.ai.core.cognition.ProviderRole
 import com.opendroid.ai.core.cognition.ReflexEvent
 import com.opendroid.ai.core.cognition.ReflexPreferences
+import com.opendroid.ai.core.cognition.ReflexQueuedEvent
+import com.opendroid.ai.core.cognition.SynapseAndChronosEngine
+import com.opendroid.ai.core.cognition.SynchronyStageTrace
+import com.opendroid.ai.core.cognition.UnifiedConversationState
+import com.opendroid.ai.core.cognition.UnifiedConversationStateStore
 import com.opendroid.ai.core.llm.OnDeviceModelRegistry
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.data.db.dao.MnemosyneDao
@@ -51,9 +61,16 @@ data class OriginStudioUiState(
 data class MemoryHubUiState(
     val totalMemories: Int = 0,
     val validMemories: Int = 0,
+    val searchQuery: String = "",
     val recentMemories: List<MnemosyneMemoryEntity> = emptyList(),
     val statusNote: String? = null,
     val lastExportJson: String? = null
+)
+
+data class SynchronySystemTelemetry(
+    val micPermissionGranted: Boolean = false,
+    val availableRamMb: Long = 0L,
+    val thermalStatusCode: Int = 0
 )
 
 @HiltViewModel
@@ -66,7 +83,9 @@ class ModelHubViewModel @Inject constructor(
     private val audioSessionCoordinator: AudioSessionCoordinator,
     private val mnemosyneUltraEngine: MnemosyneUltraEngine,
     private val mnemosyneDao: MnemosyneDao,
-    private val dreamConsolidator: DreamConsolidator
+    private val dreamConsolidator: DreamConsolidator,
+    private val unifiedStateStore: UnifiedConversationStateStore,
+    private val synapseAndChronosEngine: SynapseAndChronosEngine
 ) : ViewModel() {
 
     private val learnManager = OriginLearnManager(File(appContext.filesDir, "origin_learn"))
@@ -95,6 +114,19 @@ class ModelHubViewModel @Inject constructor(
     val memoryHub: StateFlow<MemoryHubUiState> = _memoryHub.asStateFlow()
 
     val reflexPreferences: StateFlow<ReflexPreferences> = hypermindCoordinator.reflexUltra.preferences
+    val reflexQueue: StateFlow<List<ReflexQueuedEvent>> = hypermindCoordinator.reflexUltra.pendingQueue
+    val unifiedState: StateFlow<UnifiedConversationState> = unifiedStateStore.state
+    val latencyHistory: StateFlow<List<SynchronyStageTrace>> = unifiedStateStore.latencyHistory
+    val providerSpendUsd: StateFlow<Map<String, Double>> = prismOrchestrationEngine.providerSpendUsd
+
+    private val _originBenchmarks = MutableStateFlow<List<OriginSuiteComparisonRow>>(emptyList())
+    val originBenchmarks: StateFlow<List<OriginSuiteComparisonRow>> = _originBenchmarks.asStateFlow()
+
+    private val _isBenchmarkingOrigin = MutableStateFlow(false)
+    val isBenchmarkingOrigin: StateFlow<Boolean> = _isBenchmarkingOrigin.asStateFlow()
+
+    private val _systemTelemetry = MutableStateFlow(SynchronySystemTelemetry())
+    val systemTelemetry: StateFlow<SynchronySystemTelemetry> = _systemTelemetry.asStateFlow()
 
     val recentEvents: StateFlow<List<ReflexEvent>> = MutableStateFlow(emptyList<ReflexEvent>()).also { flow ->
         viewModelScope.launch {
@@ -113,6 +145,7 @@ class ModelHubViewModel @Inject constructor(
             originLocalEngine.refreshSnapshot(cfg.preferredOriginModelId, cfg.activeOriginAdapterId)
             refreshOriginStudio()
             refreshMemoryHub()
+            refreshSystemTelemetry()
         }
     }
 
@@ -246,6 +279,79 @@ class ModelHubViewModel @Inject constructor(
             mnemosyneUltraEngine.deleteMemoryAndIndexes(id)
             refreshMemoryHub("Deleted memory and purged derived FTS/summary indexes.")
         }
+    }
+
+    fun editMemoryRecord(id: String, newContent: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val edited = mnemosyneUltraEngine.editMemory(id = id, newContent = newContent)
+            refreshMemoryHub(
+                if (edited != null) "Updated memory cleanly and refreshed FTS/INT8 indexes."
+                else "Edit rejected (blank or secret-filtered)."
+            )
+        }
+    }
+
+    fun softForgetMemoryRecord(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = mnemosyneUltraEngine.softForgetMemory(id)
+            refreshMemoryHub(if (ok) "Memory soft-forgotten (hidden from active prompts)." else "Memory not found.")
+        }
+    }
+
+    fun searchMemories(query: String) {
+        _memoryHub.value = _memoryHub.value.copy(searchQuery = query)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (query.isBlank()) {
+                refreshMemoryHub()
+            } else {
+                val res = mnemosyneUltraEngine.queryHybrid(queryText = query, maxResults = 30, allowLocalOnlyMemories = true)
+                _memoryHub.value = _memoryHub.value.copy(
+                    recentMemories = res.items.map { it.entity },
+                    statusNote = "Search returned ${res.items.size} match(es) in ${res.latencyMs}ms${if (res.cacheHit) " (cached)" else ""}."
+                )
+            }
+        }
+    }
+
+    fun runOriginModelSuiteBenchmark() {
+        if (_isBenchmarkingOrigin.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBenchmarkingOrigin.value = true
+            try {
+                _originBenchmarks.value = originLocalEngine.benchmarkInstalledCandidates(
+                    File(appContext.filesDir, "origin_learn")
+                )
+                refreshSystemTelemetry()
+            } finally {
+                _isBenchmarkingOrigin.value = false
+            }
+        }
+    }
+
+    fun scanReflexCommitments() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val added = hypermindCoordinator.reflexUltra.scanUnfinishedAndOverdue(synapseAndChronosEngine)
+            hypermindCoordinator.reflexUltra.drainDispatchableEvents()
+            refreshMemoryHub("REFLEX II scanned overdue commitments & unfinished projects (${added.size} new queued).")
+        }
+    }
+
+    private fun refreshSystemTelemetry() {
+        val micGranted = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        val ramMb = if (am != null) {
+            am.getMemoryInfo(mi)
+            mi.availMem / (1024L * 1024L)
+        } else {
+            0L
+        }
+        _systemTelemetry.value = SynchronySystemTelemetry(
+            micPermissionGranted = micGranted,
+            availableRamMb = ramMb,
+            thermalStatusCode = originLocalEngine.currentThermalStatus()
+        )
     }
 
     fun wipeAllMemories() {

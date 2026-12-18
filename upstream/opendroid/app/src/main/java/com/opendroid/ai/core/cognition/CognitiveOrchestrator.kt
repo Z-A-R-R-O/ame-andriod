@@ -30,12 +30,16 @@ import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.approvalSettings
 import com.opendroid.ai.data.models.selectedModelFor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
@@ -55,12 +59,18 @@ data class NexusTurnPreparation(
     val reactionPlan: EmotionalReactionPlan,
     val flashSpeechPlan: FlashSpeechPlan,
     val systemPrompt: String,
-    val orchestrationOverheadMs: Long
+    val orchestrationOverheadMs: Long,
+    val understandingAndContextMs: Long = orchestrationOverheadMs,
+    val memoryRetrievalMs: Long = 0L,
+    val memoryCacheHit: Boolean = false,
+    val retrievedMemoryIds: List<String> = emptyList()
 )
 
 interface CognitiveOrchestrator {
     val executionState: StateFlow<CognitiveExecutionState>
     val diagnostics: StateFlow<List<CognitiveDiagnosticRecord>>
+
+    suspend fun prewarmMemoryIndex() {}
 
     suspend fun prepareTurn(
         requestId: String,
@@ -115,13 +125,17 @@ class NexusCognitiveOrchestrator private constructor(
     @Suppress("UNUSED_PARAMETER") hasMnemosyne: Boolean
 ) : CognitiveOrchestrator {
 
+    private var unifiedStateStore = UnifiedConversationStateStore()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Inject
     constructor(
         speechUnderstandingEngine: SpeechUnderstandingEngine,
         conversationEmotionEngine: ConversationEmotionEngine,
         emotionalReactionEngine: EmotionalReactionEngine,
         diagnosticsRecorder: NexusDiagnosticsRecorder,
-        mnemosyneUltraEngine: MnemosyneUltraEngine
+        mnemosyneUltraEngine: MnemosyneUltraEngine,
+        unifiedStateStore: UnifiedConversationStateStore
     ) : this(
         speechUnderstandingEngine,
         conversationEmotionEngine,
@@ -129,7 +143,9 @@ class NexusCognitiveOrchestrator private constructor(
         diagnosticsRecorder,
         mnemosyneUltraEngine,
         true
-    )
+    ) {
+        this.unifiedStateStore = unifiedStateStore
+    }
 
     constructor(
         speechUnderstandingEngine: SpeechUnderstandingEngine,
@@ -144,6 +160,10 @@ class NexusCognitiveOrchestrator private constructor(
         null,
         false
     )
+
+    override suspend fun prewarmMemoryIndex() {
+        runCatching { mnemosyneUltraEngine?.ensureWarmIndexLoaded() }
+    }
 
     private val _executionState = MutableStateFlow(CognitiveExecutionState.IDLE)
     override val executionState: StateFlow<CognitiveExecutionState> = _executionState.asStateFlow()
@@ -237,20 +257,26 @@ class NexusCognitiveOrchestrator private constructor(
             else -> 1800
         }
 
+        val memStartNs = System.nanoTime()
         val mnemosyneEngine = mnemosyneUltraEngine
+        var memCacheHit = false
         val mnemosyneHits = if (mnemosyneEngine != null) {
             runCatching {
-                mnemosyneEngine.ingestUserTurn(rawInput, conversationId)
-                mnemosyneEngine.queryHybrid(
+                val hRes = mnemosyneEngine.queryHybrid(
                     queryText = understanding.normalizedTranscript,
                     maxResults = 4,
                     allowLocalOnlyMemories = capabilities.runsLocally,
                     nowMs = nowMs
-                ).items
+                )
+                memCacheHit = hRes.cacheHit
+                // Persist any durable facts from rawInput asynchronously AFTER retrieval so writes never stall TTFT
+                bgScope.launch { runCatching { mnemosyneEngine.ingestUserTurn(rawInput, conversationId) } }
+                hRes.items
             }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
+        val memMs = ((System.nanoTime() - memStartNs) / 1_000_000L).coerceAtLeast(0L)
 
         val retrievedSlices = buildList {
             for (hit in mnemosyneHits) {
@@ -392,6 +418,31 @@ class NexusCognitiveOrchestrator private constructor(
         }
 
         val overheadMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+        val understandCtxMs = (overheadMs - memMs).coerceAtLeast(0L)
+        val hitIds = mnemosyneHits.map { it.entity.id }
+        unifiedStateStore.update { cur ->
+            val confFloat = when (recentSpeech?.confidenceSignal?.level) {
+                com.opendroid.ai.core.voice.AsrConfidenceLevel.HIGH -> 0.95f
+                com.opendroid.ai.core.voice.AsrConfidenceLevel.MEDIUM -> 0.70f
+                com.opendroid.ai.core.voice.AsrConfidenceLevel.LOW -> 0.35f
+                else -> null
+            }
+            cur.copy(
+                phase = SynchronyTurnPhase.ORCHESTRATING,
+                understandingSummary = "${understanding.inferredIntent.name} (${understanding.multilingualTag})",
+                detectedLanguage = understanding.multilingualTag,
+                speechConfidence = confFloat,
+                activeMemoryIds = hitIds,
+                memoryHitsCount = hitIds.size,
+                memoryRetrievalMs = memMs,
+                emotionalState = emotionalContext.tentativeEmotion,
+                personalityMode = emotionalContext.recommendedMode,
+                emotionalIntensity = llmConfig.personalityProfile.vocalExpressiveness,
+                activeProvider = canonicalProvider,
+                activeModel = resolvedModel,
+                executionMode = llmConfig.modelExecutionMode
+            )
+        }
         return NexusTurnPreparation(
             request = cognRequest,
             routeDecision = decision,
@@ -400,7 +451,11 @@ class NexusCognitiveOrchestrator private constructor(
             reactionPlan = reactionPlan,
             flashSpeechPlan = flashSpeechPlan,
             systemPrompt = systemPrompt,
-            orchestrationOverheadMs = overheadMs
+            orchestrationOverheadMs = overheadMs,
+            understandingAndContextMs = understandCtxMs,
+            memoryRetrievalMs = memMs,
+            memoryCacheHit = memCacheHit,
+            retrievedMemoryIds = hitIds
         )
     }
 
@@ -569,6 +624,7 @@ class NexusCognitiveOrchestrator private constructor(
         val tok = activeTokens[requestId] ?: return false
         tok.cancel(reason)
         _executionState.value = CognitiveExecutionState.CANCELLED
+        unifiedStateStore.update { it.copy(phase = SynchronyTurnPhase.INTERRUPTED, isCancelled = true) }
         return true
     }
 

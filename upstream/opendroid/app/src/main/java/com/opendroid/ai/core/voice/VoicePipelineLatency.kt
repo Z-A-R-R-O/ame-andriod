@@ -23,7 +23,10 @@ data class VoiceLatencySnapshot(
     val speechEndpointWaitMs: Long? = null,
     val asrInitMs: Long? = null,
     val asrDecodeMs: Long? = null,
+    val understandingAndContextMs: Long? = null,
+    val memoryRetrievalMs: Long? = null,
     val promptBuildMs: Long? = null,
+    val providerConnectMs: Long? = null,
     val aiSubmitToFirstTokenMs: Long? = null,
     val aiSubmitToFirstClauseMs: Long? = null,
     val ttsInitMs: Long? = null,
@@ -62,6 +65,9 @@ class VoicePipelineTracer(
     private var asrColdLoad = false
     private var finalTranscriptNs = 0L
     private var promptBuildStartNs = 0L
+    private var understandingDoneNs = 0L
+    private var memoryRetrievalMsRecorded: Long? = null
+    private var providerConnectDoneNs = 0L
     private var aiSubmitNs = 0L
     private var firstAiTokenNs = 0L
     private var firstSpeakableClauseNs = 0L
@@ -98,6 +104,9 @@ class VoicePipelineTracer(
         asrColdLoad = false
         finalTranscriptNs = 0L
         promptBuildStartNs = 0L
+        understandingDoneNs = 0L
+        memoryRetrievalMsRecorded = null
+        providerConnectDoneNs = 0L
         aiSubmitNs = 0L
         firstAiTokenNs = 0L
         firstSpeakableClauseNs = 0L
@@ -167,11 +176,29 @@ class VoicePipelineTracer(
         }
     }
 
+    fun markUnderstandingAndContextDone() = synchronized(lock) {
+        if (promptBuildStartNs == 0L) {
+            promptBuildStartNs = nanoClock()
+        }
+        understandingDoneNs = nanoClock()
+    }
+
+    fun markMemoryRetrievalDuration(durationMs: Long) = synchronized(lock) {
+        memoryRetrievalMsRecorded = durationMs.coerceAtLeast(0L)
+    }
+
+    fun markProviderConnected() = synchronized(lock) {
+        if (aiSubmitNs > 0L && providerConnectDoneNs == 0L) {
+            providerConnectDoneNs = nanoClock()
+        }
+    }
+
     fun markAiRequestSubmitted(turnId: Long = activeTurnId) = synchronized(lock) {
         if (activeTurnId == 0L || (turnId != activeTurnId && finalTranscriptNs == 0L)) {
             beginTurn(fromWake = false)
         }
         aiSubmitNs = nanoClock()
+        providerConnectDoneNs = 0L
         firstAiTokenNs = 0L
         firstSpeakableClauseNs = 0L
         ttsInitStartNs = 0L
@@ -315,7 +342,10 @@ class VoicePipelineTracer(
             speechEndpointWaitMs = deltaMs(firstSpeechSampleNs, speechEndpointNs),
             asrInitMs = deltaMs(asrInitStartNs, asrInitDoneNs),
             asrDecodeMs = deltaMs(speechEndpointNs, finalTranscriptNs),
+            understandingAndContextMs = deltaMs(promptBuildStartNs, understandingDoneNs),
+            memoryRetrievalMs = memoryRetrievalMsRecorded,
             promptBuildMs = deltaMs(promptBuildStartNs, aiSubmitNs),
+            providerConnectMs = deltaMs(aiSubmitNs, providerConnectDoneNs),
             aiSubmitToFirstTokenMs = deltaMs(aiSubmitNs, firstAiTokenNs),
             aiSubmitToFirstClauseMs = deltaMs(aiSubmitNs, firstSpeakableClauseNs),
             ttsInitMs = deltaMs(ttsInitStartNs, ttsInitDoneNs),

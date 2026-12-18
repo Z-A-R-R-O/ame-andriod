@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,8 +21,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.opendroid.ai.core.cognition.ModelExecutionMode
+import com.opendroid.ai.core.cognition.OriginNeuralAuditSpec
 import com.opendroid.ai.core.cognition.OriginTrainingClass
 import com.opendroid.ai.core.cognition.ProviderRole
+import com.opendroid.ai.data.db.entities.MnemosyneMemoryEntity
 import com.opendroid.ai.ui.components.AmeCard
 import com.opendroid.ai.ui.theme.*
 import com.opendroid.ai.ui.viewmodel.ModelHubViewModel
@@ -47,23 +50,62 @@ fun ModelHubScreen(
     val studio by viewModel.originStudio.collectAsState()
     val memoryHub by viewModel.memoryHub.collectAsState()
     val reflexPrefs by viewModel.reflexPreferences.collectAsState()
+    val reflexQueue by viewModel.reflexQueue.collectAsState()
+    val unifiedState by viewModel.unifiedState.collectAsState()
+    val latencyHistory by viewModel.latencyHistory.collectAsState()
+    val originBenchmarks by viewModel.originBenchmarks.collectAsState()
+    val isBenchmarking by viewModel.isBenchmarkingOrigin.collectAsState()
+    val sysTelemetry by viewModel.systemTelemetry.collectAsState()
+    val providerSpend by viewModel.providerSpendUsd.collectAsState()
     val lastOrch by viewModel.lastOrchestration.collectAsState()
     val events by viewModel.recentEvents.collectAsState()
 
     var selectedTab by remember { mutableStateOf(ModelHubTab.MODES) }
     var newInput by remember { mutableStateOf("") }
     var newHint by remember { mutableStateOf("") }
+    var editingMemory by remember { mutableStateOf<MnemosyneMemoryEntity?>(null) }
+    var editDraftText by remember { mutableStateOf("") }
+
+    editingMemory?.let { memTarget ->
+        AlertDialog(
+            onDismissRequest = { editingMemory = null },
+            title = { Text("Edit MNEMOSYNE Memory", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = editDraftText,
+                    onValueChange = { editDraftText = it },
+                    label = { Text("${memTarget.category} content", fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.editMemoryRecord(memTarget.id, editDraftText)
+                    editingMemory = null
+                }) {
+                    Text("Save", color = AccentCyan)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMemory = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("PRISM & ORIGIN Hub", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Intelligence Studio", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Mode: ${cfg.modelExecutionMode.label} · Active: ${cfg.activeProvider}",
+                            text = "${cfg.modelExecutionMode.label} · ${cfg.activeProvider} · Voice=${unifiedState.voiceSpeaker} (${unifiedState.phase.name})",
                             color = TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -174,12 +216,12 @@ fun ModelHubScreen(
                         item {
                             AmeCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("ORIGIN Offline Runtime", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("Model: ${originSnap.displayName} (${originSnap.activeModelId})", color = TextSecondary, fontSize = 12.sp)
+                                    Text("ORIGIN II Local Intelligence", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Active Baseline: ${originSnap.displayName} (${originSnap.activeModelId})", color = TextSecondary, fontSize = 12.sp)
                                     Text(
-                                        text = "Integrity: ${if (originSnap.checksumVerified) "SHA-256 Verified" else "Not staged"} · Thermal Code: ${originSnap.thermalStatusCode}",
+                                        text = "Integrity: ${if (originSnap.checksumVerified) "SHA-256 Verified" else "Not staged"} · Thermal Code: ${originSnap.thermalStatusCode} · Free RAM: ${sysTelemetry.availableRamMb} MB",
                                         color = if (originSnap.checksumVerified) AccentCyan else TextSecondary,
-                                        fontSize = 12.sp
+                                        fontSize = 11.sp
                                     )
                                     if (originSnap.lastTotalMs > 0L) {
                                         Text(
@@ -190,10 +232,43 @@ fun ModelHubScreen(
                                         )
                                     }
                                     Text(
+                                        text = "Neural Audit: ${OriginNeuralAuditSpec.TRAINABLE_FP32_PARAMS} FP32 LoRA style-head params | External Transformer LoRA inference supported: ${OriginNeuralAuditSpec.EXTERNAL_TRANSFORMER_LORA_INFERENCE_SUPPORTED}",
+                                        color = TextSecondary,
+                                        fontSize = 10.sp
+                                    )
+                                    Text(
                                         text = "Active Adapter: ${originSnap.activeAdapterId ?: "Base Frozen Weights"}",
                                         color = TextSecondary,
                                         fontSize = 11.sp
                                     )
+                                    Button(
+                                        onClick = { viewModel.runOriginModelSuiteBenchmark() },
+                                        enabled = !isBenchmarking
+                                    ) {
+                                        Text(if (isBenchmarking) "Benchmarking..." else "Benchmark Installed Models", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                        items(originBenchmarks, key = { it.modelId }) { row ->
+                            AmeCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("${row.displayName} (${row.sizeLabel}, ctx=${row.contextWindow})", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    if (row.skippedReason != null) {
+                                        Text("Skipped: ${row.skippedReason}", color = TextSecondary, fontSize = 11.sp)
+                                    } else {
+                                        Text(
+                                            "Reason=${row.reasoningPass} · Multi=${row.multilingualPass} · Instr=${row.instructionPass} · Persona=${row.personalityPass} · JSON=${row.toolJsonPass}",
+                                            color = AccentCyan,
+                                            fontSize = 11.sp
+                                        )
+                                        Text(
+                                            "Mean TTFT=${row.meanTtftMs}ms · Mean Total=${row.meanTotalMs}ms · ${"%.1f".format(row.meanDecodeTokPerSec)} tok/s · PSS=${"%.1f".format(row.peakPssMb)} MB",
+                                            color = TextSecondary,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -304,11 +379,18 @@ fun ModelHubScreen(
                         item {
                             AmeCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("MNEMOSYNE ULTRA Privacy & Control", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("MNEMOSYNE II & REFLEX II Control", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Durable SQLite + FTS4 + INT8 Vectors: ${memoryHub.validMemories} active / ${memoryHub.totalMemories} total",
+                                        "SQLite + FTS4 + INT8 Vectors: ${memoryHub.validMemories} active / ${memoryHub.totalMemories} total · Queued REFLEX=${reflexQueue.size}",
                                         color = TextSecondary,
                                         fontSize = 12.sp
+                                    )
+                                    OutlinedTextField(
+                                        value = memoryHub.searchQuery,
+                                        onValueChange = { viewModel.searchMemories(it) },
+                                        label = { Text("Search memories (hybrid FTS4 + semantic)", fontSize = 11.sp) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -321,15 +403,18 @@ fun ModelHubScreen(
                                             onCheckedChange = { viewModel.toggleReflexQuietHours() }
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = { viewModel.scanReflexCommitments() }) {
+                                            Text("Scan Due", fontSize = 11.sp, color = TextPrimary)
+                                        }
                                         OutlinedButton(onClick = { viewModel.runDreamConsolidation() }) {
-                                            Text("Run DREAM", fontSize = 11.sp, color = TextPrimary)
+                                            Text("DREAM", fontSize = 11.sp, color = TextPrimary)
                                         }
                                         OutlinedButton(onClick = { viewModel.exportMemoriesJson() }) {
-                                            Text("Export JSON", fontSize = 11.sp, color = TextPrimary)
+                                            Text("Export", fontSize = 11.sp, color = TextPrimary)
                                         }
                                         OutlinedButton(onClick = { viewModel.wipeAllMemories() }) {
-                                            Text("Wipe All", fontSize = 11.sp, color = AccentRed)
+                                            Text("Wipe", fontSize = 11.sp, color = AccentRed)
                                         }
                                     }
                                     memoryHub.statusNote?.let { note ->
@@ -347,16 +432,27 @@ fun ModelHubScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            "${mem.category} · ${mem.provenance}${if (!mem.isCurrentValid) " [SUPERSEDED]" else ""}",
+                                            "${mem.category} · ${mem.provenance} · conf=${"%.2f".format(mem.confidence)}${if (!mem.isCurrentValid) " [ARCHIVED]" else ""}",
                                             color = TextPrimary,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(mem.content, color = TextSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Text("Scope: ${mem.accessScope}", color = TextSecondary, fontSize = 10.sp)
+                                        Text("Scope: ${mem.accessScope}${mem.projectTag?.let { " · Project: $it" }.orEmpty()}", color = TextSecondary, fontSize = 10.sp)
                                     }
-                                    IconButton(onClick = { viewModel.deleteMemoryRecord(mem.id) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete memory", tint = AccentRed, modifier = Modifier.size(16.dp))
+                                    Row {
+                                        IconButton(onClick = {
+                                            editDraftText = mem.content
+                                            editingMemory = mem
+                                        }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit memory", tint = AccentCyan, modifier = Modifier.size(16.dp))
+                                        }
+                                        TextButton(onClick = { viewModel.softForgetMemoryRecord(mem.id) }) {
+                                            Text("Forget", fontSize = 10.sp, color = TextSecondary)
+                                        }
+                                        IconButton(onClick = { viewModel.deleteMemoryRecord(mem.id) }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete memory", tint = AccentRed, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
                             }
@@ -367,9 +463,25 @@ fun ModelHubScreen(
                         item {
                             AmeCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Budgets & PRISM Telemetry", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Telemetry, Privacy & Budgets", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Max parallel calls per turn: ${cfg.budgetGuardConfig.maxCallsPerTurn} · Daily Cap: \$${"%.2f".format(cfg.budgetGuardConfig.maxDailyEstimatedCostUsd)}",
+                                        "Mic Permission: ${if (sysTelemetry.micPermissionGranted) "Granted" else "Not granted"} · Free RAM: ${sysTelemetry.availableRamMb} MB · Thermal: ${sysTelemetry.thermalStatusCode}",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    val lastTrace = unifiedState.lastLatencyTrace ?: latencyHistory.lastOrNull()
+                                    Text(
+                                        text = if (lastTrace != null) {
+                                            "Measured Turn: mem=${lastTrace.memoryRetrievalMs ?: "—"}ms · ttft=${lastTrace.firstTokenMs ?: "—"}ms · onset=${lastTrace.audibleOnsetMs ?: "—"}ms · total=${lastTrace.totalEndToEndMs ?: "—"}ms · stop=${lastTrace.emergencyStopMs ?: "—"}ms"
+                                        } else {
+                                            "Measured Turn: No live turn recorded yet (run a voice/chat turn)."
+                                        },
+                                        color = AccentCyan,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp
+                                    )
+                                    Text(
+                                        "Max parallel calls/turn: ${cfg.budgetGuardConfig.maxCallsPerTurn} · Daily Cap: \$${"%.2f".format(cfg.budgetGuardConfig.maxDailyEstimatedCostUsd)}",
                                         color = TextSecondary,
                                         fontSize = 12.sp
                                     )
@@ -379,6 +491,13 @@ fun ModelHubScreen(
                                                 Text("${cap}x", color = TextPrimary, fontSize = 11.sp)
                                             }
                                         }
+                                    }
+                                    if (providerSpend.isNotEmpty()) {
+                                        Text(
+                                            "Session Est. Spend: ${providerSpend.entries.joinToString { "${it.key}=\$${"%.4f".format(it.value)}" }}",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp
+                                        )
                                     }
                                     lastOrch?.let { orch ->
                                         Text("Last Attribution: ${orch.attributionSummary}", color = AccentCyan, fontSize = 11.sp)

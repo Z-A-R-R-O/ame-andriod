@@ -13,6 +13,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -30,17 +32,22 @@ object LocalSemanticEmbedder {
 
     private val synonymBuckets: Map<String, String> = mapOf(
         "coffee" to "beverage", "latte" to "beverage", "espresso" to "beverage", "tea" to "beverage", "matcha" to "beverage",
+        "chai" to "beverage", "kape" to "beverage", "caapi" to "beverage", "kapeng" to "beverage",
         "drink" to "beverage", "drinks" to "beverage", "drinking" to "beverage", "beverage" to "beverage",
         "deadline" to "schedule", "meeting" to "schedule", "tomorrow" to "schedule", "remind" to "schedule", "appointment" to "schedule",
+        "overdue" to "schedule", "commitment" to "schedule", "bukas" to "schedule", "nalai" to "schedule",
         "gpu" to "hardware", "vulkan" to "hardware", "exynos" to "hardware", "battery" to "hardware", "thermal" to "hardware",
         "voice" to "audio", "angelic" to "audio", "kokoro" to "audio", "whisper" to "audio", "microphone" to "audio",
         "project" to "work", "milestone" to "work", "release" to "work", "architecture" to "work", "repo" to "work",
-        "prefer" to "preference", "favorite" to "preference", "like" to "preference", "hate" to "preference", "dislike" to "preference"
+        "prefer" to "preference", "favorite" to "preference", "like" to "preference", "hate" to "preference", "dislike" to "preference",
+        "friend" to "relationship", "sister" to "relationship", "brother" to "relationship", "family" to "relationship",
+        "partner" to "relationship", "colleague" to "relationship", "mentor" to "relationship",
+        "நண்பன்" to "relationship", "காபி" to "beverage", "चाय" to "beverage", "कॉफी" to "beverage"
     )
 
     fun embedInt8(text: String): ByteArray {
         val fVec = FloatArray(DIM)
-        val norm = text.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s_-]"), " ").trim()
+        val norm = text.lowercase(Locale.US).replace(Regex("[^\\p{L}\\p{N}\\s_-]"), " ").trim()
         if (norm.isNotEmpty()) {
             val tokens = norm.split(Regex("\\s+")).filter { it.length >= 2 }
             for (tok in tokens) {
@@ -103,7 +110,18 @@ data class MnemosyneHybridQueryResult(
     val corpusSize: Int,
     val ftsCandidates: Int,
     val vectorCandidates: Int,
-    val historicalQuery: Boolean
+    val historicalQuery: Boolean,
+    val cacheHit: Boolean = false
+)
+
+data class MnemosyneMultiTurnSynthesis(
+    val query: String,
+    val distinctSessionCount: Int,
+    val groundedMemories: List<MnemosyneRetrievedMemory>,
+    val associatedMemories: List<MnemosyneMemoryEntity>,
+    val hasContradictionHistory: Boolean,
+    val abstentionRecommended: Boolean,
+    val synthesizedContext: String
 )
 
 @Serializable
@@ -163,6 +181,9 @@ class MnemosyneUltraEngine @Inject constructor(
 
     @Volatile
     private var warmIndex: FlatVectorIndex? = null
+
+    private val mutationEpoch = AtomicLong(0L)
+    private val queryCache = ConcurrentHashMap<String, MnemosyneHybridQueryResult>()
 
     suspend fun recordMemory(
         category: MnemosyneCategory,
@@ -274,6 +295,8 @@ class MnemosyneUltraEngine @Inject constructor(
 
     fun invalidateWarmIndex() {
         warmIndex = null
+        mutationEpoch.incrementAndGet()
+        queryCache.clear()
     }
 
     /**
@@ -288,6 +311,12 @@ class MnemosyneUltraEngine @Inject constructor(
         nowMs: Long = System.currentTimeMillis()
     ): MnemosyneHybridQueryResult {
         val t0 = System.nanoTime()
+        val epoch = mutationEpoch.get()
+        val cacheKey = "$epoch|${queryText.trim().lowercase(Locale.US)}|${projectTag.orEmpty()}|$maxResults|$allowLocalOnlyMemories"
+        queryCache[cacheKey]?.let { cached ->
+            val hitMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(0L)
+            return cached.copy(latencyMs = hitMs, cacheHit = true)
+        }
         val corpusSize = ensureWarmIndexLoaded()
         val idx = warmIndex ?: return MnemosyneHybridQueryResult(emptyList(), 0L, 0, 0, 0, false)
         val historicalQuery = isHistoricalQuery(queryText)
@@ -409,13 +438,140 @@ class MnemosyneUltraEngine @Inject constructor(
             .take(maxResults)
 
         val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-        return MnemosyneHybridQueryResult(
+        val result = MnemosyneHybridQueryResult(
             items = ranked,
             latencyMs = elapsedMs,
             corpusSize = corpusSize,
             ftsCandidates = ftsIds.size,
             vectorCandidates = topSlots.count { it >= 0 },
-            historicalQuery = historicalQuery
+            historicalQuery = historicalQuery,
+            cacheHit = false
+        )
+        if (queryCache.size > 64) {
+            queryCache.clear()
+        }
+        queryCache[cacheKey] = result
+        return result
+    }
+
+    /**
+     * Edits an existing memory record cleanly (updating SQLite, FTS4, INT8 embedding, and caches).
+     */
+    suspend fun editMemory(
+        id: String,
+        newContent: String,
+        newCategory: MnemosyneCategory? = null,
+        newProjectTag: String? = null
+    ): MnemosyneMemoryEntity? {
+        val clean = newContent.trim()
+        if (clean.isEmpty() || secretPatterns.any { it.containsMatchIn(clean) }) return null
+        val existing = dao.getById(id) ?: return null
+        val cat = newCategory?.name ?: existing.category
+        val proj = if (newProjectTag != null) newProjectTag.trim().takeIf { it.isNotEmpty() } else existing.projectTag
+        val newEmb = LocalSemanticEmbedder.embedInt8("${existing.logicalKey} $clean ${existing.entitiesCsv} ${proj.orEmpty()}")
+        val updated = existing.copy(
+            category = cat,
+            content = clean,
+            projectTag = proj,
+            provenance = MemoryProvenance.OWNER_CORRECTION.name,
+            updatedAtMs = System.currentTimeMillis(),
+            embeddingInt8 = newEmb
+        )
+        dao.upsertIndexedMemory(updated, supersedeSameKey = false)
+        invalidateWarmIndex()
+        return updated
+    }
+
+    /**
+     * Soft-forgets a memory (excluded from active retrieval while remaining auditable via historical queries).
+     */
+    suspend fun softForgetMemory(id: String): Boolean {
+        val existing = dao.getById(id) ?: return false
+        val now = System.currentTimeMillis()
+        val forgotten = existing.copy(
+            isCurrentValid = false,
+            validUntilMs = now,
+            updatedAtMs = now
+        )
+        dao.upsertIndexedMemory(forgotten, supersedeSameKey = false)
+        invalidateWarmIndex()
+        return true
+    }
+
+    /**
+     * Records a bidirectional contextual association between two memories without altering SQLite schema v12.
+     */
+    suspend fun associateMemories(sourceId: String, targetId: String, relationLabel: String): Boolean {
+        val src = dao.getById(sourceId) ?: return false
+        val dst = dao.getById(targetId) ?: return false
+        val tagSrc = "rel:${relationLabel.trim()}:${dst.id}"
+        val tagDst = "rel:${relationLabel.trim()}:${src.id}"
+        val srcEntities = (src.entitiesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() } + tagSrc).distinct().joinToString(",")
+        val dstEntities = (dst.entitiesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() } + tagDst).distinct().joinToString(",")
+        val now = System.currentTimeMillis()
+        dao.upsertIndexedMemory(src.copy(entitiesCsv = srcEntities, updatedAtMs = now), supersedeSameKey = false)
+        dao.upsertIndexedMemory(dst.copy(entitiesCsv = dstEntities, updatedAtMs = now), supersedeSameKey = false)
+        invalidateWarmIndex()
+        return true
+    }
+
+    /**
+     * Multi-conversation grounded synthesis with anti-fabrication abstention guard.
+     * Prevents hallucinated recollections when no verified memory reaches similarity/relevance threshold.
+     */
+    suspend fun synthesizeMultiConversationContext(
+        query: String,
+        allowLocalOnlyMemories: Boolean = true,
+        maxResults: Int = 6,
+        minGroundingScore: Double = 0.35
+    ): MnemosyneMultiTurnSynthesis {
+        val res = queryHybrid(
+            queryText = query,
+            maxResults = maxResults,
+            allowLocalOnlyMemories = allowLocalOnlyMemories
+        )
+        val stopWords = setOf("what", "was", "were", "does", "did", "when", "where", "which", "who", "whom", "the", "a", "an", "in", "on", "of", "for", "and", "or", "is", "are", "zarro", "zarros", "ame", "ameila", "now")
+        val contentTokens = query.lowercase(Locale.US)
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in stopWords }
+        val grounded = res.items.filter { hit ->
+            val textBlob = "${hit.entity.content} ${hit.entity.entitiesCsv} ${hit.entity.logicalKey} ${hit.entity.projectTag.orEmpty()}".lowercase(Locale.US)
+            val topicTokenOverlap = contentTokens.any { tok -> textBlob.contains(tok) }
+            hit.score >= minGroundingScore && (topicTokenOverlap || hit.vectorScore >= 0.32)
+        }
+        val assocIds = grounded.flatMap { hit ->
+            hit.entity.entitiesCsv.split(',')
+                .map { it.trim() }
+                .filter { it.startsWith("rel:") }
+                .mapNotNull { it.substringAfterLast(':').takeIf { id -> id.isNotBlank() } }
+        }.distinct().filter { id -> grounded.none { it.entity.id == id } }
+        val associated = if (assocIds.isEmpty()) emptyList() else dao.getByIds(assocIds.take(10)).filter { row ->
+            row.isCurrentValid && (allowLocalOnlyMemories || row.accessScope != MemoryAccessScope.LOCAL_ONLY_NEVER_CLOUD.name)
+        }
+        val sessionCount = grounded.mapNotNull { it.entity.sessionId }.distinct().size.coerceAtLeast(if (grounded.isNotEmpty()) 1 else 0)
+        val hasContradictions = grounded.any { it.isHistoricalSuperseded }
+        val abstain = grounded.isEmpty()
+        val summary = if (abstain) {
+            "NO_VERIFIED_MEMORY_MATCH"
+        } else {
+            val primaryLines = grounded.joinToString("\n") { hit ->
+                val stateLabel = if (hit.isHistoricalSuperseded) "SUPERSEDED" else hit.entity.category
+                "- [$stateLabel|${hit.entity.provenance}] ${hit.entity.content}"
+            }
+            val linkedLines = if (associated.isEmpty()) "" else {
+                "\nLinked context:\n" + associated.joinToString("\n") { "- [${it.category}] ${it.content}" }
+            }
+            primaryLines + linkedLines
+        }
+        return MnemosyneMultiTurnSynthesis(
+            query = query,
+            distinctSessionCount = sessionCount,
+            groundedMemories = grounded,
+            associatedMemories = associated,
+            hasContradictionHistory = hasContradictions,
+            abstentionRecommended = abstain,
+            synthesizedContext = summary
         )
     }
 
@@ -534,11 +690,15 @@ class MnemosyneUltraEngine @Inject constructor(
 
     private fun buildFtsMatchQuery(raw: String): String {
         val tokens = raw.lowercase(Locale.US)
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .split(Regex("\\s+"))
-            .filter { it.length >= 3 }
+            .filter { it.length >= 2 }
             .distinct()
-            .take(6)
-        return tokens.joinToString(" OR ") { "$it*" }
+            .take(8)
+        return tokens.joinToString(" OR ") { tok ->
+            // FTS4 tokenizer indexes ASCII reliably; skip pure non-ASCII glob if empty, otherwise prefix-match
+            val ascii = tok.replace(Regex("[^a-z0-9]"), "")
+            if (ascii.length >= 2) "$ascii*" else tok
+        }.trim()
     }
 }

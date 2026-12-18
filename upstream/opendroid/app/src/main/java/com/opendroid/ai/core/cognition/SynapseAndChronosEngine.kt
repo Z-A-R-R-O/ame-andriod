@@ -91,4 +91,21 @@ class SynapseAndChronosEngine @Inject constructor(
             due in (nowMs - 60_000L)..(nowMs + withinHorizonMs)
         }
     }
+
+    suspend fun getOverdueCommitments(nowMs: Long = System.currentTimeMillis()): List<MnemosyneMemoryEntity> {
+        return dao.getUpcomingCommitments().filter {
+            val due = it.dueAtMs ?: return@filter false
+            it.isCurrentValid && due < nowMs
+        }
+    }
+
+    suspend fun getUnfinishedProjects(allowLocalOnly: Boolean = true): List<MnemosyneMemoryEntity> {
+        return dao.getAll().filter { row ->
+            row.isCurrentValid &&
+                row.category == MnemosyneCategory.PROJECT.name &&
+                (allowLocalOnly || row.accessScope != MemoryAccessScope.LOCAL_ONLY_NEVER_CLOUD.name) &&
+                !row.content.contains("[DONE]", ignoreCase = true) &&
+                !row.content.contains("completed", ignoreCase = true)
+        }.take(60)
+    }
 }

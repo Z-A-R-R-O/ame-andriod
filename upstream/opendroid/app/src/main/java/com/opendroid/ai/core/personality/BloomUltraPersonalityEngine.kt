@@ -30,6 +30,10 @@ object BloomUltraPersonalityEngine {
     )
 
     private val AMELIA_AUTOCORRECT_REGEX = Regex("""\bAmelia\b""")
+    private val REPEATED_GREETING_OPENER_REGEX = Regex(
+        """^(?:He+y+|H+i+|H+e+l+o+|Good (?:morning|afternoon|evening))(?:\s+Z+a+r+o+)?[!.,]*\s+""",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
      * Composes a concise, non-duplicating BLOOM ULTRA expressive directive integrated directly
@@ -132,7 +136,8 @@ object BloomUltraPersonalityEngine {
     fun sanitizeGeneratedResponse(
         rawText: String,
         responseFormat: ResponseFormat = ResponseFormat.TEXT,
-        userAskedHeritage: Boolean = false
+        userAskedHeritage: Boolean = false,
+        previousAssistantText: String? = null
     ): String {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() || responseFormat == ResponseFormat.JSON || trimmed.startsWith("{") || trimmed.startsWith("```")) {
@@ -148,6 +153,14 @@ object BloomUltraPersonalityEngine {
         if (openerMatch != null && openerMatch.range.last + 1 < cleaned.length - 8) {
             cleaned = cleaned.removeRange(openerMatch.range).trimStart()
                 .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+        // Avoid repetitive consecutive-turn greetings when substantive text follows
+        if (!previousAssistantText.isNullOrBlank() && REPEATED_GREETING_OPENER_REGEX.containsMatchIn(previousAssistantText.trim())) {
+            val dupGreeting = REPEATED_GREETING_OPENER_REGEX.find(cleaned)
+            if (dupGreeting != null && dupGreeting.range.last + 1 < cleaned.length - 12) {
+                cleaned = cleaned.removeRange(dupGreeting.range).trimStart()
+                    .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
         }
         return cleaned
     }

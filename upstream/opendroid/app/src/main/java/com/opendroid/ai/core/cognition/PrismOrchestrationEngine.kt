@@ -13,9 +13,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
@@ -73,6 +75,149 @@ class PrismOrchestrationEngine private constructor(
 
     private val _lastOrchestration = MutableStateFlow<PrismOrchestrationResult?>(null)
     val lastOrchestration: StateFlow<PrismOrchestrationResult?> = _lastOrchestration.asStateFlow()
+
+    private val _providerSpendUsd = MutableStateFlow<Map<String, Double>>(emptyMap())
+    val providerSpendUsd: StateFlow<Map<String, Double>> = _providerSpendUsd.asStateFlow()
+
+    val sideEffectGuard = ExecutionSideEffectGuard()
+
+    /**
+     * Streams tokens from single-winner modes ([ModelExecutionMode.MANUAL], [ModelExecutionMode.SMART_AUTO],
+     * [ModelExecutionMode.LOCAL_ONLY], [ModelExecutionMode.FAILOVER]) so FLOW clause synthesis begins on
+     * the very first token instead of buffering the full completion.
+     */
+    suspend fun orchestrateStreamingTurn(
+        config: LLMConfig,
+        systemPrompt: String,
+        messages: List<ChatMessage>,
+        category: CognitiveCategory = CognitiveCategory.CASUAL_CONVERSATION,
+        privacyRequirement: PrivacyRequirement = PrivacyRequirement.STANDARD,
+        isNetworkConnected: Boolean = true,
+        emotionalContext: EmotionalContextEstimate? = null,
+        temperature: Float = 0.7f,
+        maxTokens: Int = 512,
+        thinkingBudget: Int? = null,
+        catalogOverride: List<ProviderConnectionSpec>? = null,
+        onChunk: suspend (String) -> Unit
+    ): PrismOrchestrationResult {
+        val effectiveMode = if (privacyRequirement != PrivacyRequirement.STANDARD) {
+            ModelExecutionMode.LOCAL_ONLY
+        } else {
+            config.modelExecutionMode
+        }
+        if (effectiveMode in setOf(ModelExecutionMode.RACE, ModelExecutionMode.COUNCIL, ModelExecutionMode.PARALLEL, ModelExecutionMode.HYBRID)) {
+            val full = orchestrateTurn(
+                config = config,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                category = category,
+                privacyRequirement = privacyRequirement,
+                isNetworkConnected = isNetworkConnected,
+                emotionalContext = emotionalContext,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                thinkingBudget = thinkingBudget,
+                catalogOverride = catalogOverride
+            )
+            onChunk(full.envelope.displayText)
+            return full
+        }
+
+        val tStart = System.nanoTime()
+        val catalog = catalogOverride ?: PrismModelHub.buildCatalog(config)
+        val candidates = PrismModelHub.selectCandidatesForTurn(
+            config = config.copy(modelExecutionMode = effectiveMode),
+            category = category,
+            privacyRequirement = privacyRequirement,
+            isNetworkConnected = isNetworkConnected,
+            catalog = catalog
+        )
+        require(candidates.isNotEmpty()) {
+            "No eligible providers available for streaming mode=${effectiveMode.name}."
+        }
+        val outcomes = mutableListOf<PrismCandidateOutcome>()
+        val targets = if (effectiveMode == ModelExecutionMode.FAILOVER) candidates else listOf(candidates.first())
+
+        for ((idx, spec) in targets.withIndex()) {
+            val t0 = System.nanoTime()
+            val buf = StringBuilder()
+            val attempt = runCatching {
+                val provider = providerLookup.resolveProvider(spec.providerName)
+                provider.streamComplete(
+                    LLMRequest(
+                        systemPrompt = systemPrompt,
+                        messages = messages,
+                        model = spec.defaultModelId.ifBlank { null },
+                        temperature = temperature,
+                        maxTokens = maxTokens,
+                        responseFormat = ResponseFormat.TEXT,
+                        thinkingBudget = thinkingBudget
+                    )
+                ).collect { rawChunk ->
+                    val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
+                    if (chunk.isNotEmpty()) {
+                        buf.append(chunk)
+                        onChunk(chunk)
+                    }
+                }
+            }
+            val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+            val clean = buf.toString().trim()
+            val failedErr = attempt.exceptionOrNull()
+            if (failedErr is CancellationException) throw failedErr
+            val succeeded = failedErr == null && isAcceptableResponse(clean)
+            outcomes += PrismCandidateOutcome(
+                connectionId = spec.id,
+                providerName = spec.providerName,
+                modelId = spec.defaultModelId,
+                latencyMs = elapsedMs,
+                content = clean,
+                tokensUsed = clean.length / 4,
+                succeeded = succeeded,
+                failureReason = failedErr?.localizedMessage ?: if (!succeeded) "Blank/invalid stream" else null,
+                privacyTier = spec.privacyTier
+            )
+            if (succeeded) {
+                recordProviderUsage(spec)
+                val env = ValidatedResponseEnvelope.buildFrom(
+                    rawText = clean,
+                    providerName = spec.providerName,
+                    modelId = spec.defaultModelId,
+                    emotionalContext = emotionalContext,
+                    personalityConfig = config.personalityProfile,
+                    latencyMs = elapsedMs,
+                    tokensUsed = clean.length / 4,
+                    usedFallback = idx > 0
+                )
+                val attr = if (idx > 0) {
+                    "${effectiveMode.label}: ${spec.providerName} (${spec.defaultModelId}) after failover"
+                } else {
+                    "${effectiveMode.label}: ${spec.providerName} (${spec.defaultModelId})"
+                }
+                val totalMs = ((System.nanoTime() - tStart) / 1_000_000L).coerceAtLeast(1L)
+                val finalized = PrismOrchestrationResult(
+                    envelope = env,
+                    modeUsed = effectiveMode,
+                    winningConnectionId = spec.id,
+                    attributionSummary = attr,
+                    outcomes = outcomes,
+                    totalElapsedMs = totalMs,
+                    usedFailover = idx > 0
+                )
+                _lastOrchestration.value = finalized
+                return finalized
+            }
+        }
+        val errs = outcomes.joinToString("; ") { "${it.providerName}: ${it.failureReason ?: "failed"}" }
+        throw IllegalStateException("PRISM streaming ${effectiveMode.label} failed: $errs")
+    }
+
+    private fun recordProviderUsage(spec: ProviderConnectionSpec) {
+        if (spec.estimatedCostPerTurnUsd <= 0.0) return
+        val cur = _providerSpendUsd.value.toMutableMap()
+        cur[spec.providerName] = (cur[spec.providerName] ?: 0.0) + spec.estimatedCostPerTurnUsd
+        _providerSpendUsd.value = cur
+    }
 
     suspend fun orchestrateTurn(
         config: LLMConfig,
