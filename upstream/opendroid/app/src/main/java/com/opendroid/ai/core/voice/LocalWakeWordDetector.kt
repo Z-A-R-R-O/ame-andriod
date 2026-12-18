@@ -69,6 +69,13 @@ class LocalWakeWordDetector(
     private var speakerGuardEnabled: Boolean = initialSpeakerGuardEnabled
     private var speakerProfile: OwnerVoiceProfile? = initialSpeakerProfile
 
+    // Rolling recent acoustic window (~800ms) so strict verification does not judge a
+    // post-keyword trailing-blank frame as silent after Sherpa finishes decoding.
+    private var recentPeakRms: Float = 0f
+    private var recentPeakRmsAgeFrames: Int = 0
+    private var recentPeakSamples: FloatArray = FloatArray(0)
+    private var recentPeakVoicedFrames: Int = 0
+
     private var onWakeDetectedCallback: (() -> Unit)? = null
     private var onFailureCallback: ((String) -> Unit)? = null
     private var lastTriggerAudioTail: FloatArray? = null
@@ -259,11 +266,20 @@ class LocalWakeWordDetector(
             } else {
                 boundedBuffer.write(samples, sampleCount)
                 val frameRms = computeRms(samples, sampleCount)
+                if (frameRms >= recentPeakRms || recentPeakRmsAgeFrames >= 8) {
+                    recentPeakRms = frameRms
+                    recentPeakRmsAgeFrames = 0
+                    recentPeakSamples = samples.copyOf(sampleCount.coerceIn(0, samples.size))
+                } else {
+                    recentPeakRmsAgeFrames += 1
+                }
                 val framesToFeed = if (vadGateEnabled) {
                     vadGate.processFrame(samples, sampleCount)
                 } else {
                     listOf(samples.copyOf(sampleCount.coerceIn(0, samples.size)))
                 }
+                val curVoiced = vadGate.consecutiveActiveFrames()
+                recentPeakVoicedFrames = maxOf(curVoiced, if (recentPeakRmsAgeFrames < 8) recentPeakVoicedFrames else 0)
 
                 if (framesToFeed.isEmpty()) {
                     val prevMetrics = _aoraMetrics.value
@@ -318,12 +334,17 @@ class LocalWakeWordDetector(
                             val now = clockMs()
                             val withinCooldown = lastTriggerTimeMs >= 0L && (now - lastTriggerTimeMs) < config.cooldownMs
                             val verification = if (signalVerificationEnabled && vadGateEnabled) {
+                                val verifySamples = if (recentPeakRms > frameRms && recentPeakSamples.isNotEmpty()) {
+                                    recentPeakSamples
+                                } else {
+                                    samples
+                                }
                                 AoraStrictSignalVerifier.verify(
                                     matchedTag = matched,
-                                    samples = samples,
-                                    sampleCount = sampleCount,
+                                    samples = verifySamples,
+                                    sampleCount = verifySamples.size,
                                     noiseFloorRms = vadGate.currentNoiseFloorRms(),
-                                    consecutiveActiveFrames = vadGate.consecutiveActiveFrames(),
+                                    consecutiveActiveFrames = maxOf(vadGate.consecutiveActiveFrames(), recentPeakVoicedFrames),
                                     vadGateActive = true,
                                     speakerProfile = speakerProfile,
                                     enableSpeakerGuard = speakerGuardEnabled
@@ -388,7 +409,9 @@ class LocalWakeWordDetector(
                                     detectionsCount = prev.detectionsCount + 1L,
                                     lastDetectedPhrase = matched,
                                     lastError = null,
-                                    bufferedSamples = 0
+                                    bufferedSamples = 0,
+                                    lastWakeRms = verification?.rms ?: maxOf(frameRms, recentPeakRms),
+                                    lastWakeSnrRatio = verification?.snrRatio ?: 1f
                                 )
                                 _aoraMetrics.value = prevMetrics.copy(
                                     totalFramesCaptured = totalCaptured,
@@ -503,6 +526,10 @@ class LocalWakeWordDetector(
         onFailureCallback = null
         boundedBuffer.clear()
         vadGate.reset()
+        recentPeakRms = 0f
+        recentPeakRmsAgeFrames = 0
+        recentPeakSamples = FloatArray(0)
+        recentPeakVoicedFrames = 0
         runCatching { kwsEngine.resetStream() }
         _diagnostics.value = _diagnostics.value.copy(bufferedSamples = 0)
     }
@@ -519,6 +546,6 @@ class LocalWakeWordDetector(
     }
 
     private companion object {
-        const val MAX_HANDOFF_TAIL_SAMPLES = 4800 // 0.30s seamless AORA-003 pre-roll handoff
+        const val MAX_HANDOFF_TAIL_SAMPLES = 12800 // 0.80s continuous pre-roll / post-wake handoff
     }
 }

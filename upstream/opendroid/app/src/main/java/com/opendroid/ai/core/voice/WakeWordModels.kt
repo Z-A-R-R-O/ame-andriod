@@ -9,16 +9,16 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class WakePhraseMode(val label: String, val summary: String) {
     HEY_AME(
-        label = "Hey AME / Hey Ameila (Recommended)",
-        summary = "Responds to \"Hey Ameila\" and \"Hey AME\" with low false activations."
+        label = "Hey AME / Hey Ameila / Hey Amy",
+        summary = "Responds to \"Hey Ameila\", \"Hey AME\", and \"Hey Amy\" with low false activations."
     ),
     AME_ONLY(
-        label = "AME / Ameila only",
-        summary = "Shorter single-word trigger (Ameila or AME); higher accidental activation risk."
+        label = "Ameila / AME / Amy only",
+        summary = "Short single-word triggers (Ameila, AME, or Amy); strict acoustic check active."
     ),
     BOTH(
-        label = "Hey + Name (AME / Ameila)",
-        summary = "Responds to Hey Ameila, Hey AME, Ameila, and AME."
+        label = "All 6 Phrases (Recommended for Always Alive)",
+        summary = "Responds to Ameila, Hey Ameila, Ame, Hey Ame, Amy, and Hey Amy."
     )
 }
 
@@ -43,9 +43,9 @@ enum class WakeSensitivity(
     val keywordsScore: Float,
     val keywordsThreshold: Float
 ) {
-    CONSERVATIVE("Conservative", keywordsScore = 1.25f, keywordsThreshold = 0.25f),
-    BALANCED("Balanced", keywordsScore = 1.75f, keywordsThreshold = 0.16f),
-    SENSITIVE("Sensitive", keywordsScore = 2.0f, keywordsThreshold = 0.12f)
+    CONSERVATIVE("Conservative", keywordsScore = 1.35f, keywordsThreshold = 0.22f),
+    BALANCED("Balanced", keywordsScore = 1.85f, keywordsThreshold = 0.14f),
+    SENSITIVE("Sensitive", keywordsScore = 2.15f, keywordsThreshold = 0.10f)
 }
 
 /**
@@ -81,7 +81,9 @@ data class WakeDiagnostics(
     val lastDetectedPhrase: String? = null,
     val lastSuppressedReason: String? = null,
     val lastError: String? = null,
-    val bufferedSamples: Int = 0
+    val bufferedSamples: Int = 0,
+    val lastWakeRms: Float = 0f,
+    val lastWakeSnrRatio: Float = 0f
 )
 
 /**
@@ -170,6 +172,22 @@ object WakeKeywordCatalog {
         "HH EY1 AH0 M EH1"
     )
 
+    // Calibrated phonemes for "Amy" (/ˈeɪmi/) and "Hey Amy" using validated tokens.txt symbols.
+    private val AMY_PHONEMES = listOf(
+        "EY1 M IY0",
+        "EY1 M IY1",
+        "AA1 M IY0"
+    )
+
+    private val HEY_AMY_PHONEMES = listOf(
+        "HH EY1 EY1 M IY0",
+        "HH EY1 EY1 M IY1",
+        "HH EY0 EY1 M IY0",
+        "HH EY1 M IY0",
+        "HH EY1 M IY1",
+        "HH EY0 M IY1"
+    )
+
     // Acoustically qualified /əˈmeɪlə/, /əˈmiːlə/ + elongated "Ameilaa" (/əˈmeɪlɑː/) sequences in zh-en-3m.
     private val AMEILA_PHONEMES = listOf(
         "AH0 M EY1 L AH0",
@@ -221,6 +239,9 @@ object WakeKeywordCatalog {
                 AMEILA_PHONEMES.forEach { seq ->
                     lines += "$seq @Ameila"
                 }
+                AMY_PHONEMES.forEach { seq ->
+                    lines += "$seq @Amy"
+                }
             }
         }
         if (config.phraseMode == WakePhraseMode.HEY_AME || config.phraseMode == WakePhraseMode.BOTH) {
@@ -237,6 +258,9 @@ object WakeKeywordCatalog {
             if (config.pronunciation != WakePronunciation.CUSTOM) {
                 HEY_AMEILA_PHONEMES.forEach { seq ->
                     lines += "$seq @Hey_Ameila"
+                }
+                HEY_AMY_PHONEMES.forEach { seq ->
+                    lines += "$seq @Hey_Amy"
                 }
             }
         }

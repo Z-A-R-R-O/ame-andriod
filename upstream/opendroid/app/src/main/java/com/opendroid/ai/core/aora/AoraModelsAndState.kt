@@ -55,14 +55,18 @@ enum class AoraWakePhrase(
     AMEILA("Ameila", "@Ameila", requiresStrictVerification = false),
     AMEILAA("Ameilaa", "@Ameila", requiresStrictVerification = false),
     HEY_AME("Hey Ame", "@Hey_Ame", requiresStrictVerification = false),
-    AME("Ame", "@Ame", requiresStrictVerification = true);
+    HEY_AMY("Hey Amy", "@Hey_Amy", requiresStrictVerification = false),
+    AME("Ame", "@Ame", requiresStrictVerification = true),
+    AMY("Amy", "@Amy", requiresStrictVerification = true);
 
     companion object {
         fun fromMatchedTag(rawTag: String): AoraWakePhrase = when (rawTag.trim()) {
             "@Hey_Ameila" -> HEY_AMEILA
             "@Ameila" -> AMEILA
             "@Hey_Ame" -> HEY_AME
+            "@Hey_Amy" -> HEY_AMY
             "@Ame" -> AME
+            "@Amy" -> AMY
             else -> HEY_AMEILA
         }
     }
@@ -356,8 +360,8 @@ object AoraStrictSignalVerifier {
         )
     }
 
-    private const val STRICT_AME_MIN_RMS = 0.011f
-    private const val STRICT_AME_MIN_SNR_RATIO = 2.2f
+    private const val STRICT_AME_MIN_RMS = 0.0085f
+    private const val STRICT_AME_MIN_SNR_RATIO = 1.9f
     private const val STRICT_AME_MIN_VOICED_FRAMES = 2
 }
 

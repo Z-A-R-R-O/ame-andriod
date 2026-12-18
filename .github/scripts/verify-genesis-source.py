@@ -318,6 +318,7 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         # AME-003 PROJECT AORA (Always On Reactive Agent)
         "app/src/main/java/com/opendroid/ai/MainActivity.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraModelsAndState.kt",
+        "app/src/main/java/com/opendroid/ai/core/aora/AlwaysAliveHealthStore.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraProcessBridge.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraEdgeOverlayService.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraExperienceController.kt",
@@ -326,6 +327,7 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/res/xml/aora_voice_interaction_service.xml",
         "app/src/test/java/com/opendroid/ai/core/aora/AoraArchitectureTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/aora/AoraS24InstrumentedTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/aora/AlwaysAliveS24QualificationTest.kt",
     }
 )
 

@@ -286,15 +286,17 @@ class LocalWakeWordDetectorTest {
         val heyOnly = WakeKeywordCatalog.buildKeywordLines(
             WakeEngineConfig(phraseMode = WakePhraseMode.HEY_AME, pronunciation = WakePronunciation.AH_MEH)
         )
-        assertTrue(heyOnly.all { it.endsWith("@Hey_Ame") || it.endsWith("@Hey_Ameila") })
+        assertTrue(heyOnly.all { it.endsWith("@Hey_Ame") || it.endsWith("@Hey_Ameila") || it.endsWith("@Hey_Amy") })
         assertTrue(heyOnly.any { it.endsWith("@Hey_Ameila") })
+        assertTrue(heyOnly.any { it.endsWith("@Hey_Amy") })
         assertTrue(WakeKeywordCatalog.validateKeywordTokens(heyOnly, validTokens).isEmpty())
 
         val ameOnly = WakeKeywordCatalog.buildKeywordLines(
             WakeEngineConfig(phraseMode = WakePhraseMode.AME_ONLY, pronunciation = WakePronunciation.AH_MEH)
         )
-        assertTrue(ameOnly.all { it.endsWith("@Ame") || it.endsWith("@Ameila") })
+        assertTrue(ameOnly.all { it.endsWith("@Ame") || it.endsWith("@Ameila") || it.endsWith("@Amy") })
         assertTrue(ameOnly.any { it.endsWith("@Ameila") })
+        assertTrue(ameOnly.any { it.endsWith("@Amy") })
         assertTrue(WakeKeywordCatalog.validateKeywordTokens(ameOnly, validTokens).isEmpty())
 
         val invalid = WakeKeywordCatalog.validateKeywordTokens(

@@ -164,7 +164,7 @@ class AoraArchitectureTest {
         fakeAudio.cb?.invoke(speech, speech.size)
         assertEquals(1, wakeCount)
         val tail = detector.consumeLastWakeAudioTail()
-        assertTrue("Expected 300ms tail handoff up to 4800 samples", tail != null && tail.isNotEmpty() && tail.size <= 4800)
+        assertTrue("Expected 800ms pre-roll handoff up to 12800 samples", tail != null && tail.isNotEmpty() && tail.size <= 12800)
         detector.destroy()
     }
 
@@ -312,5 +312,64 @@ class AoraArchitectureTest {
         assertEquals(AoraState.SUSPENDED, coord.aoraSnapshot.value.state)
         coord.setAoraTempSuspended(false)
         assertEquals(AoraState.ZERO, coord.aoraSnapshot.value.state)
+    }
+
+    @Test
+    fun alwaysAliveCatalogIncludesAmyAndHeyAmyAndRollingPeakWindowSurvivesTrailingSilence() {
+        val linesBoth = com.opendroid.ai.core.voice.WakeKeywordCatalog.buildKeywordLines(
+            com.opendroid.ai.core.voice.WakeEngineConfig(
+                phraseMode = com.opendroid.ai.core.voice.WakePhraseMode.BOTH,
+                pronunciation = com.opendroid.ai.core.voice.WakePronunciation.AH_MEH
+            )
+        )
+        assertTrue(linesBoth.any { it.endsWith("@Amy") })
+        assertTrue(linesBoth.any { it.endsWith("@Hey_Amy") })
+        assertTrue(linesBoth.any { it.endsWith("@Ameila") })
+        assertTrue(linesBoth.any { it.endsWith("@Hey_Ameila") })
+        assertTrue(linesBoth.any { it.endsWith("@Ame") })
+        assertTrue(linesBoth.any { it.endsWith("@Hey_Ame") })
+
+        val fakeAudio = object : com.opendroid.ai.core.voice.WakeAudioCaptureSource {
+            var cb: ((FloatArray, Int) -> Unit)? = null
+            override fun start(sampleRateHz: Int, chunkSamples: Int, onChunk: (FloatArray, Int) -> Unit, onError: (String) -> Unit): Boolean {
+                cb = onChunk
+                return true
+            }
+            override fun stop() {}
+        }
+        val fakeKws = object : com.opendroid.ai.core.voice.KeywordSpotterEngine {
+            override val isInitialized: Boolean = true
+            override val initDurationMs: Long = 10L
+            var chunkCounter = 0
+            override fun initialize(config: com.opendroid.ai.core.voice.WakeEngineConfig) = Result.success(Unit)
+            override fun acceptAudioChunk(samples: FloatArray, sampleCount: Int, sampleRateHz: Int): String? {
+                chunkCounter += 1
+                // Match arrives on the 4th quiet trailing-blank frame AFTER 2 loud voiced frames!
+                return if (chunkCounter == 4) "@Amy" else null
+            }
+            override fun resetStream() {}
+            override fun release() {}
+        }
+        var wakes = 0
+        val detector = com.opendroid.ai.core.voice.LocalWakeWordDetector(
+            audioSource = fakeAudio,
+            kwsEngine = fakeKws,
+            hasMicPermission = { true },
+            initialConfig = com.opendroid.ai.core.voice.WakeEngineConfig(phraseMode = com.opendroid.ai.core.voice.WakePhraseMode.BOTH),
+            vadGateEnabled = true,
+            signalVerificationEnabled = true
+        )
+        detector.startListening(onWakeDetected = { wakes += 1 }, onFailure = {})
+        val loudSpeech = FloatArray(1600) { i -> 0.04f * sin(2.0 * PI * 320.0 * i / 16000.0).toFloat() }
+        val quietTail = FloatArray(1600) { 0.0005f }
+        // Feed 2 voiced frames followed by quiet trailing-blank frame (like real Sherpa trailing blanks)
+        fakeAudio.cb?.invoke(loudSpeech, loudSpeech.size)
+        fakeAudio.cb?.invoke(loudSpeech, loudSpeech.size)
+        fakeAudio.cb?.invoke(quietTail, quietTail.size)
+        fakeAudio.cb?.invoke(quietTail, quietTail.size)
+        assertEquals("Expected @Amy to pass strict check via rolling peak speech window despite trailing silence", 1, wakes)
+        assertEquals("@Amy", detector.diagnostics.value.lastDetectedPhrase)
+        assertTrue(detector.diagnostics.value.lastWakeRms > 0.02f)
+        detector.destroy()
     }
 }

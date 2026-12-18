@@ -46,10 +46,17 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import dagger.Lazy
+import com.opendroid.ai.core.aora.AlwaysAliveHealthSnapshot
+import com.opendroid.ai.core.aora.AlwaysAliveHealthStore
+import com.opendroid.ai.core.voice.AndroidWakeAudioSource
+import com.opendroid.ai.core.voice.LocalWakeWordDetector
+import com.opendroid.ai.core.voice.SherpaOnnxWakeEngine
+import com.opendroid.ai.core.voice.WakeModelIntegrityValidator
+import com.opendroid.ai.data.models.toWakeEngineConfig
 import com.opendroid.ai.data.models.ChatMessage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionState
@@ -232,6 +239,15 @@ class SettingsViewModel private constructor(
 
     private val _aoraHardwareReport = MutableStateFlow(AoraHardwareCapabilityAudit.inspect(context))
     val aoraHardwareReport: StateFlow<AoraHardwareCapabilityReport> = _aoraHardwareReport.asStateFlow()
+
+    private val _alwaysAliveHealth = MutableStateFlow(AlwaysAliveHealthStore.read(context))
+    val alwaysAliveHealth: StateFlow<AlwaysAliveHealthSnapshot> = _alwaysAliveHealth.asStateFlow()
+
+    private val _wakeTestStatus = MutableStateFlow<String?>(null)
+    val wakeTestStatus: StateFlow<String?> = _wakeTestStatus.asStateFlow()
+
+    private val _isRunningWakeTest = MutableStateFlow(false)
+    val isRunningWakeTest: StateFlow<Boolean> = _isRunningWakeTest.asStateFlow()
 
     val omniVoiceDiagnostics: String
         get() = offlineKokoroTtsPort?.omniVoiceDiagnostics().orEmpty().ifBlank { "Standby" }
@@ -1157,6 +1173,7 @@ class SettingsViewModel private constructor(
     fun refreshAoraHardwareReport() {
         val hw = AoraHardwareCapabilityAudit.inspect(context)
         _aoraHardwareReport.value = hw
+        _alwaysAliveHealth.value = AlwaysAliveHealthStore.read(context)
         val pss = AoraProcessBridge.querySentinelProcessPssMb(context)
         audioCoordinator?.updateAoraEnvironmentState(
             isDefaultAssistant = hw.isDefaultAssistant,
@@ -1165,6 +1182,116 @@ class SettingsViewModel private constructor(
             sentinelPssMb = pss
         )
         aoraExperienceController?.refreshOverlayPermission()
+    }
+
+    fun setAlwaysAliveEnabled(enabled: Boolean) {
+        val cur = _llmConfig.value
+        val nextPhraseMode = if (enabled) com.opendroid.ai.core.voice.WakePhraseMode.BOTH else cur.wakePhraseMode
+        _llmConfig.value = cur.copy(
+            showFloatingButton = !enabled,
+            aoraIsolatedSentinel = true,
+            aoraTempSuspended = false,
+            wakePhraseMode = nextPhraseMode
+        )
+        AlwaysAliveHealthStore.syncPreferences(
+            context = context,
+            alwaysAliveEnabled = enabled,
+            allowScreenOffStandby = cur.aoraAllowScreenOffStandby,
+            phraseModeName = nextPhraseMode.name,
+            sensitivityName = cur.wakeSensitivity.name,
+            pronunciationName = cur.wakePronunciation.name
+        )
+        AlwaysAliveHealthStore.recordEvent(
+            context,
+            event = if (enabled) "ALWAYS_ALIVE_ENABLED (All 6 Phrases)" else "ALWAYS_ALIVE_DISABLED",
+            clearMicError = enabled
+        )
+        if (enabled) {
+            runCatching { com.opendroid.ai.core.service.OpenDroidService.start(context) }
+        } else {
+            com.opendroid.ai.core.service.AoraSentinelService.stop(context)
+        }
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored ->
+                    copy(
+                        showFloatingButton = stored.showFloatingButton,
+                        aoraIsolatedSentinel = stored.aoraIsolatedSentinel,
+                        aoraTempSuspended = stored.aoraTempSuspended,
+                        wakePhraseMode = stored.wakePhraseMode
+                    )
+                }
+            ) { stored ->
+                stored.copy(
+                    showFloatingButton = !enabled,
+                    aoraIsolatedSentinel = true,
+                    aoraTempSuspended = false,
+                    wakePhraseMode = if (enabled) com.opendroid.ai.core.voice.WakePhraseMode.BOTH else stored.wakePhraseMode
+                )
+            }
+            refreshAoraHardwareReport()
+        }
+    }
+
+    fun runLiveWakeWordTest() {
+        if (_isRunningWakeTest.value) return
+        val micOk = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!micOk) {
+            _wakeTestStatus.value = "Blocked: grant Microphone permission to run wake test."
+            return
+        }
+        _isRunningWakeTest.value = true
+        _wakeTestStatus.value = "Initializing Sherpa-ONNX 3M KWS..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val wasSuspended = _llmConfig.value.aoraTempSuspended
+            val cfg = _llmConfig.value.toWakeEngineConfig()
+            val testDetector = LocalWakeWordDetector(
+                context = context,
+                kwsEngine = SherpaOnnxWakeEngine(context),
+                audioSource = AndroidWakeAudioSource(context),
+                initialConfig = cfg,
+                vadGateEnabled = true,
+                signalVerificationEnabled = true
+            )
+            try {
+                audioCoordinator?.setAoraTempSuspended(true, "live_wake_test")
+                delay(180L)
+                val startMs = System.currentTimeMillis()
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var failureMsg: String? = null
+                testDetector.startListening(
+                    onWakeDetected = { latch.countDown() },
+                    onFailure = { reason ->
+                        failureMsg = reason
+                        latch.countDown()
+                    }
+                )
+                val dInit = testDetector.diagnostics.value
+                if (!dInit.modelReady) {
+                    _wakeTestStatus.value = "Init failed: ${failureMsg ?: dInit.lastError ?: "model assets missing"}"
+                    return@launch
+                }
+                _wakeTestStatus.value = "Listening 6s (init=${dInit.initTimeMs}ms) — say Hey Ameila, Ameila, Ame, Hey Ame, Amy, or Hey Amy..."
+                val triggered = latch.await(6, java.util.concurrent.TimeUnit.SECONDS)
+                val dEnd = testDetector.diagnostics.value
+                val mEnd = testDetector.currentAoraMetrics()
+                _wakeTestStatus.value = when {
+                    failureMsg != null -> "Mic capture failed: $failureMsg"
+                    triggered && !dEnd.lastDetectedPhrase.isNullOrBlank() -> {
+                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        "Triggered ${dEnd.lastDetectedPhrase} in ${elapsed}ms (RMS=${"%.4f".format(dEnd.lastWakeRms)}, SNR=${"%.2f".format(dEnd.lastWakeSnrRatio)})"
+                    }
+                    else -> "Model & mic ready (${mEnd.totalFramesCaptured} frames, VAD skip ${mEnd.vadSilenceSkipPercent}%) — no wake phrase heard in 6s."
+                }
+            } finally {
+                testDetector.destroy()
+                audioCoordinator?.setAoraTempSuspended(wasSuspended, "live_wake_test_done")
+                _isRunningWakeTest.value = false
+                refreshAoraHardwareReport()
+            }
+        }
     }
 
     fun updateAoraEdgeConfig(config: AoraEdgeConfig) {

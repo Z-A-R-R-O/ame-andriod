@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.opendroid.ai.MainActivity
 import com.opendroid.ai.R
+import com.opendroid.ai.core.aora.AlwaysAliveHealthStore
 import com.opendroid.ai.core.aora.AoraProcessBridge
 import com.opendroid.ai.core.voice.AndroidWakeAudioSource
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
@@ -25,11 +26,13 @@ import com.opendroid.ai.core.voice.WakeEngineConfig
 import com.opendroid.ai.core.voice.WakePhraseMode
 import com.opendroid.ai.core.voice.WakePronunciation
 import com.opendroid.ai.core.voice.WakeSensitivity
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -48,8 +51,11 @@ class AoraSentinelService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var detector: LocalWakeWordDetector? = null
     private var metricsCollectorJob: Job? = null
+    private var recoveryJob: Job? = null
+    private var recoveryAttempt = 0
     private var lastTelemetryPushMs: Long = 0L
     private var currentConfig: WakeEngineConfig = WakeEngineConfig()
+    private var currentSpeakerGuard: Boolean = false
     private var foregroundStarted = false
     private var standbyActive = false
 
@@ -61,12 +67,16 @@ class AoraSentinelService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_SENTINEL -> {
+                recoveryJob?.cancel()
                 stopSentinelStandby()
+                AlwaysAliveHealthStore.recordEvent(this, "SENTINEL_STOPPED_BY_OWNER", clearMicError = true)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_SUSPEND_NOTIFICATION -> {
+                recoveryJob?.cancel()
                 stopSentinelStandby()
+                AlwaysAliveHealthStore.recordEvent(this, "SENTINEL_PAUSED_BY_NOTIFICATION")
                 sendBroadcast(
                     Intent(AoraProcessBridge.ACTION_SENTINEL_SUSPEND_REQUEST).setPackage(packageName)
                 )
@@ -74,7 +84,9 @@ class AoraSentinelService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_MIC_OFF_NOTIFICATION -> {
+                recoveryJob?.cancel()
                 stopSentinelStandby()
+                AlwaysAliveHealthStore.recordEvent(this, "MIC_OFF_BY_NOTIFICATION")
                 sendBroadcast(
                     Intent(AoraProcessBridge.ACTION_SENTINEL_MIC_OFF_REQUEST).setPackage(packageName)
                 )
@@ -82,45 +94,57 @@ class AoraSentinelService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAUSE_SENTINEL -> {
+                recoveryJob?.cancel()
                 stopSentinelStandby()
                 return START_NOT_STICKY
             }
             else -> {
+                val persisted = AlwaysAliveHealthStore.read(this)
+                if (intent == null && !persisted.alwaysAliveEnabled) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val micGranted = ContextCompat.checkSelfPermission(
                     this,
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 if (!micGranted) {
+                    AlwaysAliveHealthStore.recordEvent(this, "MIC_PERMISSION_MISSING", micError = "RECORD_AUDIO denied")
                     pushTelemetry(running = false)
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
                 if (!ensureForeground()) {
+                    AlwaysAliveHealthStore.recordEvent(this, "FGS_MIC_START_BLOCKED", micError = "Unable to enter microphone foreground")
                     pushTelemetry(running = false)
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
-                val phraseModeName = intent?.getStringExtra(EXTRA_PHRASE_MODE)
-                val pronName = intent?.getStringExtra(EXTRA_PRONUNCIATION)
-                val sensName = intent?.getStringExtra(EXTRA_SENSITIVITY)
+                val phraseModeName = intent?.getStringExtra(EXTRA_PHRASE_MODE) ?: persisted.phraseModeName
+                val pronName = intent?.getStringExtra(EXTRA_PRONUNCIATION) ?: persisted.pronunciationName
+                val sensName = intent?.getStringExtra(EXTRA_SENSITIVITY) ?: persisted.sensitivityName
                 val customPhonemes = intent?.getStringExtra(EXTRA_CUSTOM_PHONEMES).orEmpty()
                 val cooldownMs = intent?.getLongExtra(EXTRA_COOLDOWN_MS, WakeEngineConfig.DEFAULT_COOLDOWN_MS)
                     ?: WakeEngineConfig.DEFAULT_COOLDOWN_MS
 
                 val nextConfig = WakeEngineConfig(
-                    phraseMode = phraseModeName?.let { runCatching { WakePhraseMode.valueOf(it) }.getOrNull() }
+                    phraseMode = runCatching { WakePhraseMode.valueOf(phraseModeName) }.getOrNull()
                         ?: currentConfig.phraseMode,
-                    pronunciation = pronName?.let { runCatching { WakePronunciation.valueOf(it) }.getOrNull() }
+                    pronunciation = runCatching { WakePronunciation.valueOf(pronName) }.getOrNull()
                         ?: currentConfig.pronunciation,
                     customPhonemes = customPhonemes,
-                    sensitivity = sensName?.let { runCatching { WakeSensitivity.valueOf(it) }.getOrNull() }
+                    sensitivity = runCatching { WakeSensitivity.valueOf(sensName) }.getOrNull()
                         ?: currentConfig.sensitivity,
                     cooldownMs = cooldownMs
                 )
                 val speakerGuard = intent?.getBooleanExtra(EXTRA_SPEAKER_GUARD, false) ?: false
                 currentConfig = nextConfig
+                currentSpeakerGuard = speakerGuard
+                if (intent == null) {
+                    AlwaysAliveHealthStore.recordEvent(this, "STICKY_PROCESS_RESTART", incrementRecovery = true)
+                }
                 startOrUpdateStandby(nextConfig, speakerGuard)
                 return START_STICKY
             }
@@ -129,8 +153,18 @@ class AoraSentinelService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val persisted = AlwaysAliveHealthStore.read(this)
+        if (persisted.alwaysAliveEnabled) {
+            AlwaysAliveHealthStore.recordEvent(this, "TASK_REMOVED_SENTINEL_PERSISTED", incrementRecovery = true)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        recoveryJob?.cancel()
         stopSentinelStandby()
+        AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
         detector?.destroy()
         detector = null
         scope.cancel()
@@ -175,31 +209,86 @@ class AoraSentinelService : Service() {
         wakeDetector.updateConfig(config)
         wakeDetector.updateSpeakerGuard(speakerGuard, profile = null)
         if (!standbyActive) {
+            recoveryJob?.cancel()
             standbyActive = true
+            AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = true)
             wakeDetector.startListening(
-                onWakeDetected = { handleWakeFromSentinel(wakeDetector) },
+                onWakeDetected = {
+                    recoveryAttempt = 0
+                    handleWakeFromSentinel(wakeDetector)
+                },
                 onFailure = { reason ->
                     Log.w(TAG, "Sentinel wake failure: $reason")
                     standbyActive = false
+                    AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
+                    AlwaysAliveHealthStore.recordEvent(
+                        this,
+                        event = "MIC_FAILURE: $reason",
+                        micError = reason
+                    )
                     pushTelemetry(running = false)
+                    if (!reason.contains("permission", ignoreCase = true) && recoveryAttempt < 5) {
+                        scheduleMicRecovery()
+                    }
                 }
             )
             pushTelemetry(running = true)
         }
     }
 
+    private fun scheduleMicRecovery() {
+        recoveryJob?.cancel()
+        val delays = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L)
+        val waitMs = delays[recoveryAttempt.coerceIn(0, delays.lastIndex)]
+        recoveryAttempt += 1
+        recoveryJob = scope.launch {
+            delay(waitMs)
+            val micOk = ContextCompat.checkSelfPermission(
+                this@AoraSentinelService,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (micOk && AlwaysAliveHealthStore.read(this@AoraSentinelService).alwaysAliveEnabled && !standbyActive) {
+                AlwaysAliveHealthStore.recordEvent(
+                    this@AoraSentinelService,
+                    event = "MIC_RECOVERY_ATTEMPT #$recoveryAttempt (${waitMs}ms)",
+                    incrementRecovery = true,
+                    clearMicError = true
+                )
+                startOrUpdateStandby(currentConfig, currentSpeakerGuard)
+            }
+        }
+    }
+
     private fun stopSentinelStandby() {
         standbyActive = false
+        AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
         detector?.stopListening()
         pushTelemetry(running = false)
     }
 
     private fun handleWakeFromSentinel(wakeDetector: LocalWakeWordDetector) {
         standbyActive = false
-        val matchedPhrase = wakeDetector.diagnostics.value.lastDetectedPhrase ?: "@Hey_Ameila"
+        val diag = wakeDetector.diagnostics.value
+        val matchedPhrase = diag.lastDetectedPhrase ?: "@Hey_Ameila"
+        AlwaysAliveHealthStore.recordActivation(
+            context = this,
+            phrase = matchedPhrase,
+            rms = diag.lastWakeRms,
+            snrRatio = diag.lastWakeSnrRatio
+        )
+        AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
         val tail = wakeDetector.consumeLastWakeAudioTail()
         wakeDetector.stopListening()
         pushTelemetry(running = false)
+
+        // Acquire brief partial WakeLock so Exynos SoC finishes IPC + OpenDroidService wakeup reliably when screen is off
+        val pm = getSystemService(PowerManager::class.java)
+        val handoffWakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ame:sentinel_handoff")?.apply {
+                setReferenceCounted(false)
+                acquire(3_000L)
+            }
+        }.getOrNull()
 
         val triggerIntent = Intent(this, OpenDroidService::class.java).apply {
             action = AoraProcessBridge.ACTION_SENTINEL_WAKE
@@ -212,6 +301,11 @@ class AoraSentinelService : Service() {
             ContextCompat.startForegroundService(this, triggerIntent)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed handing wake from :aora to OpenDroidService", t)
+            AlwaysAliveHealthStore.recordEvent(this, "WAKE_HANDOFF_FAILED: ${t.message}", micError = t.message)
+        } finally {
+            runCatching {
+                if (handoffWakeLock?.isHeld == true) handoffWakeLock.release()
+            }
         }
     }
 

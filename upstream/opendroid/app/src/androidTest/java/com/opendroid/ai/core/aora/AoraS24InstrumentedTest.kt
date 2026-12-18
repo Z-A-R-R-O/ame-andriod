@@ -95,8 +95,10 @@ class AoraS24InstrumentedTest {
         basePosClips["hey_ame_v0"] = readWav16k(testAssets.open("wake_eval/v0_pos_hey_ah_meh.wav").readBytes())
         basePosClips["hey_ame_v1"] = readWav16k(testAssets.open("wake_eval/v1_pos_hey_ah_meh.wav").readBytes())
         basePosClips["ame_v1"] = readWav16k(testAssets.open("wake_eval/v1_pos_ah_meh_1.wav").readBytes())
+        basePosClips["amy_v0"] = readWav16k(testAssets.open("wake_eval/v0_neg_amy.wav").readBytes())
+        basePosClips["hey_amy_v1"] = readWav16k(testAssets.open("wake_eval/v1_neg_hey_amy.wav").readBytes())
 
-        // Synthesize genuine Android TTS PCM references for elongated/Ameila variants
+        // Synthesize genuine Android TTS PCM references for all 6 active phrases + elongated variants
         val synthesizedRefs = synthesizePhrasesViaAndroidTts(
             targetContext,
             mapOf(
@@ -105,7 +107,9 @@ class AoraS24InstrumentedTest {
                 "ameila" to "Ameila",
                 "ameilaa" to "Ameilaa",
                 "hey_ame" to "Hey Ah-meh",
-                "ame" to "Ah-meh"
+                "ame" to "Ah-meh",
+                "hey_amy" to "Hey Amy",
+                "amy" to "Amy"
             )
         )
 
@@ -156,10 +160,8 @@ class AoraS24InstrumentedTest {
             }
         }
 
-        // Verify negative corpus + real ANGELIC own-voice WAVs on S24 cause 0 false triggers!
+        // Verify non-wake conversational corpus + real ANGELIC own-voice WAVs on S24 cause 0 false triggers!
         val negAssets = listOf(
-            "wake_eval/v0_neg_amy.wav",
-            "wake_eval/v1_neg_hey_amy.wav",
             "wake_eval/v1_neg_conversation.wav"
         )
         var negFalseTriggers = 0

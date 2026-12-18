@@ -281,12 +281,45 @@ class OpenDroidService : Service() {
         super.onDestroy()
         unregisterPowerAndLockReceiver()
         unregisterAoraTelemetryReceiver()
-        AoraSentinelService.stop(this)
+        val keepSentinelAlive = com.opendroid.ai.core.aora.AlwaysAliveHealthStore.read(this).alwaysAliveEnabled &&
+            !audioSessionCoordinator.snapshot.value.emergencyStopped &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!keepSentinelAlive) {
+            AoraSentinelService.stop(this)
+        } else {
+            com.opendroid.ai.core.aora.AlwaysAliveHealthStore.recordEvent(
+                this,
+                "MAIN_SERVICE_DESTROYED_SENTINEL_KEPT_ALIVE",
+                incrementRecovery = true
+            )
+        }
         runCatching { stopService(Intent(this, com.opendroid.ai.core.aora.AoraEdgeOverlayService::class.java)) }
         serviceScope.cancel()
         audioSessionCoordinator.onServiceDestroyed()
         if (!foregroundStarted) return
         mcpServer.stop()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val persisted = com.opendroid.ai.core.aora.AlwaysAliveHealthStore.read(this)
+        val micOk = androidx.core.content.ContextCompat.checkSelfPermission(
+            this, android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (persisted.alwaysAliveEnabled && micOk && !audioSessionCoordinator.snapshot.value.emergencyStopped) {
+            com.opendroid.ai.core.aora.AlwaysAliveHealthStore.recordEvent(
+                this,
+                "APP_SWIPED_RECENTS_SENTINEL_REARMED",
+                incrementRecovery = true
+            )
+            AoraSentinelService.startOrConfigure(
+                context = this,
+                config = latestConfig.toWakeEngineConfig(),
+                speakerGuard = latestConfig.aoraSpeakerGuardEnabled
+            )
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun syncAoraEnvironmentAndSentinel(
@@ -305,7 +338,17 @@ class OpenDroidService : Service() {
         val useIsolated = config.aoraIsolatedSentinel
         audioSessionCoordinator.setExternalSentinelHandlesStandby(useIsolated)
 
-        val standbyAllowed = !config.showFloatingButton &&
+        val wakeEnabled = !config.showFloatingButton
+        com.opendroid.ai.core.aora.AlwaysAliveHealthStore.syncPreferences(
+            context = this,
+            alwaysAliveEnabled = wakeEnabled && !config.aoraTempSuspended,
+            allowScreenOffStandby = config.aoraAllowScreenOffStandby,
+            phraseModeName = config.wakePhraseMode.name,
+            sensitivityName = config.wakeSensitivity.name,
+            pronunciationName = config.wakePronunciation.name
+        )
+
+        val standbyAllowed = wakeEnabled &&
             !config.aoraTempSuspended &&
             !audioSessionCoordinator.snapshot.value.emergencyStopped &&
             hw.micPermissionGranted &&

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
@@ -121,7 +122,8 @@ enum class SettingsCategory(
     val icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
     IDENTITY("Ameila & Personality", "Zarro-first behavior & warm voice greeting", Icons.Default.AutoAwesome),
-    VOICE("Voice & Wake Detection", "Offline \"Hey Ameila\" / \"Hey AME\", speech & TTS", Icons.Default.GraphicEq),
+    ALWAYS_ALIVE("Always Alive", "Background wake health, permissions, test & recovery", Icons.Default.Mic),
+    VOICE("Voice & Wake Detection", "Offline \"Hey Ameila\" / \"Amy\" / \"Ame\", speech & TTS", Icons.Default.GraphicEq),
     EDGE("EDGE", "Edge handle, vertical/horizontal position & panel", Icons.Default.Tune),
     AI_PROVIDERS("AI Providers", "Cloud models, Ollama, Copilot & encrypted keys", Icons.Default.Psychology),
     LOCAL_MODELS("Local Models", "Offline Whisper speech models & on-device LLMs", Icons.Default.Download),
@@ -390,6 +392,7 @@ fun SettingsScreen(
                 items(SettingsCategory.entries) { category ->
                     val badge = when (category) {
                         SettingsCategory.IDENTITY -> "Zarro First"
+                        SettingsCategory.ALWAYS_ALIVE -> if (!config.showFloatingButton && !config.aoraTempSuspended) "Active" else "Standby Off"
                         SettingsCategory.VOICE -> if (!config.showFloatingButton) "Wake On" else "Wake Off"
                         SettingsCategory.EDGE -> if (config.aoraEdgeConfig.enabled) "${config.aoraEdgeConfig.side.label} · ${config.aoraEdgeConfig.verticalBiasPct}%" else "Off"
                         SettingsCategory.AI_PROVIDERS -> config.activeProvider
@@ -444,6 +447,156 @@ fun SettingsScreen(
                                 contentDescription = "Open ${category.title}",
                                 tint = TextSecondary
                             )
+                        }
+                    }
+                }
+            }
+
+            if (selectedCategory == SettingsCategory.ALWAYS_ALIVE) {
+                item {
+                    val ctx = LocalContext.current
+                    val aoraSnap by viewModel.aoraSnapshot.collectAsState()
+                    val aoraHw by viewModel.aoraHardwareReport.collectAsState()
+                    val aoraExp by viewModel.aoraExperience.collectAsState()
+                    val aaHealth by viewModel.alwaysAliveHealth.collectAsState()
+                    val wakeTestStatus by viewModel.wakeTestStatus.collectAsState()
+                    val isTestingWake by viewModel.isRunningWakeTest.collectAsState()
+                    val alwaysOn = !config.showFloatingButton
+
+                    LaunchedEffect(selectedCategory) {
+                        viewModel.refreshAoraHardwareReport()
+                    }
+
+                    AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
+                        Text(
+                            text = "Always Alive Background Presence",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Isolated `:aora` offline Sherpa-ONNX 3M sentinel listening for Ameila, Hey Ameila, Ame, Hey Ame, Amy, and Hey Amy without holding Whisper, Gemma, or OmniVoice in standby RAM.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        AmeSwitchRow(
+                            title = "Always Alive Standby (All 6 Phrases)",
+                            subtitle = "Keeps `:aora` microphone sentinel active in background & after closing main UI.",
+                            checked = alwaysOn,
+                            onCheckedChange = { viewModel.setAlwaysAliveEnabled(it) }
+                        )
+                        AmeSwitchRow(
+                            title = "Screen-Off Wake Listening",
+                            subtitle = "Continues compliant microphone foreground wake when screen locks (lockscreen still blocks private actions).",
+                            checked = config.aoraAllowScreenOffStandby,
+                            onCheckedChange = { viewModel.updateAoraAllowScreenOffStandby(it) }
+                        )
+                        AmeSwitchRow(
+                            title = "Temporarily Pause Standby",
+                            subtitle = "Mutes background wake capture cleanly until unpaused.",
+                            checked = config.aoraTempSuspended,
+                            onCheckedChange = { viewModel.updateAoraTempSuspended(it) }
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = BorderColor)
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text("Service & Microphone Health", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AccentCyan)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Sentinel State: ${aoraSnap.state.label} · Isolated Process Active: ${aaHealth.sentinelStandbyActive || aoraSnap.isolatedSentinelRunning}" +
+                                (aoraSnap.metrics.sentinelProcessPssMb?.let { String.format(Locale.US, " (%.1f MB PSS)", it) } ?: " (not running)"),
+                            fontSize = 11.sp, color = TextPrimary
+                        )
+                        Text(
+                            text = "Mic Permission: ${if (aoraHw.micPermissionGranted) "Granted" else "MISSING"} · Notifications: ${if (aoraHw.notificationPermissionGranted) "Granted" else "Missing"} · VAD Skip: ${aoraSnap.metrics.vadSilenceSkipPercent}%",
+                            fontSize = 11.sp, color = TextSecondary
+                        )
+                        Text(
+                            text = "Battery: ${aoraHw.batteryPct ?: -1}%${if (aoraHw.charging) " (Charging)" else ""} · Battery Saver: ${if (aoraHw.powerSaveActive) "ON" else "Off"} · Unrestricted Battery: ${if (aoraHw.ignoringBatteryOptimizations) "YES" else "NO"}",
+                            fontSize = 11.sp, color = TextSecondary
+                        )
+                        Text(
+                            text = "Display Over Apps (EDGE): ${if (aoraExp.overlayPermitted) "Granted" else "Missing"} · Default Assistant: ${if (aoraHw.isDefaultAssistant) "Active" else "Not set"}",
+                            fontSize = 11.sp, color = TextSecondary
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { viewModel.runLiveWakeWordTest() },
+                                enabled = !isTestingWake,
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, BorderColor)
+                            ) {
+                                Text(if (isTestingWake) "Listening (6s)..." else "Test Wake Word", fontSize = 11.sp, color = AccentCyan)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.refreshAoraHardwareReport() },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, BorderColor)
+                            ) {
+                                Text("Refresh Health", fontSize = 11.sp, color = TextPrimary)
+                            }
+                        }
+                        wakeTestStatus?.let { status ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(status, fontSize = 11.sp, color = AccentCyan)
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { ctx.startActivity(AoraHardwareCapabilityAudit.buildBatteryOptimizationSettingsIntent()) }
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, BorderColor)
+                            ) {
+                                Text("Battery Exempt", fontSize = 11.sp, color = TextPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { ctx.startActivity(AoraHardwareCapabilityAudit.buildRequestAssistantRoleIntent(ctx)) }
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, BorderColor)
+                            ) {
+                                Text("Assistant Role", fontSize = 11.sp, color = TextPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { ctx.startActivity(AoraHardwareCapabilityAudit.buildOverlayPermissionIntent(ctx)) }
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, BorderColor)
+                            ) {
+                                Text("Overlay Perm", fontSize = 11.sp, color = TextPrimary)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = BorderColor)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val lastWakeStr = if (aaHealth.lastWakeEpochMs > 0L) {
+                            "${aaHealth.lastWakePhrase} (total=${aaHealth.totalActivations}, rms=${"%.4f".format(aaHealth.lastWakeRms)}, snr=${"%.2f".format(aaHealth.lastWakeSnrRatio)})"
+                        } else {
+                            "No recorded activations yet"
+                        }
+                        Text("Last Activation: $lastWakeStr", fontSize = 11.sp, color = TextPrimary)
+                        Text("Recoveries: ${aaHealth.recoveryCount}${aaHealth.lastMicError?.let { " · Last mic err: $it" } ?: ""}", fontSize = 11.sp, color = TextSecondary)
+                        aaHealth.lastBootRecoveryNote?.let { bootNote ->
+                            Text("Boot Note: $bootNote", fontSize = 10.sp, color = TextSecondary)
+                        }
+                        if (aaHealth.recoveryHistory.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text("Recent Recovery & Wake Log:", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = TextSecondary)
+                            aaHealth.recoveryHistory.takeLast(6).reversed().forEach { entry ->
+                                Text("• $entry", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = TextSecondary)
+                            }
                         }
                     }
                 }
@@ -3328,7 +3481,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 Text(
-                                    text = "Supports: Hey Ameila, Hey Ameilaa, Ameila, Ameilaa, Hey Ame, Ame (strict check on standalone 'Ame').",
+                                    text = "Supports: Ameila, Hey Ameila, Ame, Hey Ame, Amy, and Hey Amy (strict acoustic check on standalone Ame/Amy).",
                                     fontSize = 11.sp,
                                     color = TextSecondary,
                                     modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)

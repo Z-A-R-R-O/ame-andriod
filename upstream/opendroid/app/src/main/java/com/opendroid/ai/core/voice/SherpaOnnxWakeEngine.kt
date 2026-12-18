@@ -82,7 +82,7 @@ class SherpaOnnxWakeEngine(
                 keywordsFile = "$baseDir/${WakeModelSpec.KEYWORDS_ASSET}",
                 keywordsScore = config.sensitivity.keywordsScore,
                 keywordsThreshold = config.sensitivity.keywordsThreshold,
-                numTrailingBlanks = 2
+                numTrailingBlanks = 1
             )
 
             val createdSpotter = KeywordSpotter(assetManager, kwsConfig)
