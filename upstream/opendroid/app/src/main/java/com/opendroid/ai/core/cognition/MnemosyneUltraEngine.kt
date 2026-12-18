@@ -623,6 +623,34 @@ class MnemosyneUltraEngine @Inject constructor(
         )
     }
 
+    /** Restores exported MNEMOSYNE records into Room (FTS4 + embeddings), preserving existing unrelated IDs. */
+    suspend fun restoreExportJson(payload: String): Int {
+        val env = json.decodeFromString(MnemosyneExportEnvelope.serializer(), payload)
+        if (env.records.isEmpty()) return 0
+        val entities = env.records.map { rec ->
+            val vec = LocalSemanticEmbedder.embedInt8("${rec.logicalKey} ${rec.content}")
+            MnemosyneMemoryEntity(
+                id = rec.id,
+                category = rec.category,
+                logicalKey = rec.logicalKey,
+                content = rec.content,
+                entitiesCsv = rec.entitiesCsv,
+                projectTag = rec.projectTag,
+                provenance = rec.provenance,
+                confidence = if (rec.provenance == MemoryProvenance.OWNER_CORRECTION.name) 1.0f else 0.9f,
+                accessScope = rec.accessScope,
+                embeddingInt8 = vec,
+                createdAtMs = rec.createdAtMs,
+                updatedAtMs = rec.updatedAtMs,
+                validFromMs = rec.createdAtMs,
+                isCurrentValid = rec.isCurrentValid
+            )
+        }
+        dao.upsertBatchIndexed(entities)
+        invalidateWarmIndex()
+        return entities.size
+    }
+
     /**
      * Automatically persists durable explicit preferences, corrections, project decisions, or
      * commitments detected directly in Zarro's messages (Section 05 Memory Learning -> immediate effect).

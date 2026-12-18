@@ -199,11 +199,19 @@ class AoraEdgeOverlayService : Service() {
                     }
                 }
             }
-            panelStateLabel?.text = state.activity.label
+            panelStateLabel?.text = state.activeLearningLabel
+                .takeIf { it.isNotBlank() }
+                ?.uppercase(java.util.Locale.US)
+                ?: state.activity.label
             val tasksCount = state.tasks.size
             panelTasksLabel?.apply {
-                visibility = if (tasksCount > 0) View.VISIBLE else View.GONE
-                text = if (tasksCount == 1) "1 ACTIVE TASK" else "$tasksCount ACTIVE TASKS"
+                val learningHint = state.activeLearningDetail.takeIf { it.isNotBlank() }?.take(38)
+                visibility = if (tasksCount > 0 || learningHint != null) View.VISIBLE else View.GONE
+                text = when {
+                    learningHint != null -> learningHint
+                    tasksCount == 1 -> "1 ACTIVE TASK"
+                    else -> "$tasksCount ACTIVE TASKS"
+                }
             }
             val showMascot = shouldShowPanel && cfg.liveMascot
             panelCanvasView?.setRenderActive(showMascot, assetStore, lovqController)

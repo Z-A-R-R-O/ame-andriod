@@ -69,6 +69,22 @@ class LiteRTLMProvider @Inject constructor(
     var lastInitializeDurationMs: Long = 0L
         private set
 
+    @Volatile
+    var lastShaderCacheDirPath: String = ""
+        private set
+
+    fun persistentShaderCacheDir(specId: String): File {
+        val base = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
+        return File(base, "litert_shader_cache/${specId.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+            .apply { mkdirs() }
+    }
+
+    fun shaderCacheStats(specId: String): Pair<Int, Long> {
+        val dir = persistentShaderCacheDir(specId)
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        return files.size to files.sumOf { it.length() }
+    }
+
     init {
         configScope.launch {
             settingsRepository.llmConfig.collect { cfg ->
@@ -413,12 +429,14 @@ class LiteRTLMProvider @Inject constructor(
         } else {
             LiteRtCompatibility.backendPreference
         }
+        val shaderCacheDir = persistentShaderCacheDir(spec.id)
+        lastShaderCacheDirPath = shaderCacheDir.absolutePath
         for (backend in backends) {
             val config = EngineConfig(
                 modelPath = modelPath,
                 backend = backend(),
                 maxNumTokens = spec.contextWindow,
-                cacheDir = context.cacheDir.absolutePath
+                cacheDir = shaderCacheDir.absolutePath
             )
             var candidate: Engine? = null
             val tOpen = System.currentTimeMillis()

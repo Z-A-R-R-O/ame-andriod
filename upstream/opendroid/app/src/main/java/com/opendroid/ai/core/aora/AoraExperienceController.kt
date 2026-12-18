@@ -3,6 +3,8 @@ package com.opendroid.ai.core.aora
 import android.content.Context
 import com.opendroid.ai.core.agent.AgentLoop
 import com.opendroid.ai.core.agent.AgentState
+import com.opendroid.ai.core.cognition.EvolutionEdgeKind
+import com.opendroid.ai.core.cognition.EvolutionEngine
 import com.opendroid.ai.core.lovq.LovqSharedController
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.core.voice.AudioSessionSnapshot
@@ -36,7 +38,8 @@ class AoraExperienceController @Inject constructor(
     private val agentLoop: AgentLoop,
     private val settingsRepository: SettingsRepository,
     private val conversationRepository: ConversationRepository,
-    private val lovqController: LovqSharedController
+    private val lovqController: LovqSharedController,
+    private val evolutionEngine: EvolutionEngine
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -97,6 +100,39 @@ class AoraExperienceController @Inject constructor(
         scope.launch {
             agentLoop.agentState.collect { st ->
                 handleAgentState(st)
+            }
+        }
+        scope.launch {
+            evolutionEngine.snapshot.collect { evo ->
+                rebuildSnapshot(
+                    pendingClarificationCount = evo.openCuriosityGaps,
+                    activeMentorSessions = evo.activeMentorSessions
+                )
+            }
+        }
+        scope.launch {
+            evolutionEngine.edgeEvents.collect { evt ->
+                if (evt.kind == EvolutionEdgeKind.COMPLETE) {
+                    val cleaned = _experience.value.tasks.filterNot { it.id.startsWith("evo_") }
+                    rebuildSnapshot(
+                        tasks = cleaned,
+                        activeLearningLabel = "",
+                        activeLearningDetail = ""
+                    )
+                    triggerTransientOutcome(EdgeActivityLighting.COMPLETE)
+                } else {
+                    val taskId = "evo_${evt.kind.name.lowercase(java.util.Locale.US)}"
+                    val cleaned = _experience.value.tasks.filterNot { it.id == taskId } + AoraTaskSnapshot(
+                        id = taskId,
+                        label = evt.label.take(32),
+                        startedAtMs = evt.timestampMs
+                    )
+                    rebuildSnapshot(
+                        tasks = cleaned,
+                        activeLearningLabel = evt.label,
+                        activeLearningDetail = evt.detail
+                    )
+                }
             }
         }
     }
@@ -281,7 +317,11 @@ class AoraExperienceController @Inject constructor(
         overlayPermitted: Boolean = _experience.value.overlayPermitted,
         dndQuietActive: Boolean = _experience.value.dndQuietActive,
         powerSaveActive: Boolean = _experience.value.powerSaveActive,
-        edgeConfig: AoraEdgeConfig = _experience.value.edgeConfig
+        edgeConfig: AoraEdgeConfig = _experience.value.edgeConfig,
+        activeLearningLabel: String = _experience.value.activeLearningLabel,
+        activeLearningDetail: String = _experience.value.activeLearningDetail,
+        pendingClarificationCount: Int = _experience.value.pendingClarificationCount,
+        activeMentorSessions: Int = _experience.value.activeMentorSessions
     ) {
         val nextActivity = AoraExperienceReducer.reduceActivity(
             voice = voice,
@@ -308,7 +348,11 @@ class AoraExperienceController @Inject constructor(
             dndQuietActive = dndQuietActive,
             powerSaveActive = powerSaveActive,
             edgeConfig = edgeConfig,
-            sessionId = voice.activeSessionId
+            sessionId = voice.activeSessionId,
+            activeLearningLabel = activeLearningLabel,
+            activeLearningDetail = activeLearningDetail,
+            pendingClarificationCount = pendingClarificationCount,
+            activeMentorSessions = activeMentorSessions
         )
     }
 }

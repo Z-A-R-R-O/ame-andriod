@@ -267,7 +267,7 @@ class OpenDroidDatabaseMigrationTest {
         val database = DatabaseModule.provideDatabase(context)
         try {
             val db = database.openHelper.writableDatabase
-            assertEquals(12, db.version)
+            assertEquals(13, db.version)
             db.query("SELECT `text`, `sessionId` FROM conversations WHERE `id` = 'msg-1'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("hello", cursor.getString(0))
@@ -295,6 +295,45 @@ class OpenDroidDatabaseMigrationTest {
         }
         migrated.query("SELECT name FROM sqlite_master WHERE type='table' AND name='mnemosyne_summaries'").use { cursor ->
             assertTrue(cursor.moveToFirst())
+        }
+    }
+
+    @Test
+    fun `migration 12 to 13 creates all evolution tables and preserves mnemosyne memories`() {
+        helper.createDatabase(databasePath, 12).use { db ->
+            db.execSQL(
+                """
+                INSERT INTO mnemosyne_memories (
+                    `id`, `category`, `logicalKey`, `content`, `entitiesCsv`, `projectTag`,
+                    `provenance`, `confidence`, `accessScope`, `createdAtMs`, `updatedAtMs`,
+                    `validFromMs`, `validUntilMs`, `dueAtMs`, `isCurrentValid`, `supersededById`,
+                    `embeddingInt8`, `sessionId`
+                ) VALUES (
+                    'm-12', 'SEMANTIC', 'owner:name', 'Zarro prefers concise updates', '', NULL,
+                    'OWNER_CONFIRMED', 1.0, 'LOCAL_ONLY_NEVER_CLOUD', 100, 100,
+                    100, NULL, NULL, 1, NULL, X'010203', 's1'
+                )
+                """.trimIndent()
+            )
+        }
+        val migrated = helper.runMigrationsAndValidate(databasePath, 13, true, OpenDroidDatabase.MIGRATION_12_13)
+        listOf(
+            "evolution_curiosity_gaps",
+            "evolution_mentor_sessions",
+            "evolution_codex_skills",
+            "evolution_codex_revisions",
+            "evolution_traces",
+            "evolution_scholar_findings",
+            "evolution_ascension_candidates",
+            "evolution_neural_gates"
+        ).forEach { table ->
+            migrated.query("SELECT name FROM sqlite_master WHERE type='table' AND name='$table'").use { cursor ->
+                assertTrue("Missing table $table", cursor.moveToFirst())
+            }
+        }
+        migrated.query("SELECT content FROM mnemosyne_memories WHERE id = 'm-12'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Zarro prefers concise updates", cursor.getString(0))
         }
     }
 

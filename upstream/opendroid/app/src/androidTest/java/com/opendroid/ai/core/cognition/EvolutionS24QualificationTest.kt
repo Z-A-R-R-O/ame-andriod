@@ -67,7 +67,7 @@ class EvolutionS24QualificationTest {
             preferredReplyHint = "ZNX99 is Zarro's Exynos Xclipse neural rig!"
         )
         assertTrue("Expected MENTOR teaching persisted", taught)
-        val reopenedGap = evo.fileStore.loadGaps().firstOrNull { it.id == gap?.id }
+        val reopenedGap = evo.listCuriosityGaps().firstOrNull { it.id == gap?.id }
         assertEquals(GapStatus.RESOLVED_BY_MENTOR, reopenedGap?.status)
 
         // 3. CODEX learns procedural skill in Room + file ledger and survives re-read

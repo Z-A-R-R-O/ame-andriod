@@ -6,6 +6,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.opendroid.ai.data.db.dao.ChatSessionDao
 import com.opendroid.ai.data.db.dao.ConversationDao
+import com.opendroid.ai.data.db.dao.EvolutionDao
 import com.opendroid.ai.data.db.dao.MacroDao
 import com.opendroid.ai.data.db.dao.MemoryDao
 import com.opendroid.ai.data.db.dao.MnemosyneDao
@@ -15,6 +16,14 @@ import com.opendroid.ai.data.db.entities.ChatSessionEntity
 import com.opendroid.ai.data.db.entities.ConversationEntity
 import com.opendroid.ai.data.db.entities.MacroEntity
 import com.opendroid.ai.data.db.entities.MemoryEntity
+import com.opendroid.ai.data.db.entities.EvolutionAscensionCandidateEntity
+import com.opendroid.ai.data.db.entities.EvolutionCodexRevisionEntity
+import com.opendroid.ai.data.db.entities.EvolutionCodexSkillEntity
+import com.opendroid.ai.data.db.entities.EvolutionCuriosityGapEntity
+import com.opendroid.ai.data.db.entities.EvolutionMentorSessionEntity
+import com.opendroid.ai.data.db.entities.EvolutionNeuralGateEntity
+import com.opendroid.ai.data.db.entities.EvolutionScholarFindingEntity
+import com.opendroid.ai.data.db.entities.EvolutionTraceEntity
 import com.opendroid.ai.data.db.entities.MnemosyneFtsEntity
 import com.opendroid.ai.data.db.entities.MnemosyneMemoryEntity
 import com.opendroid.ai.data.db.entities.MnemosyneSummaryEntity
@@ -74,13 +83,22 @@ import androidx.room.TypeConverters
         SocialAuditLogEntity::class,
         MnemosyneMemoryEntity::class,
         MnemosyneFtsEntity::class,
-        MnemosyneSummaryEntity::class
+        MnemosyneSummaryEntity::class,
+        EvolutionCuriosityGapEntity::class,
+        EvolutionMentorSessionEntity::class,
+        EvolutionCodexSkillEntity::class,
+        EvolutionCodexRevisionEntity::class,
+        EvolutionTraceEntity::class,
+        EvolutionScholarFindingEntity::class,
+        EvolutionAscensionCandidateEntity::class,
+        EvolutionNeuralGateEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class OpenDroidDatabase : RoomDatabase() {
+    abstract fun evolutionDao(): EvolutionDao
     abstract fun conversationDao(): ConversationDao
     abstract fun chatSessionDao(): ChatSessionDao
     abstract fun planDao(): PlanDao
@@ -547,6 +565,179 @@ abstract class OpenDroidDatabase : RoomDatabase() {
                         localOnlyRestricted INTEGER NOT NULL
                     )
                 """)
+            }
+        }
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_curiosity_gaps (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        topic TEXT NOT NULL,
+                        gapCategory TEXT NOT NULL,
+                        userQuery TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        suggestedQuestion TEXT NOT NULL,
+                        uncalibratedScore REAL,
+                        status TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        resolvedAtMs INTEGER,
+                        resolutionSummary TEXT,
+                        archived INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_curiosity_gaps_status_createdAtMs ON evolution_curiosity_gaps(status, createdAtMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_curiosity_gaps_gapCategory ON evolution_curiosity_gaps(gapCategory)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_mentor_sessions (
+                        sessionId TEXT PRIMARY KEY NOT NULL,
+                        title TEXT NOT NULL,
+                        modality TEXT NOT NULL,
+                        targetType TEXT NOT NULL,
+                        skillId TEXT,
+                        stage TEXT NOT NULL,
+                        stepsJson TEXT NOT NULL,
+                        followUpsJson TEXT NOT NULL,
+                        correctionsJson TEXT NOT NULL,
+                        screenDemoJson TEXT NOT NULL,
+                        verificationQuestion TEXT,
+                        verificationPassed INTEGER NOT NULL,
+                        supervisedPracticePassed INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        archived INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_mentor_sessions_stage_updatedAtMs ON evolution_mentor_sessions(stage, updatedAtMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_mentor_sessions_skillId ON evolution_mentor_sessions(skillId)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_codex_skills (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        name TEXT NOT NULL,
+                        triggerPhrase TEXT NOT NULL,
+                        aliasesCsv TEXT NOT NULL,
+                        requiredPermissionsCsv TEXT NOT NULL,
+                        parameterSchemaJson TEXT NOT NULL,
+                        preconditionsJson TEXT NOT NULL,
+                        expectedOutcome TEXT NOT NULL,
+                        stepsJson TEXT NOT NULL,
+                        activeVersion INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        authorized INTEGER NOT NULL,
+                        originSource TEXT NOT NULL,
+                        successCount INTEGER NOT NULL,
+                        failureCount INTEGER NOT NULL,
+                        lastVerifiedAtMs INTEGER NOT NULL,
+                        lastExecutedAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        archived INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_codex_skills_status_updatedAtMs ON evolution_codex_skills(status, updatedAtMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_codex_skills_triggerPhrase ON evolution_codex_skills(triggerPhrase)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_codex_revisions (
+                        revisionId TEXT PRIMARY KEY NOT NULL,
+                        skillId TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        stepsJson TEXT NOT NULL,
+                        expectedOutcome TEXT NOT NULL,
+                        state TEXT NOT NULL,
+                        evalPassRate REAL NOT NULL,
+                        evalLatencyMs INTEGER NOT NULL,
+                        parentRevisionId TEXT,
+                        createdAtMs INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_codex_revisions_skillId_version ON evolution_codex_revisions(skillId, version)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_traces (
+                        traceId TEXT PRIMARY KEY NOT NULL,
+                        sessionId TEXT,
+                        userIntent TEXT NOT NULL,
+                        selectedModelId TEXT NOT NULL,
+                        providerName TEXT NOT NULL,
+                        skillId TEXT,
+                        skillVersion INTEGER,
+                        toolCallsJson TEXT NOT NULL,
+                        outcomeSuccess INTEGER NOT NULL,
+                        failureCause TEXT,
+                        latencyMs INTEGER NOT NULL,
+                        peakPssMb REAL NOT NULL,
+                        thermalStatus INTEGER NOT NULL,
+                        ownerFeedback TEXT,
+                        correctionApplied TEXT,
+                        timestampMs INTEGER NOT NULL,
+                        archived INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_traces_timestampMs ON evolution_traces(timestampMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_traces_skillId_outcomeSuccess ON evolution_traces(skillId, outcomeSuccess)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_traces_archived ON evolution_traces(archived)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_scholar_findings (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        query TEXT NOT NULL,
+                        sourceUrl TEXT NOT NULL,
+                        sourceTitle TEXT NOT NULL,
+                        excerpt TEXT NOT NULL,
+                        synthesizedSummary TEXT NOT NULL,
+                        distilledByModelId TEXT NOT NULL,
+                        verificationStatus TEXT NOT NULL,
+                        injectionSanitized INTEGER NOT NULL,
+                        persistedMemoryId TEXT,
+                        retrievedAtMs INTEGER NOT NULL,
+                        archived INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_scholar_findings_retrievedAtMs ON evolution_scholar_findings(retrievedAtMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_scholar_findings_verificationStatus ON evolution_scholar_findings(verificationStatus)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_ascension_candidates (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        targetType TEXT NOT NULL,
+                        targetId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        evidenceSummary TEXT NOT NULL,
+                        baselineScore REAL NOT NULL,
+                        candidateScore REAL NOT NULL,
+                        heldOutTaskCount INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        rollbackPayloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        evaluatedAtMs INTEGER
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_ascension_candidates_status_createdAtMs ON evolution_ascension_candidates(status, createdAtMs)")
+
+                database.execSQL("""
+                    CREATE TABLE IF NOT EXISTS evolution_neural_gates (
+                        checkpointId TEXT PRIMARY KEY NOT NULL,
+                        checkpointKind TEXT NOT NULL,
+                        baseModelId TEXT NOT NULL,
+                        baseModelSha256 TEXT NOT NULL,
+                        artifactPath TEXT NOT NULL,
+                        artifactSha256 TEXT NOT NULL,
+                        manifestHmacSha256 TEXT NOT NULL,
+                        consentVerified INTEGER NOT NULL,
+                        heldOutSamples INTEGER NOT NULL,
+                        heldOutBaselineScore REAL NOT NULL,
+                        heldOutCandidateScore REAL NOT NULL,
+                        behavioralEvalScore REAL NOT NULL,
+                        accepted INTEGER NOT NULL,
+                        rolledBack INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        evaluatedAtMs INTEGER NOT NULL
+                    )
+                """)
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_neural_gates_evaluatedAtMs ON evolution_neural_gates(evaluatedAtMs)")
+                database.execSQL("CREATE INDEX IF NOT EXISTS index_evolution_neural_gates_accepted ON evolution_neural_gates(accepted)")
             }
         }
     }

@@ -603,7 +603,11 @@ data class AoraExperienceState(
     val dndQuietActive: Boolean = false,
     val powerSaveActive: Boolean = false,
     val edgeConfig: AoraEdgeConfig = AoraEdgeConfig(),
-    val sessionId: Long = 0L
+    val sessionId: Long = 0L,
+    val activeLearningLabel: String = "",
+    val activeLearningDetail: String = "",
+    val pendingClarificationCount: Int = 0,
+    val activeMentorSessions: Int = 0
 )
 
 object AoraExperienceReducer {

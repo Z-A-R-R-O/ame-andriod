@@ -59,6 +59,10 @@ fun ModelHubScreen(
     val providerSpend by viewModel.providerSpendUsd.collectAsState()
     val lastOrch by viewModel.lastOrchestration.collectAsState()
     val events by viewModel.recentEvents.collectAsState()
+    val evoSnap by viewModel.evolutionSnapshot.collectAsState()
+    val evoGaps by viewModel.evolutionGaps.collectAsState()
+    val codexSkills by viewModel.codexSkills.collectAsState()
+    var backupPassphrase by remember { mutableStateOf("") }
 
     var selectedTab by remember { mutableStateOf(ModelHubTab.MODES) }
     var newInput by remember { mutableStateOf("") }
@@ -419,6 +423,64 @@ fun ModelHubScreen(
                                     }
                                     memoryHub.statusNote?.let { note ->
                                         Text(note, color = AccentCyan, fontSize = 11.sp)
+                                    }
+                                    HorizontalDivider(color = BorderColor, modifier = Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        "EVOLUTION II: Gaps=${evoSnap.openCuriosityGaps} · Skills=${evoSnap.codexSkillCount} (Cand=${evoSnap.candidateDiscoveredSkills}) · Traces=${evoSnap.traceCount} · Scholar=${evoSnap.scholarNoteCount}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                    OutlinedTextField(
+                                        value = backupPassphrase,
+                                        onValueChange = { backupPassphrase = it },
+                                        label = { Text("Encrypted backup passphrase (6+ chars)", fontSize = 11.sp) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = { viewModel.exportEncryptedBackup(backupPassphrase) }) {
+                                            Text("Encrypt Export", fontSize = 11.sp, color = TextPrimary)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val payload = memoryHub.lastExportJson
+                                            if (!payload.isNullOrBlank()) {
+                                                viewModel.restoreEncryptedBackup(payload, backupPassphrase)
+                                            }
+                                        }) {
+                                            Text("Verify Restore", fontSize = 11.sp, color = TextPrimary)
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(onClick = { viewModel.runTraceSkillDiscovery() }) {
+                                            Text("Mine Skills", fontSize = 11.sp, color = TextPrimary)
+                                        }
+                                        OutlinedButton(onClick = { viewModel.archiveOldEvolutionRecords() }) {
+                                            Text("Archive Old", fontSize = 11.sp, color = TextPrimary)
+                                        }
+                                    }
+                                    codexSkills.filter { !it.authorized }.take(3).forEach { cand ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Candidate: ${cand.name}", color = TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                            TextButton(onClick = { viewModel.authorizeDiscoveredSkill(cand.id) }) {
+                                                Text("Authorize", fontSize = 11.sp, color = AccentCyan)
+                                            }
+                                        }
+                                    }
+                                    evoGaps.filter { it.status == com.opendroid.ai.core.cognition.GapStatus.OPEN }.take(2).forEach { gap ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("${gap.gapCategory}: ${gap.topic}", color = TextSecondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                            TextButton(onClick = { viewModel.resolveCuriosityGap(gap.id, "Resolved by owner in hub") }) {
+                                                Text("Resolve", fontSize = 11.sp, color = AccentCyan)
+                                            }
+                                        }
                                     }
                                 }
                             }

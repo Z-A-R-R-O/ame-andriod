@@ -7,7 +7,12 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.opendroid.ai.core.cognition.CodexSkillRecord
+import com.opendroid.ai.core.cognition.CuriosityGapRecord
 import com.opendroid.ai.core.cognition.DreamConsolidator
+import com.opendroid.ai.core.cognition.EvolutionEngine
+import com.opendroid.ai.core.cognition.EvolutionSnapshot
+import com.opendroid.ai.core.cognition.GapStatus
 import com.opendroid.ai.core.cognition.HypermindCoordinator
 import com.opendroid.ai.core.cognition.MnemosyneUltraEngine
 import com.opendroid.ai.core.cognition.ModelExecutionMode
@@ -33,6 +38,7 @@ import com.opendroid.ai.core.cognition.UnifiedConversationStateStore
 import com.opendroid.ai.core.llm.OnDeviceModelRegistry
 import com.opendroid.ai.core.voice.AudioSessionCoordinator
 import com.opendroid.ai.data.db.dao.MnemosyneDao
+import com.opendroid.ai.data.db.entities.EvolutionMentorSessionEntity
 import com.opendroid.ai.data.db.entities.MnemosyneMemoryEntity
 import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.repository.SettingsRepository
@@ -85,7 +91,8 @@ class ModelHubViewModel @Inject constructor(
     private val mnemosyneDao: MnemosyneDao,
     private val dreamConsolidator: DreamConsolidator,
     private val unifiedStateStore: UnifiedConversationStateStore,
-    private val synapseAndChronosEngine: SynapseAndChronosEngine
+    private val synapseAndChronosEngine: SynapseAndChronosEngine,
+    private val evolutionEngine: EvolutionEngine
 ) : ViewModel() {
 
     private val learnManager = OriginLearnManager(File(appContext.filesDir, "origin_learn"))
@@ -118,6 +125,16 @@ class ModelHubViewModel @Inject constructor(
     val unifiedState: StateFlow<UnifiedConversationState> = unifiedStateStore.state
     val latencyHistory: StateFlow<List<SynchronyStageTrace>> = unifiedStateStore.latencyHistory
     val providerSpendUsd: StateFlow<Map<String, Double>> = prismOrchestrationEngine.providerSpendUsd
+    val evolutionSnapshot: StateFlow<EvolutionSnapshot> = evolutionEngine.snapshot
+
+    private val _evolutionGaps = MutableStateFlow<List<CuriosityGapRecord>>(emptyList())
+    val evolutionGaps: StateFlow<List<CuriosityGapRecord>> = _evolutionGaps.asStateFlow()
+
+    private val _codexSkills = MutableStateFlow<List<CodexSkillRecord>>(emptyList())
+    val codexSkills: StateFlow<List<CodexSkillRecord>> = _codexSkills.asStateFlow()
+
+    private val _mentorSessions = MutableStateFlow<List<EvolutionMentorSessionEntity>>(emptyList())
+    val mentorSessions: StateFlow<List<EvolutionMentorSessionEntity>> = _mentorSessions.asStateFlow()
 
     private val _originBenchmarks = MutableStateFlow<List<OriginSuiteComparisonRow>>(emptyList())
     val originBenchmarks: StateFlow<List<OriginSuiteComparisonRow>> = _originBenchmarks.asStateFlow()
@@ -396,6 +413,79 @@ class ModelHubViewModel @Inject constructor(
         )
     }
 
+    fun exportEncryptedBackup(passphrase: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            evolutionEngine.exportEncryptedEvolutionBackup(passphrase).fold(
+                onSuccess = { cipherJson ->
+                    _memoryHub.value = _memoryHub.value.copy(
+                        statusNote = "AES-256-GCM encrypted backup ready (${cipherJson.length} chars).",
+                        lastExportJson = cipherJson
+                    )
+                },
+                onFailure = { err ->
+                    _memoryHub.value = _memoryHub.value.copy(
+                        statusNote = "Backup export blocked: ${err.localizedMessage}"
+                    )
+                }
+            )
+        }
+    }
+
+    fun restoreEncryptedBackup(envelopeJson: String, passphrase: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            evolutionEngine.restoreEncryptedEvolutionBackup(envelopeJson, passphrase).fold(
+                onSuccess = { rep ->
+                    refreshMemoryHub(
+                        "Restored encrypted backup: memories=${rep.restoredMemories}, skills=${rep.restoredSkills}, gaps=${rep.restoredGaps}."
+                    )
+                    refreshEvolutionState()
+                },
+                onFailure = { err ->
+                    _memoryHub.value = _memoryHub.value.copy(
+                        statusNote = "Restore rejected: ${err.localizedMessage}"
+                    )
+                }
+            )
+        }
+    }
+
+    fun runTraceSkillDiscovery() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val found = evolutionEngine.runOpenJarvisTraceSkillDiscovery()
+            refreshEvolutionState()
+            refreshMemoryHub("OpenJarvis trace discovery found ${found.size} unauthorized skill candidate(s).")
+        }
+    }
+
+    fun authorizeDiscoveredSkill(skillId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            evolutionEngine.authorizeDiscoveredSkill(skillId)
+            refreshEvolutionState()
+            refreshMemoryHub("Authorized discovered CODEX skill $skillId.")
+        }
+    }
+
+    fun resolveCuriosityGap(gapId: String, summary: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            evolutionEngine.resolveCuriosityGap(gapId, GapStatus.RESOLVED_BY_MENTOR, summary)
+            refreshEvolutionState()
+        }
+    }
+
+    fun archiveOldEvolutionRecords() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rep = evolutionEngine.applyRetentionPolicy()
+            refreshEvolutionState()
+            refreshMemoryHub("Archived ${rep.archivedGaps} resolved gap(s) and ${rep.archivedTraces} old trace(s).")
+        }
+    }
+
+    private suspend fun refreshEvolutionState() {
+        _evolutionGaps.value = evolutionEngine.listCuriosityGaps()
+        _codexSkills.value = evolutionEngine.listCodexSkills()
+        _mentorSessions.value = evolutionEngine.listMentorSessions()
+    }
+
     private suspend fun refreshMemoryHub(statusNote: String? = null) {
         val total = mnemosyneDao.countAll()
         val valid = mnemosyneDao.countValid()
@@ -406,6 +496,7 @@ class ModelHubViewModel @Inject constructor(
             recentMemories = all,
             statusNote = statusNote ?: _memoryHub.value.statusNote
         )
+        refreshEvolutionState()
     }
 
     private fun refreshOriginStudio(statusMessage: String? = null) {

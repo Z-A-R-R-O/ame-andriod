@@ -644,12 +644,21 @@ class SettingsViewModel private constructor(
         // if DataStore has not absorbed refreshModels yet.
         val memoryModels = _llmConfig.value.modelCache[provider]
         return { current ->
-            val config = if (!memoryModels.isNullOrEmpty()) {
+            val baseConfig = if (!memoryModels.isNullOrEmpty()) {
                 current.copy(modelCache = current.modelCache + (provider to memoryModels))
             } else {
                 current
             }
-            config.withSelectedModel(provider, model)
+            val withSelection = baseConfig.withSelectedModel(provider, model)
+            if (com.opendroid.ai.core.llm.ProviderCatalog.canonicalName(provider) == "LiteRT-LM (On-device)") {
+                withSelection.copy(
+                    preferredOriginModelId = model,
+                    explicitOriginModelLock = true,
+                    originGemma4Migrated = true
+                )
+            } else {
+                withSelection
+            }
         }
     }
 

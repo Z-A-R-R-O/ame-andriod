@@ -156,6 +156,8 @@ data class LLMConfig(
     val budgetGuardConfig: com.opendroid.ai.core.cognition.BudgetGuardConfig =
         com.opendroid.ai.core.cognition.BudgetGuardConfig(),
     val preferredOriginModelId: String = "gemma-4-e2b-it-litert",
+    val originGemma4Migrated: Boolean = false,
+    val explicitOriginModelLock: Boolean = false,
     val originDatasetOptIn: Boolean = false,
     val originMaxDatasetItems: Int = 500,
     val activeOriginAdapterId: String? = null

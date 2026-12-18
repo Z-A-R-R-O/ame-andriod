@@ -99,6 +99,7 @@ interface ResonanceSingletonEntryPoint {
     fun hypermindCoordinator(): com.opendroid.ai.core.cognition.HypermindCoordinator
     fun liteRTLMProvider(): com.opendroid.ai.core.llm.providers.LiteRTLMProvider
     fun evolutionEngine(): com.opendroid.ai.core.cognition.EvolutionEngine
+    fun aoraExperienceController(): com.opendroid.ai.core.aora.AoraExperienceController
 }
 
 @Module

@@ -1043,15 +1043,19 @@ fun InAppEdgeOverlay(
                     }
                 }
                 Text(
-                    text = activity.label,
+                    text = experience.activeLearningLabel.ifBlank { activity.label },
                     fontFamily = FontFamily.Monospace,
                     fontSize = 9.5.sp,
                     letterSpacing = 0.8.sp,
                     color = Color(0xFFBDBDBD)
                 )
-                if (experience.tasks.isNotEmpty()) {
+                val edgeSubtext = experience.activeLearningDetail.takeIf { it.isNotBlank() }?.take(34)
+                    ?: if (experience.tasks.isNotEmpty()) {
+                        if (experience.tasks.size == 1) "1 ACTIVE TASK" else "${experience.tasks.size} ACTIVE TASKS"
+                    } else null
+                if (edgeSubtext != null) {
                     Text(
-                        text = if (experience.tasks.size == 1) "1 ACTIVE TASK" else "${experience.tasks.size} ACTIVE TASKS",
+                        text = edgeSubtext,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 8.5.sp,
                         color = Color(0xFF909090)

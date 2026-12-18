@@ -42,6 +42,45 @@ sealed interface ProviderCredentialPersistenceState {
     data object CredentialsMustBeReentered : ProviderCredentialPersistenceState
 }
 
+/**
+ * Pure one-shot ORIGIN X migration helper: upgrades legacy `qwen-2.5-0.5b-it-litert` defaults
+ * to `gemma-4-e2b-it-litert` once unless the owner explicitly locked a custom model (`explicitOriginModelLock`).
+ */
+object OriginDefaultMigration {
+    private const val LEGACY_QWEN = "qwen-2.5-0.5b-it-litert"
+    private const val GEMMA_DEFAULT = "gemma-4-e2b-it-litert"
+
+    fun migrate(config: LLMConfig): LLMConfig {
+        if (config.originGemma4Migrated) return config
+        if (config.explicitOriginModelLock) {
+            return config.copy(originGemma4Migrated = true)
+        }
+        val liteRtName = com.opendroid.ai.core.llm.ProviderCatalog.canonicalName("LiteRT-LM (On-device)")
+        val updatedSelected = config.selectedModels?.let { map ->
+            if (map[liteRtName] == LEGACY_QWEN) map + (liteRtName to GEMMA_DEFAULT) else map
+        }
+        val updatedPreferred = if (config.preferredOriginModelId.isBlank() || config.preferredOriginModelId == LEGACY_QWEN) {
+            GEMMA_DEFAULT
+        } else {
+            config.preferredOriginModelId
+        }
+        val updatedActiveModel = if (
+            com.opendroid.ai.core.llm.ProviderCatalog.canonicalName(config.activeProvider) == liteRtName &&
+            config.activeModel == LEGACY_QWEN
+        ) {
+            GEMMA_DEFAULT
+        } else {
+            config.activeModel
+        }
+        return config.copy(
+            preferredOriginModelId = updatedPreferred,
+            selectedModels = updatedSelected,
+            activeModel = updatedActiveModel,
+            originGemma4Migrated = true
+        )
+    }
+}
+
 @Singleton
 class SettingsRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -351,13 +390,22 @@ class SettingsRepository internal constructor(
 
     private fun decodeConfig(configStr: String?): LLMConfig = if (configStr != null) {
         try {
-            migrateAngelicIdentityIfNeeded(json.decodeFromString<LLMConfig>(configStr))
+            migrateOriginGemma4DefaultIfNeeded(
+                migrateAngelicIdentityIfNeeded(json.decodeFromString<LLMConfig>(configStr))
+            )
         } catch (_: Exception) {
             LLMConfig()
         }
     } else {
         LLMConfig()
     }
+
+    /**
+     * One-shot ORIGIN X migration: upgrades legacy `qwen-2.5-0.5b-it-litert` defaults to
+     * `gemma-4-e2b-it-litert` when the owner has NOT explicitly locked a manual local model choice.
+     */
+    internal fun migrateOriginGemma4DefaultIfNeeded(config: LLMConfig): LLMConfig =
+        OriginDefaultMigration.migrate(config)
 
     /**
      * One-shot HARMONY migration: promotes persisted legacy `res_01_sweet_spark` defaults to the

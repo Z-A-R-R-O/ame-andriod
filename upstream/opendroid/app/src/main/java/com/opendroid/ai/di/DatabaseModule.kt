@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.opendroid.ai.data.db.OpenDroidDatabase
 import com.opendroid.ai.data.db.dao.ChatSessionDao
 import com.opendroid.ai.data.db.dao.ConversationDao
+import com.opendroid.ai.data.db.dao.EvolutionDao
 import com.opendroid.ai.data.db.dao.MacroDao
 import com.opendroid.ai.data.db.dao.MemoryDao
 import com.opendroid.ai.data.db.dao.MnemosyneDao
@@ -48,10 +49,15 @@ object DatabaseModule {
             OpenDroidDatabase.MIGRATION_8_9,
             OpenDroidDatabase.MIGRATION_9_10,
             OpenDroidDatabase.MIGRATION_10_11,
-            OpenDroidDatabase.MIGRATION_11_12
+            OpenDroidDatabase.MIGRATION_11_12,
+            OpenDroidDatabase.MIGRATION_12_13
         )
         .build()
     }
+
+    @Provides
+    @Singleton
+    fun provideEvolutionDao(db: OpenDroidDatabase): EvolutionDao = db.evolutionDao()
 
     @Provides
     @Singleton
