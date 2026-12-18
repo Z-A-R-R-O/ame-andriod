@@ -233,7 +233,16 @@ data class EvolutionRestoreReport(
     val restoredRevisions: Int,
     val restoredScholarFindings: Int,
     val restoredCandidates: Int,
-    val restoredNeuralGates: Int
+    val restoredNeuralGates: Int,
+    val skippedNewerConflicts: Int = 0
+)
+
+data class CodexExecutionOutcome(
+    val executed: Boolean,
+    val succeeded: Boolean,
+    val blockedReason: String? = null,
+    val stepOutputs: List<String> = emptyList(),
+    val traceId: String? = null
 )
 
 data class RetentionArchiveReport(
@@ -785,6 +794,75 @@ class EvolutionEngine @Inject constructor(
         return evolutionDao.getMentorSession(sessionId)
     }
 
+    /**
+     * Executes actual steps via [stepExecutor] (e.g. ActionSequenceExecutor) rather than trusting
+     * a manual boolean flag. Records an execution trace and promotes only if every step passes.
+     */
+    suspend fun executeSupervisedPractice(
+        sessionId: String,
+        triggerPhrase: String? = null,
+        stepExecutor: suspend (PlanStep) -> Pair<Boolean, String>
+    ): Pair<EvolutionMentorSessionEntity?, CodexExecutionOutcome> {
+        ensureMigrated()
+        val current = evolutionDao.getMentorSession(sessionId)
+            ?: return null to CodexExecutionOutcome(executed = false, succeeded = false, blockedReason = "Mentor session not found")
+        if (!current.verificationPassed) {
+            emitEdge(EvolutionEdgeKind.VERIFYING, "Practice blocked: quiz not verified", current.title, sessionId = sessionId)
+            return current to CodexExecutionOutcome(
+                executed = false,
+                succeeded = false,
+                blockedReason = "Understanding verification must pass before supervised practice."
+            )
+        }
+        val steps = runCatching { json.decodeFromString<List<PlanStep>>(current.stepsJson) }.getOrDefault(emptyList())
+        if (steps.isEmpty()) {
+            return current to CodexExecutionOutcome(executed = false, succeeded = false, blockedReason = "No steps defined")
+        }
+        val t0 = System.currentTimeMillis()
+        val outputs = mutableListOf<String>()
+        var allOk = true
+        var failCause: String? = null
+        val executedTools = mutableListOf<String>()
+        for (step in steps) {
+            executedTools += step.action
+            val (ok, detail) = stepExecutor(step)
+            outputs += "${step.action}: $detail"
+            if (!ok) {
+                allOk = false
+                failCause = "Step ${step.order} (${step.action}) failed: $detail"
+                break
+            }
+        }
+        val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val traceId = UUID.randomUUID().toString()
+        evolutionDao.insertTrace(
+            EvolutionTraceEntity(
+                traceId = traceId,
+                sessionId = sessionId,
+                userIntent = triggerPhrase ?: current.title,
+                selectedModelId = "mentor-supervised-practice",
+                providerName = "CODEX",
+                skillId = current.skillId,
+                toolCallsJson = json.encodeToString(executedTools),
+                outcomeSuccess = allOk,
+                failureCause = failCause,
+                latencyMs = elapsed
+            )
+        )
+        val updatedSession = runSupervisedPractice(
+            sessionId = sessionId,
+            triggerPhrase = triggerPhrase,
+            practiceSucceeded = allOk
+        )
+        return updatedSession to CodexExecutionOutcome(
+            executed = true,
+            succeeded = allOk,
+            blockedReason = failCause,
+            stepOutputs = outputs,
+            traceId = traceId
+        )
+    }
+
     suspend fun suspendOrResumeTeachingSession(sessionId: String, suspend: Boolean): EvolutionMentorSessionEntity? {
         ensureMigrated()
         val current = evolutionDao.getMentorSession(sessionId) ?: return null
@@ -1152,6 +1230,75 @@ class EvolutionEngine @Inject constructor(
         refreshSnapshotSuspend()
     }
 
+    /**
+     * Executes an explicitly authorized CODEX skill using [stepExecutor] and logs an execution
+     * trace. Enforces negation, ambiguity, authorization, and runtime permission checks cleanly.
+     */
+    suspend fun executeAuthorizedCodexSkill(
+        query: String,
+        grantedPermissions: Set<String>?,
+        stepExecutor: suspend (PlanStep) -> Pair<Boolean, String>
+    ): CodexExecutionOutcome {
+        ensureMigrated()
+        return when (val match = matchCodexSkillDetailed(query, grantedPermissions)) {
+            is CodexMatchOutcome.Negated -> CodexExecutionOutcome(false, false, "Negated by '${match.negationToken}'")
+            is CodexMatchOutcome.Ambiguous -> CodexExecutionOutcome(false, false, match.clarificationPrompt)
+            is CodexMatchOutcome.PermissionMissing -> CodexExecutionOutcome(
+                false, false, "Missing permission(s): ${match.missingPermissions.joinToString()}"
+            )
+            is CodexMatchOutcome.PreconditionFailed -> CodexExecutionOutcome(false, false, match.reason)
+            CodexMatchOutcome.NoMatch -> CodexExecutionOutcome(false, false, "No authorized skill matched")
+            is CodexMatchOutcome.Matched -> {
+                if (!match.skill.authorized) {
+                    return CodexExecutionOutcome(false, false, "Skill '${match.skill.name}' is not authorized.")
+                }
+                val t0 = System.currentTimeMillis()
+                val outputs = mutableListOf<String>()
+                var allOk = true
+                var failCause: String? = null
+                val tools = mutableListOf<String>()
+                for (step in match.steps) {
+                    tools += step.action
+                    val resolvedParams = step.params.mapValues { (_, v) ->
+                        var out = v
+                        match.extractedParams.forEach { (pk, pv) -> out = out.replace("{$pk}", pv) }
+                        out
+                    }
+                    val (ok, detail) = stepExecutor(step.copy(params = resolvedParams))
+                    outputs += "${step.action}: $detail"
+                    if (!ok) {
+                        allOk = false
+                        failCause = "Step ${step.order} (${step.action}) failed: $detail"
+                        break
+                    }
+                }
+                val traceId = UUID.randomUUID().toString()
+                evolutionDao.insertTrace(
+                    EvolutionTraceEntity(
+                        traceId = traceId,
+                        userIntent = query.take(200),
+                        selectedModelId = "codex-runtime",
+                        providerName = "CODEX",
+                        skillId = match.skill.id,
+                        skillVersion = match.skill.activeVersion,
+                        toolCallsJson = json.encodeToString(tools),
+                        outcomeSuccess = allOk,
+                        failureCause = failCause,
+                        latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                )
+                recordSkillOutcome(match.skill.id, allOk)
+                CodexExecutionOutcome(
+                    executed = true,
+                    succeeded = allOk,
+                    blockedReason = failCause,
+                    stepOutputs = outputs,
+                    traceId = traceId
+                )
+            }
+        }
+    }
+
     // ── 06. MNEMOSYNE DURABILITY: AES-256-GCM Encrypted Backup & Retention ────
 
     suspend fun exportEncryptedEvolutionBackup(passphrase: String): Result<String> = withContext(Dispatchers.IO) {
@@ -1173,19 +1320,63 @@ class EvolutionEngine @Inject constructor(
         }
     }
 
-    suspend fun restoreEncryptedEvolutionBackup(envelopeJson: String, passphrase: String): Result<EvolutionRestoreReport> = withContext(Dispatchers.IO) {
+    suspend fun restoreEncryptedEvolutionBackup(
+        envelopeJson: String,
+        passphrase: String,
+        overwriteNewerOwnerKnowledge: Boolean = false
+    ): Result<EvolutionRestoreReport> = withContext(Dispatchers.IO) {
         runCatching {
+            ensureMigrated()
             val plain = EvolutionCryptoBackup.decrypt(envelopeJson, passphrase)
             val bundle = runCatching {
                 json.decodeFromString(EvolutionBackupBundle.serializer(), plain)
             }.getOrElse { err ->
                 throw IllegalArgumentException("Corrupt or incompatible EVOLUTION backup payload.", err)
             }
-            val restoredMem = mnemosyne.restoreExportJson(bundle.mnemosyneExportJson)
-            bundle.gaps.forEach { evolutionDao.upsertGap(it) }
-            bundle.mentorSessions.forEach { evolutionDao.upsertMentorSession(it) }
-            bundle.codexSkills.forEach { skill ->
-                evolutionDao.upsertCodexSkill(skill)
+            val restoredMem = mnemosyne.restoreExportJson(
+                payload = bundle.mnemosyneExportJson,
+                overwriteNewerOwnerKnowledge = overwriteNewerOwnerKnowledge
+            )
+            var skippedConflicts = 0
+            val existingGaps = evolutionDao.listActiveGaps(500).associateBy { it.id }
+            val existingMentors = evolutionDao.listMentorSessions(200).associateBy { it.sessionId }
+            val existingSkills = evolutionDao.listActiveCodexSkills(500).associateBy { it.id }
+
+            val gapsToRestore = bundle.gaps.filter { imp ->
+                val cur = existingGaps[imp.id]
+                val curTs = cur?.let { it.resolvedAtMs ?: it.createdAtMs } ?: 0L
+                val impTs = imp.resolvedAtMs ?: imp.createdAtMs
+                val keep = overwriteNewerOwnerKnowledge || cur == null || impTs >= curTs
+                if (!keep) skippedConflicts++
+                keep
+            }
+            val mentorsToRestore = bundle.mentorSessions.filter { imp ->
+                val cur = existingMentors[imp.sessionId]
+                val keep = overwriteNewerOwnerKnowledge || cur == null || imp.updatedAtMs >= cur.updatedAtMs
+                if (!keep) skippedConflicts++
+                keep
+            }
+            val skillsToRestore = bundle.codexSkills.filter { imp ->
+                val cur = existingSkills[imp.id]
+                val keep = overwriteNewerOwnerKnowledge || cur == null || imp.updatedAtMs >= cur.updatedAtMs
+                if (!keep) skippedConflicts++
+                keep
+            }
+            val allowedSkillIds = skillsToRestore.map { it.id }.toSet()
+            val revisionsToRestore = bundle.codexRevisions.filter { rev ->
+                overwriteNewerOwnerKnowledge || rev.skillId in allowedSkillIds || !existingSkills.containsKey(rev.skillId)
+            }
+
+            evolutionDao.upsertRestoreBundleAtomic(
+                gaps = gapsToRestore,
+                mentorSessions = mentorsToRestore,
+                codexSkills = skillsToRestore,
+                codexRevisions = revisionsToRestore,
+                scholarFindings = bundle.scholarFindings,
+                ascensionCandidates = bundle.ascensionCandidates,
+                neuralGates = bundle.neuralGates
+            )
+            skillsToRestore.forEach { skill ->
                 macroDao.insertMacro(
                     MacroEntity(
                         id = skill.id,
@@ -1197,20 +1388,17 @@ class EvolutionEngine @Inject constructor(
                     )
                 )
             }
-            bundle.codexRevisions.forEach { evolutionDao.upsertCodexRevision(it) }
-            bundle.scholarFindings.forEach { evolutionDao.upsertScholarFinding(it) }
-            bundle.ascensionCandidates.forEach { evolutionDao.upsertAscensionCandidate(it) }
-            bundle.neuralGates.forEach { evolutionDao.upsertNeuralGate(it) }
             refreshSnapshotSuspend()
             EvolutionRestoreReport(
                 restoredMemories = restoredMem,
-                restoredGaps = bundle.gaps.size,
-                restoredMentorSessions = bundle.mentorSessions.size,
-                restoredSkills = bundle.codexSkills.size,
-                restoredRevisions = bundle.codexRevisions.size,
+                restoredGaps = gapsToRestore.size,
+                restoredMentorSessions = mentorsToRestore.size,
+                restoredSkills = skillsToRestore.size,
+                restoredRevisions = revisionsToRestore.size,
                 restoredScholarFindings = bundle.scholarFindings.size,
                 restoredCandidates = bundle.ascensionCandidates.size,
-                restoredNeuralGates = bundle.neuralGates.size
+                restoredNeuralGates = bundle.neuralGates.size,
+                skippedNewerConflicts = skippedConflicts
             )
         }
     }
@@ -1248,11 +1436,38 @@ class EvolutionEngine @Inject constructor(
             summarizeWithLocalModel = summarizeWithLocalModel
         ).map { list -> list.first() }
 
+    /** Internal loopback-first-hop entry used only by tests with MockWebServer; redirects still enforce SSRF. */
+    internal suspend fun researchMultiSourceAllowingLocalMockForTest(
+        query: String,
+        urls: List<String>,
+        privacyRequirement: PrivacyRequirement = PrivacyRequirement.STANDARD
+    ): Result<List<ScholarResearchNote>> = researchMultiSourceImpl(
+        query = query,
+        urls = urls,
+        privacyRequirement = privacyRequirement,
+        summarizeWithLocalModel = false,
+        allowLoopbackFirstHopForTest = true
+    )
+
     suspend fun researchMultiSource(
         query: String,
         urls: List<String>,
         privacyRequirement: PrivacyRequirement = PrivacyRequirement.STANDARD,
         summarizeWithLocalModel: Boolean = true
+    ): Result<List<ScholarResearchNote>> = researchMultiSourceImpl(
+        query = query,
+        urls = urls,
+        privacyRequirement = privacyRequirement,
+        summarizeWithLocalModel = summarizeWithLocalModel,
+        allowLoopbackFirstHopForTest = false
+    )
+
+    private suspend fun researchMultiSourceImpl(
+        query: String,
+        urls: List<String>,
+        privacyRequirement: PrivacyRequirement,
+        summarizeWithLocalModel: Boolean,
+        allowLoopbackFirstHopForTest: Boolean
     ): Result<List<ScholarResearchNote>> = withContext(Dispatchers.IO) {
         ensureMigrated()
         if (privacyRequirement != PrivacyRequirement.STANDARD) {
@@ -1268,7 +1483,7 @@ class EvolutionEngine @Inject constructor(
         val collected = mutableListOf<Triple<String, String, SanitizedExternalContent>>()
         var lastError: Throwable? = null
         for (rawUrl in urls.distinct().take(4)) {
-            val fetched = fetchBoundedSanitizedSource(rawUrl)
+            val fetched = fetchBoundedSanitizedSource(rawUrl, allowLoopbackFirstHopForTest = allowLoopbackFirstHopForTest)
             if (fetched.isSuccess) {
                 collected.add(fetched.getOrThrow())
             } else {
@@ -1362,27 +1577,51 @@ class EvolutionEngine @Inject constructor(
         Result.success(notes)
     }
 
-    private fun fetchBoundedSanitizedSource(initialUrl: String): Result<Triple<String, String, SanitizedExternalContent>> = runCatching {
-        var currentUri: URI = ScholarResearchGuard.validatePublicHttpUrl(initialUrl).getOrThrow()
+    private fun fetchBoundedSanitizedSource(
+        initialUrl: String,
+        allowLoopbackFirstHopForTest: Boolean = false
+    ): Result<Triple<String, String, SanitizedExternalContent>> = runCatching {
+        var currentUri: URI = if (allowLoopbackFirstHopForTest) {
+            URI(initialUrl).also {
+                val scheme = it.scheme?.lowercase(Locale.US).orEmpty()
+                require(scheme == "http" || scheme == "https") { "Unsupported scheme $scheme" }
+            }
+        } else {
+            ScholarResearchGuard.validatePublicHttpUrl(initialUrl).getOrThrow()
+        }
+        val client = if (allowLoopbackFirstHopForTest) {
+            okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        } else {
+            scholarHttpClient
+        }
         var redirects = 0
         while (true) {
             val req = Request.Builder()
                 .url(currentUri.toString())
                 .header("User-Agent", "AME-Scholar/2.0")
                 .build()
-            scholarHttpClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (resp.code in 300..399) {
                     val loc = resp.header("Location").orEmpty()
                     if (loc.isBlank() || redirects >= ScholarResearchGuard.MAX_REDIRECTS) {
-                        throw SecurityException("SCHOLAR redirect limit/location violation at ${currentUri}")
+                        throw SecurityException("SCHOLAR redirect limit/location violation at $currentUri")
                     }
                     val resolved = currentUri.resolve(loc).toString()
-                    currentUri = ScholarResearchGuard.validatePublicHttpUrl(resolved).getOrThrow()
+                    // Redirect targets ALWAYS enforce SSRF protection unless staying on explicit test mock host:port
+                    currentUri = if (allowLoopbackFirstHopForTest && URI(resolved).let { it.host == currentUri.host && it.port == currentUri.port }) {
+                        URI(resolved)
+                    } else {
+                        ScholarResearchGuard.validatePublicHttpUrl(resolved).getOrThrow()
+                    }
                     redirects += 1
                     continue
                 }
                 if (!resp.isSuccessful) error("HTTP ${resp.code} from ${currentUri.host}")
-                val body = resp.body ?: error("Empty response body")
+                val contentLen = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                if (contentLen > ScholarResearchGuard.MAX_BODY_BYTES * 4L) {
+                    throw SecurityException("SCHOLAR rejected oversized Content-Length=$contentLen bytes")
+                }
+                val body = resp.body
                 val bytesOut = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
                 body.byteStream().use { input ->
@@ -1512,6 +1751,71 @@ class EvolutionEngine @Inject constructor(
         evolutionDao.upsertAscensionCandidate(updated)
         refreshSnapshotSuspend()
         return updated
+    }
+
+    /**
+     * Evaluates a proposed [candidateRevisionId] against the active CODEX skill revision over
+     * real [heldOutTasks] using [stepExecutor]. Promotes ONLY when candidate outperforms baseline
+     * AND passes >= 0.80.
+     */
+    suspend fun evaluateAndPromoteSkillRevisionOnHeldOut(
+        skillId: String,
+        candidateRevisionId: String,
+        heldOutTasks: List<String>,
+        stepExecutor: suspend (PlanStep, String) -> Boolean
+    ): EvolutionAscensionCandidateEntity {
+        ensureMigrated()
+        val skill = evolutionDao.getCodexSkill(skillId)
+            ?: error("CODEX skill '$skillId' not found")
+        val revisions = evolutionDao.listRevisionsForSkill(skillId)
+        val candRev = revisions.firstOrNull { it.revisionId == candidateRevisionId }
+            ?: error("Candidate revision '$candidateRevisionId' not found")
+        val baseSteps = runCatching { json.decodeFromString<List<PlanStep>>(skill.stepsJson) }.getOrDefault(emptyList())
+        val candSteps = runCatching { json.decodeFromString<List<PlanStep>>(candRev.stepsJson) }.getOrDefault(emptyList())
+
+        val failedTraceCount = evolutionDao.listActiveTraces(500).count {
+            it.skillId == skillId && !it.outcomeSuccess
+        }
+
+        suspend fun evalSteps(steps: List<PlanStep>): Pair<Float, Long> {
+            if (heldOutTasks.isEmpty() || steps.isEmpty()) return 0f to 0L
+            val t0 = System.currentTimeMillis()
+            var passes = 0
+            for (task in heldOutTasks) {
+                var taskOk = true
+                for (step in steps) {
+                    if (!stepExecutor(step, task)) {
+                        taskOk = false
+                        break
+                    }
+                }
+                if (taskOk) passes++
+            }
+            val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            return passes.toFloat() / heldOutTasks.size.toFloat() to elapsed
+        }
+
+        val (baseRate, _) = evalSteps(baseSteps)
+        val (candRate, candMs) = evalSteps(candSteps)
+        val cand = proposeAscensionCandidate(
+            targetType = "CODEX_REVISION",
+            targetId = skillId,
+            title = "Ascension revision v${candRev.version} for ${skill.name}",
+            evidenceSummary = "failedTraces=$failedTraceCount baseline=${"%.2f".format(Locale.US, baseRate)} candidate=${"%.2f".format(Locale.US, candRate)}",
+            rollbackPayloadJson = json.encodeToString(mapOf("previousRevisionId" to "${skillId}_v${skill.activeVersion}"))
+        )
+        val evaluated = evaluateAscensionCandidate(
+            candidateId = cand.id,
+            baselineScore = baseRate,
+            candidateScore = candRate,
+            heldOutTaskCount = heldOutTasks.size
+        ) ?: cand
+        if (evaluated.status == "PROMOTED" && candRate >= 0.80f && candRate > baseRate) {
+            promoteCodexRevision(skillId, candidateRevisionId, candRate, candMs)
+        } else {
+            evolutionDao.upsertCodexRevision(candRev.copy(state = "REJECTED", evalPassRate = candRate, evalLatencyMs = candMs))
+        }
+        return evaluated
     }
 
     private fun evaluateAscensionProposals(outcomes: List<AscensionOutcomeRecord>): List<AscensionProposal> {

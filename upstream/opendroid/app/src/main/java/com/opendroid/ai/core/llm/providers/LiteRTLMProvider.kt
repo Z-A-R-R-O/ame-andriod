@@ -73,6 +73,14 @@ class LiteRTLMProvider @Inject constructor(
     var lastShaderCacheDirPath: String = ""
         private set
 
+    @Volatile
+    var lastInitializedModelId: String? = null
+        private set
+
+    @Volatile
+    var lastBackendFallbackReason: String? = null
+        private set
+
     fun persistentShaderCacheDir(specId: String): File {
         val base = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
         return File(base, "litert_shader_cache/${specId.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
@@ -179,6 +187,12 @@ class LiteRTLMProvider @Inject constructor(
     /** Returns true when a LiteRT-LM native model engine is currently resident in memory. */
     fun isEngineResident(): Boolean = engineHost.currentModelPath() != null
 
+    /** Returns true when [modelId] specifically is already held resident in memory. */
+    fun isModelCurrentlyResident(modelId: String): Boolean {
+        val spec = modelRepository.get().resolveLiteRTSpec(modelId) ?: return false
+        return engineHost.holds(getModelFilePath(spec))
+    }
+
     /** Returns the filesystem path of the currently resident LiteRT-LM model, or null if unloaded. */
     fun activeResidentModelPath(): String? = engineHost.currentModelPath()
 
@@ -251,6 +265,9 @@ class LiteRTLMProvider @Inject constructor(
             try {
                 checkSdkCompatibility(spec)
                 val modelPath = getModelFilePath(spec)
+                if (engineHost.currentModelPath() != null && !engineHost.holds(modelPath)) {
+                    engineHost.close()
+                }
                 checkModelReady(modelPath, spec)
 
                 val prompt = buildPrompt(
@@ -285,6 +302,9 @@ class LiteRTLMProvider @Inject constructor(
             val spec = resolveModelSpec(modelId)
             checkSdkCompatibility(spec)
             val modelPath = getModelFilePath(spec)
+            if (engineHost.currentModelPath() != null && !engineHost.holds(modelPath)) {
+                engineHost.close()
+            }
             checkModelReady(modelPath, spec)
 
             val prompt = buildPrompt(
@@ -314,6 +334,9 @@ class LiteRTLMProvider @Inject constructor(
             val spec = resolveModelSpec(modelId)
             checkSdkCompatibility(spec)
             val modelPath = getModelFilePath(spec)
+            if (engineHost.currentModelPath() != null && !engineHost.holds(modelPath)) {
+                engineHost.close()
+            }
             checkModelReady(modelPath, spec)
 
             val systemPrompt = com.opendroid.ai.core.personality.AmeIdentityCore.buildIdentityHeader(
@@ -444,6 +467,10 @@ class LiteRTLMProvider @Inject constructor(
                 candidate = Engine(config)
                 candidate.initialize()
                 lastInitializedBackend = config.backend::class.simpleName ?: config.backend.toString()
+                lastInitializedModelId = spec.id
+                lastBackendFallbackReason = lastFailure?.let {
+                    "Prior LiteRT backend failed (${it.javaClass.simpleName}): ${it.message}"
+                }
                 lastInitializeDurationMs = (System.currentTimeMillis() - tOpen).coerceAtLeast(0L)
                 Log.i(TAG, "[INIT FLOW] LiteRT Engine initialized successfully on ${config.backend} (${lastInitializeDurationMs}ms) and cached.")
                 return NativeEngine(candidate, context.filesDir)
@@ -472,6 +499,10 @@ class LiteRTLMProvider @Inject constructor(
                     .build()
                 llm = LlmInference.createFromOptions(context, options)
                 lastInitializedBackend = "MediaPipe-${backend.name}"
+                lastInitializedModelId = spec.id
+                lastBackendFallbackReason = lastFailure?.let {
+                    "Prior MediaPipe backend failed (${it.javaClass.simpleName}): ${it.message}"
+                }
                 lastInitializeDurationMs = (System.currentTimeMillis() - tOpen).coerceAtLeast(0L)
                 Log.i(TAG, "[INIT FLOW] Legacy .task Engine initialized on MediaPipe-${backend.name} (${lastInitializeDurationMs}ms).")
                 return MediaPipeTaskEngine(llm)

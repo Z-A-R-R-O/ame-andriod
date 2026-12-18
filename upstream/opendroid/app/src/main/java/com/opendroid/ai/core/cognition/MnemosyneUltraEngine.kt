@@ -623,11 +623,33 @@ class MnemosyneUltraEngine @Inject constructor(
         )
     }
 
-    /** Restores exported MNEMOSYNE records into Room (FTS4 + embeddings), preserving existing unrelated IDs. */
-    suspend fun restoreExportJson(payload: String): Int {
+    /**
+     * Restores exported MNEMOSYNE records into Room (FTS4 + embeddings) cleanly.
+     * By default ([overwriteNewerOwnerKnowledge] = false), skips imported entries whose
+     * local existing record has a strictly newer `updatedAtMs` so stale backups cannot
+     * silently overwrite recent owner corrections or confirmed knowledge.
+     */
+    suspend fun restoreExportJson(
+        payload: String,
+        overwriteNewerOwnerKnowledge: Boolean = false
+    ): Int {
         val env = json.decodeFromString(MnemosyneExportEnvelope.serializer(), payload)
         if (env.records.isEmpty()) return 0
-        val entities = env.records.map { rec ->
+        val existingById = if (overwriteNewerOwnerKnowledge) emptyMap() else dao.getAll().associateBy { it.id }
+        val existingLatestByKey = if (overwriteNewerOwnerKnowledge) {
+            emptyMap()
+        } else {
+            dao.getAll()
+                .filter { it.isCurrentValid && it.logicalKey.isNotBlank() }
+                .groupBy { it.logicalKey }
+                .mapValues { (_, list) -> list.maxOf { it.updatedAtMs } }
+        }
+        val entities = env.records.mapNotNull { rec ->
+            if (!overwriteNewerOwnerKnowledge) {
+                val idNewer = existingById[rec.id]?.let { it.updatedAtMs > rec.updatedAtMs } == true
+                val keyNewer = existingLatestByKey[rec.logicalKey]?.let { it > rec.updatedAtMs } == true
+                if (idNewer || keyNewer) return@mapNotNull null
+            }
             val vec = LocalSemanticEmbedder.embedInt8("${rec.logicalKey} ${rec.content}")
             MnemosyneMemoryEntity(
                 id = rec.id,
@@ -646,8 +668,10 @@ class MnemosyneUltraEngine @Inject constructor(
                 isCurrentValid = rec.isCurrentValid
             )
         }
-        dao.upsertBatchIndexed(entities)
-        invalidateWarmIndex()
+        if (entities.isNotEmpty()) {
+            dao.upsertBatchIndexed(entities)
+            invalidateWarmIndex()
+        }
         return entities.size
     }
 

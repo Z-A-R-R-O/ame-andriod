@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Debug
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import com.opendroid.ai.core.llm.ArtifactVerificationResult
 import com.opendroid.ai.core.llm.CachingFileHashVerifier
 import com.opendroid.ai.core.llm.LLMProvider
@@ -39,7 +40,10 @@ data class OriginRuntimeSnapshot(
     val lastPeakPssMb: Double = 0.0,
     val thermalStatusCode: Int = 0,
     val activeAdapterId: String? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val requestedModelId: String = activeModelId,
+    val executedBackend: String = "",
+    val fallbackReason: String? = null
 )
 
 data class OriginBenchmarkReport(
@@ -51,7 +55,10 @@ data class OriginBenchmarkReport(
     val decodeTokensPerSec: Double,
     val peakPssMb: Double,
     val thermalStatus: Int,
-    val sampleOutput: String
+    val sampleOutput: String,
+    val requestedModelId: String = modelId,
+    val executedBackend: String = "",
+    val fallbackReason: String? = null
 )
 
 data class OriginSuiteComparisonRow(
@@ -180,6 +187,8 @@ class OriginLocalEngine @Inject constructor(
         providerOverride: LLMProvider? = null
     ): Pair<ValidatedResponseEnvelope, OriginBenchmarkReport> {
         val requested = OnDeviceModelRegistry.findById(modelId)
+        val providerInstance = providerOverride ?: liteRTLMProvider.get()
+        var substitutionReason: String? = null
         val spec = if (providerOverride != null) {
             requested
                 ?: OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
@@ -190,12 +199,34 @@ class OriginLocalEngine @Inject constructor(
                 ?: requested
                 ?: OnDeviceModelRegistry.recommendedFor(OnDeviceBackend.LITERT_LM)
                 ?: throw IllegalStateException("No LiteRT-LM model registered.")
-            // If thermal is HOT/SEVERE or Gemma RAM check fails, fall back cleanly to Qwen 2.5 0.5B if staged.
+            val liteRtProvider = liteRTLMProvider.get()
+            val alreadyResident = liteRtProvider.isModelCurrentlyResident(chosen.id)
+            if (!alreadyResident && liteRtProvider.isEngineResident()) {
+                liteRtProvider.releaseEngine()
+            }
+            val currentThermal = currentThermalStatus()
+            val memCompat = runCatching {
+                OnDeviceModelRegistry.checkDeviceMemoryCompatibility(
+                    context = context,
+                    spec = chosen,
+                    alreadyLoaded = alreadyResident
+                )
+            }
             if (chosen.id == "gemma-4-e2b-it-litert" &&
-                (currentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE ||
-                    runCatching { OnDeviceModelRegistry.checkDeviceMemoryCompatibility(context, chosen) }.isFailure)
+                (currentThermal >= PowerManager.THERMAL_STATUS_SEVERE || memCompat.isFailure)
             ) {
-                OnDeviceModelRegistry.findById("qwen-2.5-0.5b-it-litert")?.takeIf { isModelVerifiedInstalled(it) } ?: chosen
+                val qwen = OnDeviceModelRegistry.findById("qwen-2.5-0.5b-it-litert")?.takeIf { isModelVerifiedInstalled(it) }
+                if (qwen != null) {
+                    substitutionReason = if (currentThermal >= PowerManager.THERMAL_STATUS_SEVERE) {
+                        "THERMAL_SEVERE_FALLBACK (status=$currentThermal)"
+                    } else {
+                        "MEMORY_FALLBACK (${memCompat.exceptionOrNull()?.message ?: "insufficient RAM"})"
+                    }
+                    Log.w("OriginLocalEngine", "Fallback from ${chosen.id} -> ${qwen.id}: $substitutionReason")
+                    qwen
+                } else {
+                    chosen
+                }
             } else {
                 chosen
             }
@@ -212,7 +243,7 @@ class OriginLocalEngine @Inject constructor(
             systemPrompt
         }
 
-        val provider = providerOverride ?: liteRTLMProvider.get()
+        val provider = providerInstance
         val req = LLMRequest(
             systemPrompt = combinedSystem,
             messages = messages.ifEmpty {
@@ -254,6 +285,12 @@ class OriginLocalEngine @Inject constructor(
         val tokPerSec = if (approxTokens > 1) (approxTokens - 1) / decodeWindowSec else approxTokens / (totalMs / 1000.0)
         val pssMb = currentTotalPssMb()
         val verified = if (providerOverride != null) true else isModelVerifiedInstalled(spec)
+        val liteRtDiag = if (providerOverride == null) liteRTLMProvider.get() else null
+        val executedBackend = liteRtDiag?.lastInitializedBackend.orEmpty().ifBlank { provider.name }
+        val combinedFallbackReason = listOfNotNull(
+            substitutionReason,
+            liteRtDiag?.lastBackendFallbackReason
+        ).joinToString(" | ").ifBlank { null }
 
         _snapshot.value = OriginRuntimeSnapshot(
             activeModelId = spec.id,
@@ -265,7 +302,10 @@ class OriginLocalEngine @Inject constructor(
             lastPeakPssMb = pssMb,
             thermalStatusCode = currentThermalStatus(),
             activeAdapterId = activeAdapterId,
-            lastError = null
+            lastError = null,
+            requestedModelId = modelId,
+            executedBackend = executedBackend,
+            fallbackReason = combinedFallbackReason
         )
 
         val envelope = ValidatedResponseEnvelope.buildFrom(
@@ -284,7 +324,10 @@ class OriginLocalEngine @Inject constructor(
             decodeTokensPerSec = tokPerSec,
             peakPssMb = pssMb,
             thermalStatus = _snapshot.value.thermalStatusCode,
-            sampleOutput = envelope.displayText
+            sampleOutput = envelope.displayText,
+            requestedModelId = modelId,
+            executedBackend = executedBackend,
+            fallbackReason = combinedFallbackReason
         )
         return envelope to report
     }

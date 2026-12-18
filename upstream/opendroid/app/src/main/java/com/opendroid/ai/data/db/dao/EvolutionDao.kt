@@ -94,4 +94,23 @@ interface EvolutionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNeuralGate(gate: EvolutionNeuralGateEntity)
+
+    @Transaction
+    suspend fun upsertRestoreBundleAtomic(
+        gaps: List<EvolutionCuriosityGapEntity>,
+        mentorSessions: List<EvolutionMentorSessionEntity>,
+        codexSkills: List<EvolutionCodexSkillEntity>,
+        codexRevisions: List<EvolutionCodexRevisionEntity>,
+        scholarFindings: List<EvolutionScholarFindingEntity>,
+        ascensionCandidates: List<EvolutionAscensionCandidateEntity>,
+        neuralGates: List<EvolutionNeuralGateEntity>
+    ) {
+        gaps.forEach { upsertGap(it) }
+        mentorSessions.forEach { upsertMentorSession(it) }
+        codexSkills.forEach { upsertCodexSkill(it) }
+        codexRevisions.forEach { upsertCodexRevision(it) }
+        scholarFindings.forEach { upsertScholarFinding(it) }
+        ascensionCandidates.forEach { upsertAscensionCandidate(it) }
+        neuralGates.forEach { upsertNeuralGate(it) }
+    }
 }
