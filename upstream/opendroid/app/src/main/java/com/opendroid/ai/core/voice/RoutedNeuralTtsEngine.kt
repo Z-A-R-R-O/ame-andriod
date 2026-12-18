@@ -90,26 +90,46 @@ class RoutedNeuralTtsEngine(
 
     override fun warmUp(architecture: TtsModelArchitecture) {
         if (architecture == TtsModelArchitecture.OMNIVOICE_GGUF) {
-            val ov = omniVoiceEngine ?: return
-            if (!ov.isModelAvailable()) return
-            if (liteRtEngine.isLoaded) liteRtEngine.unload()
-            if (sherpaEngine.isLoaded) sherpaEngine.unload()
-            ov.warmUp(TtsModelArchitecture.OMNIVOICE_GGUF)
-            return
+            val ov = omniVoiceEngine
+            if (ov != null &&
+                ov.isModelAvailable() &&
+                !ov.isHardThermalSafetyBlocked() &&
+                !ov.shouldYieldToKokoroAtTurnStart()
+            ) {
+                if (liteRtEngine.isLoaded) liteRtEngine.unload()
+                if (sherpaEngine.isLoaded) sherpaEngine.unload()
+                ov.warmUp(TtsModelArchitecture.OMNIVOICE_GGUF)
+                return
+            }
+            // Thermal yield/block or unavailable: fall through to prewarm Kokoro so fallback starts hot.
         }
         when (selectKokoroRoute()) {
             Route.LITERT_GPU, Route.LITERT_CPU -> {
                 if (omniVoiceEngine?.isLoaded == true) omniVoiceEngine.unload()
                 if (sherpaEngine.isLoaded) sherpaEngine.unload()
-                liteRtEngine.warmUp(architecture)
+                liteRtEngine.warmUp(TtsModelArchitecture.KOKORO_82M)
             }
             Route.SHERPA_CPU -> {
                 if (omniVoiceEngine?.isLoaded == true) omniVoiceEngine.unload()
                 if (liteRtEngine.isLoaded) liteRtEngine.unload()
-                sherpaEngine.warmUp(architecture)
+                sherpaEngine.warmUp(TtsModelArchitecture.KOKORO_82M)
             }
             Route.NONE -> Unit
         }
+    }
+
+    override fun warmUpSmart(outputProvider: VoiceOutputProvider) {
+        val ov = omniVoiceEngine
+        val shouldWarmOmni = (outputProvider == VoiceOutputProvider.AUTO ||
+            outputProvider == VoiceOutputProvider.OMNIVOICE_ADAPTIVE) &&
+            ov != null &&
+            ov.isModelAvailable() &&
+            !ov.isHardThermalSafetyBlocked() &&
+            !ov.shouldYieldToKokoroAtTurnStart()
+        warmUp(
+            if (shouldWarmOmni) TtsModelArchitecture.OMNIVOICE_GGUF
+            else TtsModelArchitecture.KOKORO_82M
+        )
     }
 
     override fun openOmniVoiceTurnSession(

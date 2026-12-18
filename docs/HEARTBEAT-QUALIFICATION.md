@@ -98,4 +98,33 @@ Measured via physical `RZCX10CZKRZ` `SYNCHRONY_STAGE_TRACE`, `SYNCHRONY_50TURN_S
 
 1. **Audition Review:** Listen to the 40 exported WAVs in `C:\Ame\heartbeat-evidence\audition_wavs\` (especially greetings, `[laughter]`, `[surprise-oh]`, `[sigh]`, gratitude, and goodnight cadence).
 2. **Live Microphone Session:** Speak real conversational queries in English, Indian English, Tamil, Hindi, and mixed switching in the live S24 UI (confirming real acoustic word error rate and barge-in AEC feel).
+
+---
+
+## 8. FLASH V Speed Optimization Addendum
+
+Implemented after `5dd8bde` (`heartbeat-qualified`) to eliminate blocking multi-model orchestration, redundant DataStore reads, thermal-blind warmup, and serialized audio-cut delays:
+
+1. **Streaming PRISM Multi-Model Orchestration ([PrismOrchestrationEngine.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/cognition/PrismOrchestrationEngine.kt), [AgentLoop.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/agent/AgentLoop.kt)):**
+   - Added real token streaming in `orchestrateStreamingTurn` for `RACE` (first valid token stream claims ownership and cancels slower competitors) and `HYBRID` / `PARALLEL` (fastest non-local streaming lead feeds live UI & `SpokenClauseSegmenter` with zero-repetition pre-chunk failover), expanding `useStreamingOrchestration` from `{FAILOVER}` to `{FAILOVER, RACE, HYBRID, PARALLEL}`.
+   - Synchronized `dispatchBeginSpeechStream(replyId)` on Chunk 1 in `AgentLoop.onStreamedTextChunk` before inserting the partial assistant bubble, eliminating premature `IDLE` observer races (`spokenVerified` improved from `0` to `9/9` on streamed `Synchrony50Turn` runs).
+2. **Zero-IPC Config Caching ([GeminiProvider.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/llm/providers/GeminiProvider.kt), [LiteRTLMProvider.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/llm/providers/LiteRTLMProvider.kt), [TextToSpeechEngine.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/TextToSpeechEngine.kt)):**
+   - Eager background `LLMConfig` caching via `fastConfig()` eliminates repeated `settingsRepository.llmConfig.first()` DataStore hops per request and per spoken clause.
+3. **Thermal-Aware TTS Warmup, Speculative Chat Entry Warmup & Lock-Free Barge-In ([RoutedNeuralTtsEngine.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/RoutedNeuralTtsEngine.kt), [FlashSpeechPlanner.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/FlashSpeechPlanner.kt), [AudioSessionCoordinator.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/core/voice/AudioSessionCoordinator.kt), [ChatViewModel.kt](file:///C:/Ame/ame-andriod/upstream/opendroid/app/src/main/java/com/opendroid/ai/ui/viewmodel/ChatViewModel.kt)):**
+   - Added `warmUpSmart(outputProvider)` so thermal yield keeps `Kokoro White` hot instead of unloading it for blocked `OmniVoice`.
+   - Tightened Clause-0 minimum from `16`/`14` to `11`/`10` chars in `FlashSpeechPlanner`.
+   - Added lock-free `ttsEngine.stop()` ahead of `runSerialized` in `stopSpeaking()` and `emergencyStop()`.
+   - Added non-blocking `ChatAgent.prewarmForChatSession()` on `ChatViewModel` init for memory index, conversational ASR/TTS, and local/hybrid LiteRT residency.
+
+### Measured FLASH V Physical S24 Improvements (`RZCX10CZKRZ`)
+
+| Metric | HEARTBEAT Baseline (`5dd8bde`) | FLASH V (`feat/ame-002-cognition`) |
+|---|---|---|
+| **`HYBRID` Spoken / Stream Onset (`SYNCHRONY_STAGE_TRACE`)** | `8,989–18,088 ms` (`onsetMs` blocked on all models) | `ttftMs=537–981 ms`, `firstClauseMs=611–1,066 ms`, spoken Turn 10 `wallMs=4,075 ms` (`Kokoro White`), `HeartbeatS24` `LIVE_TURN` `3,083–4,458 ms` (`ANGELIC OmniVoice`) |
+| **Warm `Gemini 2.5 Flash` `MANUAL` TTFT / Total** | `1,021–1,764 ms` / `1,104–1,881 ms` | `667–855 ms` / `854–1,087 ms` (`Synchrony50Turn` & `NeuralisAccept`) |
+| **`stopSpeaking()` / `emergencyStop()` Latency** | `140–784 ms` under 50-turn `HYBRID` load | **`0 ms` `emergencyStopMs`**, **`7–21 ms` `stopMs`** across all spoken turns (`Synchrony50Turn`: `12, 7, 21, 13, 11 ms`; `HeartbeatS24`: `11–17 ms`) |
+| **`Synchrony50TurnS24InstrumentedTest`** | `50/50` (`117.8s`) | `50/50` (`129.0s`, `spokenVerified=9/9`, `memHits=5`, `memMs=12 ms`) |
+| **`HeartbeatS24InstrumentedTest`** | Passed | **PASSED** (`26.9s`, `latenciesMs=[3528, 4458, 3083]`, `memMs=12`, `thermal=1`) |
+| **`NeuralisFullQualificationS24InstrumentedTest`** | Passed | **PASSED** (`46.1s` solo; `10K` Mnemosyne `p95=23 ms`, all 7 PRISM modes ok; note: combined 6-suite chain hit `lmkd` until run standalone) |
+| **`ResonanceS24InstrumentedTest`** | Passed | **PASSED** (`31.7s` solo once Telecom call focus released; `underruns=0`, `maxGapMs=0`, `STOP_SPEAK settleMs=19`) |
 3. **End-to-End Warm Speech Target:** While warm local TTFT (`1,494 ms`) and warm cloud TTFT (`1,021–1,764 ms`) meet generation targets, combined TTS initialization / synthesis onset during heavy `HYBRID` or thermal throttling remains `> 2.5s` (`2.6–18.0s`).

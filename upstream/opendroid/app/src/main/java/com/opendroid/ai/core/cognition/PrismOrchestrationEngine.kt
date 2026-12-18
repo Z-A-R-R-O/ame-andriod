@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -105,7 +106,7 @@ class PrismOrchestrationEngine private constructor(
         } else {
             config.modelExecutionMode
         }
-        if (effectiveMode in setOf(ModelExecutionMode.RACE, ModelExecutionMode.COUNCIL, ModelExecutionMode.PARALLEL, ModelExecutionMode.HYBRID)) {
+        if (effectiveMode == ModelExecutionMode.COUNCIL) {
             val full = orchestrateTurn(
                 config = config,
                 systemPrompt = systemPrompt,
@@ -134,6 +135,35 @@ class PrismOrchestrationEngine private constructor(
         )
         require(candidates.isNotEmpty()) {
             "No eligible providers available for streaming mode=${effectiveMode.name}."
+        }
+        if (effectiveMode == ModelExecutionMode.RACE) {
+            return executeStreamingRace(
+                candidates = candidates,
+                config = config,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                emotionalContext = emotionalContext,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                thinkingBudget = thinkingBudget,
+                tStart = tStart,
+                onChunk = onChunk
+            )
+        }
+        if (effectiveMode == ModelExecutionMode.HYBRID || effectiveMode == ModelExecutionMode.PARALLEL) {
+            return executeStreamingHybridOrParallel(
+                candidates = candidates,
+                mode = effectiveMode,
+                config = config,
+                systemPrompt = systemPrompt,
+                messages = messages,
+                emotionalContext = emotionalContext,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                thinkingBudget = thinkingBudget,
+                tStart = tStart,
+                onChunk = onChunk
+            )
         }
         val outcomes = mutableListOf<PrismCandidateOutcome>()
         val targets = if (effectiveMode == ModelExecutionMode.FAILOVER) candidates else listOf(candidates.first())
@@ -217,6 +247,301 @@ class PrismOrchestrationEngine private constructor(
         val errs = outcomes.joinToString("; ") { "${it.providerName}: ${it.failureReason ?: "failed"}" }
         throw IllegalStateException("PRISM streaming ${effectiveMode.label} failed: $errs")
     }
+
+    private suspend fun executeStreamingRace(
+        candidates: List<ProviderConnectionSpec>,
+        config: LLMConfig,
+        systemPrompt: String,
+        messages: List<ChatMessage>,
+        emotionalContext: EmotionalContextEstimate?,
+        temperature: Float,
+        maxTokens: Int,
+        thinkingBudget: Int?,
+        tStart: Long,
+        onChunk: suspend (String) -> Unit
+    ): PrismOrchestrationResult = coroutineScope {
+        val claimedWinner = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val winnerOutcome = CompletableDeferred<PrismCandidateOutcome>()
+        val outcomesById = java.util.concurrent.ConcurrentHashMap<String, PrismCandidateOutcome>()
+        val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
+        val chunkMutex = kotlinx.coroutines.sync.Mutex()
+
+        val jobs = candidates.map { spec ->
+            launch {
+                val t0 = System.nanoTime()
+                val buf = StringBuilder()
+                val attempt = runCatching {
+                    val provider = providerLookup.resolveProvider(spec.providerName)
+                    provider.streamComplete(
+                        LLMRequest(
+                            systemPrompt = systemPrompt,
+                            messages = messages,
+                            model = spec.defaultModelId.ifBlank { null },
+                            temperature = temperature,
+                            maxTokens = maxTokens,
+                            responseFormat = ResponseFormat.TEXT,
+                            thinkingBudget = thinkingBudget
+                        )
+                    ).collect { rawChunk ->
+                        val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
+                        if (chunk.isEmpty()) return@collect
+                        val owner = claimedWinner.get()
+                        if (owner != null && owner != spec.id) {
+                            throw CancellationException("Race stream already won by $owner")
+                        }
+                        chunkMutex.withLock {
+                            val currentOwner = claimedWinner.get()
+                            if (currentOwner == null) {
+                                claimedWinner.set(spec.id)
+                            } else if (currentOwner != spec.id) {
+                                throw CancellationException("Race stream already won by $currentOwner")
+                            }
+                            buf.append(chunk)
+                            onChunk(chunk)
+                        }
+                    }
+                }
+                val err = attempt.exceptionOrNull()
+                if (err is CancellationException && claimedWinner.get() != spec.id) {
+                    outcomesById[spec.id] = PrismCandidateOutcome(
+                        connectionId = spec.id,
+                        providerName = spec.providerName,
+                        modelId = spec.defaultModelId,
+                        latencyMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L),
+                        succeeded = false,
+                        cancelledByRace = true,
+                        failureReason = "Cancelled after faster valid stream claimed",
+                        privacyTier = spec.privacyTier
+                    )
+                    if (remaining.decrementAndGet() == 0 && !winnerOutcome.isCompleted) {
+                        winnerOutcome.completeExceptionally(IllegalStateException("All streaming race candidates failed."))
+                    }
+                    return@launch
+                }
+                if (err is CancellationException) throw err
+                val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                val clean = buf.toString().trim()
+                val ok = err == null && isAcceptableResponse(clean)
+                val outcome = PrismCandidateOutcome(
+                    connectionId = spec.id,
+                    providerName = spec.providerName,
+                    modelId = spec.defaultModelId,
+                    latencyMs = elapsedMs,
+                    content = clean,
+                    tokensUsed = clean.length / 4,
+                    succeeded = ok,
+                    failureReason = err?.localizedMessage ?: if (!ok) "Blank/invalid stream" else null,
+                    privacyTier = spec.privacyTier
+                )
+                outcomesById[spec.id] = outcome
+                if (ok && claimedWinner.get() == spec.id) {
+                    winnerOutcome.complete(outcome)
+                } else if (claimedWinner.get() == spec.id) {
+                    winnerOutcome.completeExceptionally(
+                        IllegalStateException("PRISM streaming Race halted mid-stream: ${outcome.failureReason}")
+                    )
+                } else if (remaining.decrementAndGet() == 0 && !winnerOutcome.isCompleted) {
+                    winnerOutcome.completeExceptionally(IllegalStateException("All streaming race candidates failed."))
+                }
+            }
+        }
+
+        val win = try {
+            winnerOutcome.await()
+        } finally {
+            jobs.forEach { if (it.isActive) it.cancel() }
+        }
+        recordProviderUsage(candidates.first { it.id == win.connectionId })
+        val env = ValidatedResponseEnvelope.buildFrom(
+            rawText = win.content,
+            providerName = win.providerName,
+            modelId = win.modelId,
+            emotionalContext = emotionalContext,
+            personalityConfig = config.personalityProfile,
+            latencyMs = win.latencyMs,
+            tokensUsed = win.tokensUsed,
+            usedFallback = false
+        )
+        val totalMs = ((System.nanoTime() - tStart) / 1_000_000L).coerceAtLeast(1L)
+        val ordered = candidates.map { spec ->
+            outcomesById[spec.id] ?: PrismCandidateOutcome(
+                connectionId = spec.id,
+                providerName = spec.providerName,
+                modelId = spec.defaultModelId,
+                latencyMs = 0L,
+                succeeded = false,
+                cancelledByRace = true,
+                privacyTier = spec.privacyTier
+            )
+        }
+        val finalized = PrismOrchestrationResult(
+            envelope = env,
+            modeUsed = ModelExecutionMode.RACE,
+            winningConnectionId = win.connectionId,
+            attributionSummary = "Race stream winner: ${win.providerName} (${win.modelId}) in ${win.latencyMs}ms",
+            outcomes = ordered,
+            totalElapsedMs = totalMs
+        )
+        _lastOrchestration.value = finalized
+        finalized
+    }
+
+    private suspend fun executeStreamingHybridOrParallel(
+        candidates: List<ProviderConnectionSpec>,
+        mode: ModelExecutionMode,
+        config: LLMConfig,
+        systemPrompt: String,
+        messages: List<ChatMessage>,
+        emotionalContext: EmotionalContextEstimate?,
+        temperature: Float,
+        maxTokens: Int,
+        thinkingBudget: Int?,
+        tStart: Long,
+        onChunk: suspend (String) -> Unit
+    ): PrismOrchestrationResult = coroutineScope {
+        // Prioritize the fastest cloud streaming candidate as primary live responder while
+        // secondary local/peer review stays non-blocking on first-audio onset.
+        val prioritized = candidates.sortedBy { if (it.privacyTier == PrivacyTier.LOCAL_PRIVATE) 1 else 0 }
+        val lead = prioritized.first()
+        val outcomes = mutableListOf<PrismCandidateOutcome>()
+        var emittedPrimary = false
+        val leadBuf = StringBuilder()
+        val tLead0 = System.nanoTime()
+
+        val leadAttempt = runCatching {
+            val provider = providerLookup.resolveProvider(lead.providerName)
+            provider.streamComplete(
+                LLMRequest(
+                    systemPrompt = systemPrompt,
+                    messages = messages,
+                    model = lead.defaultModelId.ifBlank { null },
+                    temperature = temperature,
+                    maxTokens = maxTokens,
+                    responseFormat = ResponseFormat.TEXT,
+                    thinkingBudget = thinkingBudget
+                )
+            ).collect { rawChunk ->
+                val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
+                if (chunk.isNotEmpty()) {
+                    emittedPrimary = true
+                    leadBuf.append(chunk)
+                    onChunk(chunk)
+                }
+            }
+        }
+        val leadMs = ((System.nanoTime() - tLead0) / 1_000_000L).coerceAtLeast(1L)
+        val leadErr = leadAttempt.exceptionOrNull()
+        if (leadErr is CancellationException) throw leadErr
+        val leadClean = leadBuf.toString().trim()
+        val leadOk = leadErr == null && isAcceptableResponse(leadClean)
+        outcomes += PrismCandidateOutcome(
+            connectionId = lead.id,
+            providerName = lead.providerName,
+            modelId = lead.defaultModelId,
+            latencyMs = leadMs,
+            content = leadClean,
+            tokensUsed = leadClean.length / 4,
+            succeeded = leadOk,
+            failureReason = leadErr?.localizedMessage ?: if (!leadOk) "Blank stream" else null,
+            privacyTier = lead.privacyTier
+        )
+        if (leadOk) {
+            recordProviderUsage(lead)
+            val env = ValidatedResponseEnvelope.buildFrom(
+                rawText = leadClean,
+                providerName = lead.providerName,
+                modelId = lead.modelIdOrDefault(),
+                emotionalContext = emotionalContext,
+                personalityConfig = config.personalityProfile,
+                latencyMs = leadMs,
+                tokensUsed = leadClean.length / 4,
+                usedFallback = false
+            )
+            val totalMs = ((System.nanoTime() - tStart) / 1_000_000L).coerceAtLeast(1L)
+            val finalized = PrismOrchestrationResult(
+                envelope = env,
+                modeUsed = mode,
+                winningConnectionId = lead.id,
+                attributionSummary = "${mode.label} stream: ${lead.providerName} (${lead.defaultModelId}) in ${leadMs}ms",
+                outcomes = outcomes,
+                totalElapsedMs = totalMs
+            )
+            _lastOrchestration.value = finalized
+            return@coroutineScope finalized
+        }
+        if (emittedPrimary) {
+            throw IllegalStateException("PRISM streaming ${mode.label} halted mid-stream after partial output: ${leadErr?.localizedMessage}")
+        }
+        // Failover cleanly to remaining candidate stream if lead produced 0 chunks
+        for ((idx, backup) in prioritized.drop(1).withIndex()) {
+            val tB0 = System.nanoTime()
+            val bBuf = StringBuilder()
+            val bAttempt = runCatching {
+                providerLookup.resolveProvider(backup.providerName).streamComplete(
+                    LLMRequest(
+                        systemPrompt = systemPrompt,
+                        messages = messages,
+                        model = backup.defaultModelId.ifBlank { null },
+                        temperature = temperature,
+                        maxTokens = maxTokens,
+                        responseFormat = ResponseFormat.TEXT,
+                        thinkingBudget = thinkingBudget
+                    )
+                ).collect { rawChunk ->
+                    val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
+                    if (chunk.isNotEmpty()) {
+                        bBuf.append(chunk)
+                        onChunk(chunk)
+                    }
+                }
+            }
+            val bErr = bAttempt.exceptionOrNull()
+            if (bErr is CancellationException) throw bErr
+            val bMs = ((System.nanoTime() - tB0) / 1_000_000L).coerceAtLeast(1L)
+            val bClean = bBuf.toString().trim()
+            val bOk = bErr == null && isAcceptableResponse(bClean)
+            outcomes += PrismCandidateOutcome(
+                connectionId = backup.id,
+                providerName = backup.providerName,
+                modelId = backup.defaultModelId,
+                latencyMs = bMs,
+                content = bClean,
+                tokensUsed = bClean.length / 4,
+                succeeded = bOk,
+                failureReason = bErr?.localizedMessage,
+                privacyTier = backup.privacyTier
+            )
+            if (bOk) {
+                recordProviderUsage(backup)
+                val env = ValidatedResponseEnvelope.buildFrom(
+                    rawText = bClean,
+                    providerName = backup.providerName,
+                    modelId = backup.defaultModelId,
+                    emotionalContext = emotionalContext,
+                    personalityConfig = config.personalityProfile,
+                    latencyMs = bMs,
+                    tokensUsed = bClean.length / 4,
+                    usedFallback = true
+                )
+                val totalMs = ((System.nanoTime() - tStart) / 1_000_000L).coerceAtLeast(1L)
+                val finalized = PrismOrchestrationResult(
+                    envelope = env,
+                    modeUsed = mode,
+                    winningConnectionId = backup.id,
+                    attributionSummary = "${mode.label} failover #${idx + 1}: ${backup.providerName} (${backup.defaultModelId})",
+                    outcomes = outcomes,
+                    totalElapsedMs = totalMs,
+                    usedFailover = true
+                )
+                _lastOrchestration.value = finalized
+                return@coroutineScope finalized
+            }
+        }
+        val errs = outcomes.joinToString("; ") { "${it.providerName}: ${it.failureReason ?: "failed"}" }
+        throw IllegalStateException("PRISM streaming ${mode.label} failed: $errs")
+    }
+
+    private fun ProviderConnectionSpec.modelIdOrDefault(): String = defaultModelId
 
     private fun recordProviderUsage(spec: ProviderConnectionSpec) {
         if (spec.estimatedCostPerTurnUsd <= 0.0) return

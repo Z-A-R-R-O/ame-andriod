@@ -623,4 +623,17 @@ class AudioSessionCoordinatorTest {
 
         assertEquals(1, f.tracker.maxConcurrentMicConsumers)
     }
+
+    @Test
+    fun `flash v stopSpeaking cuts active tts output immediately`() {
+        val f = Fixture()
+        f.startService(wakeEnabled = true)
+        f.coordinator.speak("Long assistant reply in progress.", utteranceId = "flash5-cut")
+        assertEquals(AudioSessionState.SPEAKING, f.coordinator.state.value)
+        assertTrue(f.tts.isSpeaking)
+
+        f.coordinator.stopSpeaking()
+        assertFalse(f.tts.isSpeaking)
+        assertEquals(AudioSessionState.STANDBY, f.coordinator.state.value)
+    }
 }

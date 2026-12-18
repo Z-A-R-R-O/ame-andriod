@@ -362,6 +362,9 @@ interface ChatAgent {
     fun forgetSession(sessionId: String)
     fun cancelCurrentTask()
 
+    /** Non-blocking chat-entry warmup for memory index, thermal-safe TTS, ASR, and local LLM if active. */
+    fun prewarmForChatSession() {}
+
     /** Id of the contact picker message the running task is waiting on, or null. */
     val pendingContactPickerMessageId: StateFlow<String?>
 
@@ -397,6 +400,28 @@ class AgentLoop @Inject constructor(
         }
     )
     private val queryMutex = Mutex()
+    private val chatPrewarmInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    override fun prewarmForChatSession() {
+        if (!chatPrewarmInFlight.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val config = runCatching { settingsRepository.llmConfig.first() }.getOrNull() ?: return@launch
+                if (!config.voiceOutputMuted &&
+                    config.responseModalityPolicy != com.opendroid.ai.core.voice.ResponseModalityPolicy.TEXT_ONLY
+                ) {
+                    audioSessionCoordinator.prewarmConversationalAudio()
+                }
+                cognitiveOrchestrator.prewarmMemoryIndex()
+                llmProviderFactory.prewarmLocalModelIfSafe(
+                    config = config,
+                    isNetworkAvailable = memoryManager.workingMemory.isInternetAvailable
+                )
+            } finally {
+                chatPrewarmInFlight.set(false)
+            }
+        }
+    }
 
     // The currently in-flight processQuery/approveProposedPlan job, if any. Tracked so a
     // fresh query (or an explicit cancel) can stop whatever the agent is doing right now.
@@ -1041,7 +1066,7 @@ class AgentLoop @Inject constructor(
                 if (requiresAction) {
                     generatePlan(userMsg, context, sessionId)
                 } else {
-                    executeSimpleQuery(userMsg, sessionId)
+                    executeSimpleQuery(userMsg, sessionId, preloadedConfig = llmConfig)
                 }
     }
 
@@ -1128,14 +1153,18 @@ class AgentLoop @Inject constructor(
         _agentState.value = AgentState.Error(error.title())
     }
 
-    private suspend fun executeSimpleQuery(userMsg: ChatMessage, sessionId: String) {
+    private suspend fun executeSimpleQuery(
+        userMsg: ChatMessage,
+        sessionId: String,
+        preloadedConfig: com.opendroid.ai.data.models.LLMConfig? = null
+    ) {
         val runId = UUID.randomUUID().toString()
         val requestId = userMsg.id
         activeCognitiveRequestId = requestId
         val startNs = System.nanoTime()
         var prep: com.opendroid.ai.core.cognition.NexusTurnPreparation? = null
         try {
-            val llmConfig = settingsRepository.llmConfig.first()
+            val llmConfig = preloadedConfig ?: settingsRepository.llmConfig.first()
             val recentSpeech = lastSpeechResultProvider?.invoke()
                 ?.takeIf { it.text.equals(userMsg.text, ignoreCase = true) || it.originalRawText.equals(userMsg.text, ignoreCase = true) }
             voicePipelineTracer?.markPromptBuildStart(isVoiceTurn = recentSpeech != null)
@@ -1344,17 +1373,29 @@ class AgentLoop @Inject constructor(
                 com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
                 com.opendroid.ai.core.cognition.ModelExecutionMode.FAILOVER
             )
+            val useStreamingOrchestration = llmConfig.modelExecutionMode in setOf(
+                com.opendroid.ai.core.cognition.ModelExecutionMode.FAILOVER,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.RACE,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
+                com.opendroid.ai.core.cognition.ModelExecutionMode.PARALLEL
+            )
 
             suspend fun onStreamedTextChunk(chunk: String) {
                 voicePipelineTracer?.markFirstAiToken()
                 cognitiveOrchestrator.updateLifecycleFromAgent(_agentState.value, hasStreamedToken = true)
                 currentReplyText += chunk
                 val nowNs = System.nanoTime()
+                if (clauseSegmenter != null && activeSpeakStreamId.isEmpty() && currentReplyText.isNotBlank()) {
+                    // Mark VoicePlaybackStage.PREPARING synchronously on Chunk 1 before publishing the message bubble.
+                    activeSpeakStreamId = dispatchBeginSpeechStream(replyId)
+                }
                 val emittedClause = if (clauseSegmenter != null) {
                     val readyClauses = clauseSegmenter.appendDelta(chunk)
                     for (clause in readyClauses) {
-                        if (activeSpeakStreamId.isEmpty()) {
+                        if (!queuedAnyClause) {
                             voicePipelineTracer?.markFirstSpeakableClause()
+                        }
+                        if (activeSpeakStreamId.isEmpty()) {
                             activeSpeakStreamId = dispatchBeginSpeechStream(replyId)
                         }
                         if (activeSpeakStreamId.isNotEmpty()) {
@@ -1377,7 +1418,7 @@ class AgentLoop @Inject constructor(
             voicePipelineTracer?.markAiRequestSubmitted()
             unifiedStateStore.update { it.copy(phase = com.opendroid.ai.core.cognition.SynchronyTurnPhase.GENERATING) }
             var orchestratedAttribution: String? = null
-            if (useMultiModelOrchestration && llmConfig.modelExecutionMode == com.opendroid.ai.core.cognition.ModelExecutionMode.FAILOVER) {
+            if (useStreamingOrchestration) {
                 try {
                     val prismResult = prismOrchestrationEngine.orchestrateStreamingTurn(
                         config = llmConfig,
@@ -1398,6 +1439,9 @@ class AgentLoop @Inject constructor(
                 } catch (c: CancellationException) {
                     throw c
                 } catch (e: Exception) {
+                    if (activeSpeakStreamId.isNotEmpty()) {
+                        onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
+                    }
                     val failure = com.opendroid.ai.core.llm.error.LLMErrorMapper.fromThrowable(
                         provider.name,
                         resolvedModel,
@@ -1434,6 +1478,9 @@ class AgentLoop @Inject constructor(
                 } catch (c: CancellationException) {
                     throw c
                 } catch (e: Exception) {
+                    if (activeSpeakStreamId.isNotEmpty()) {
+                        onSpeakStreamFinishCallback?.invoke(activeSpeakStreamId)
+                    }
                     val failure = com.opendroid.ai.core.llm.error.LLMErrorMapper.fromThrowable(
                         provider.name,
                         resolvedModel,

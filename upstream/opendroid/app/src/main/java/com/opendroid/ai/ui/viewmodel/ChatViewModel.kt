@@ -65,6 +65,10 @@ class ChatViewModel private constructor(
 
     private var ownedDictationSessionId: Long? = null
 
+    init {
+        agentLoop.prewarmForChatSession()
+    }
+
     val audioSessionSnapshot: StateFlow<AudioSessionSnapshot> =
         audioSessionCoordinator?.snapshot ?: MutableStateFlow(AudioSessionSnapshot())
 

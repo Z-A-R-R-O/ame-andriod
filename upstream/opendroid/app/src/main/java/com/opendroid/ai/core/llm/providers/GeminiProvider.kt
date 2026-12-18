@@ -5,11 +5,15 @@ import com.google.gson.JsonObject
 import com.opendroid.ai.core.llm.*
 import com.opendroid.ai.core.llm.error.ProviderErrorDetail
 import com.opendroid.ai.core.llm.error.toSafeProviderException
+import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.repository.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,9 +34,24 @@ class GeminiProvider @Inject constructor(
 
     private val gson = Gson()
     private val mediaType = "application/json; charset=utf-8".toMediaType()
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var cachedConfig: LLMConfig? = null
+
+    init {
+        cacheScope.launch {
+            runCatching {
+                settingsRepository.llmConfig.collect { cfg ->
+                    cachedConfig = cfg
+                }
+            }
+        }
+    }
+
+    private suspend fun fastConfig(): LLMConfig =
+        cachedConfig ?: settingsRepository.llmConfig.first().also { cachedConfig = it }
 
     override suspend fun complete(request: LLMRequest): LLMResponse {
-        val config = settingsRepository.llmConfig.first()
+        val config = fastConfig()
         val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: ProviderCatalog.defaultModel(name)
 
         // On-device Nano Mock fallback (to prevent crashes and support offline testing)
@@ -162,7 +181,7 @@ class GeminiProvider @Inject constructor(
     }
 
     override fun streamComplete(request: LLMRequest): Flow<String> = flow {
-        val config = settingsRepository.llmConfig.first()
+        val config = fastConfig()
         val selectedModel = request.model?.takeIf { it.isNotBlank() } ?: ProviderCatalog.defaultModel(name)
         if (selectedModel == "gemini-nano") {
             emit(executeNanoMock(request).content)

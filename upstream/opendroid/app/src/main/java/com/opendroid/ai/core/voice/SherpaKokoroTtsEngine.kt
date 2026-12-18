@@ -114,6 +114,7 @@ interface OfflineKokoroTtsPort {
     fun isModelAvailable(): Boolean
     fun isArchitectureAvailable(architecture: TtsModelArchitecture): Boolean = isModelAvailable()
     fun warmUp(architecture: TtsModelArchitecture = TtsModelArchitecture.KOKORO_82M) {}
+    fun warmUpSmart(outputProvider: VoiceOutputProvider = VoiceOutputProvider.AUTO) { warmUp() }
     fun openStreamingSession(
         speakerId: Int,
         speed: Float,

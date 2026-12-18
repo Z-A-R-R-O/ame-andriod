@@ -5,11 +5,15 @@ import android.os.Build
 import android.util.Log
 import com.opendroid.ai.core.llm.*
 import com.opendroid.ai.data.models.ChatMessage
+import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.models.selectedModelFor
 import com.opendroid.ai.data.repository.SettingsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -49,6 +53,21 @@ class LiteRTLMProvider @Inject constructor(
     private val artifactVerifier = ModelArtifactVerifier(
         hashVerifier = CachingFileHashVerifier()
     )
+    private val configScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var cachedConfig: LLMConfig? = null
+
+    init {
+        configScope.launch {
+            settingsRepository.llmConfig.collect { cfg ->
+                cachedConfig = cfg
+            }
+        }
+    }
+
+    private suspend fun fastConfig(): LLMConfig =
+        cachedConfig ?: settingsRepository.llmConfig.first().also { cachedConfig = it }
 
     companion object {
         private const val TAG = "LiteRTLMProvider"
@@ -112,7 +131,7 @@ class LiteRTLMProvider @Inject constructor(
 
     /** Safely pre-loads the active on-device LiteRT model into resident RAM if already downloaded. */
     suspend fun prewarmIfConfigured(): Boolean = withContext(Dispatchers.IO) {
-        val modelId = settingsRepository.llmConfig.first().selectedModelFor(name)
+        val modelId = fastConfig().selectedModelFor(name)
         val spec = modelRepository.get().resolveLiteRTSpec(modelId) ?: return@withContext false
         val modelPath = getModelFilePath(spec)
         if (engineHost.holds(modelPath)) return@withContext true
@@ -202,7 +221,7 @@ class LiteRTLMProvider @Inject constructor(
         messages: List<ChatMessage>,
         tools: List<ToolDefinition>
     ): Flow<StreamChunk> = flow {
-        val modelId = settingsRepository.llmConfig.first().selectedModelFor(name)
+        val modelId = fastConfig().selectedModelFor(name)
         try {
             val spec = resolveModelSpec(modelId)
             checkSdkCompatibility(spec)

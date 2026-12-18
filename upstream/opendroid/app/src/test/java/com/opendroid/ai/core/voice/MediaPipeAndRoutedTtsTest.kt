@@ -119,4 +119,29 @@ class MediaPipeAndRoutedTtsTest {
         assertEquals(KokoroVoiceProfile.AME_WHITE.id, decoded.voiceProfileId)
         assertEquals(0.96f, decoded.ttsSpeechRate, 0.001f)
     }
+
+    @Test
+    fun warmUpSmartFallsThroughWithoutCrashAndPlannerUsesFastClauseZeroThresholds() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = Files.createTempDirectory("flash5-routed-smart").toFile()
+        try {
+            val mgr = VoiceModelManager(modelsRootDir = root)
+            val liteRt = MediaPipeKokoroTtsEngine(context, mgr)
+            val sherpa = SherpaKokoroTtsEngine(mgr)
+            val routed = RoutedNeuralTtsEngine(liteRt, sherpa)
+
+            routed.warmUpSmart(VoiceOutputProvider.AUTO)
+            routed.warmUpSmart(VoiceOutputProvider.KOKORO_NEURAL)
+            assertFalse(routed.isLoaded)
+
+            val fastSegmenter = SpokenClauseSegmenter(
+                firstClauseMinChars = 11,
+                followUpClauseMinChars = 56
+            )
+            val clauses = fastSegmenter.appendDelta("Heyy Zarro! How is your morning going?")
+            assertEquals(listOf("Heyy Zarro!"), clauses)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

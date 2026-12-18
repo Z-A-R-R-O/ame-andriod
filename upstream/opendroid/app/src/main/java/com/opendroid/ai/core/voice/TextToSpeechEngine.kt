@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import com.opendroid.ai.core.personality.AmePersonalityMode
 import com.opendroid.ai.core.personality.TentativeEmotion
+import com.opendroid.ai.data.models.LLMConfig
 import com.opendroid.ai.data.repository.SettingsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -128,6 +129,20 @@ class TextToSpeechEngine(
     // deleteOnExit never runs on Android, so clips from earlier processes are still here.
     // speak() waits for this so it cannot delete a clip that is about to play.
     private val staleClipCleanup = scope.launch { deleteCachedClips() }
+
+    @Volatile
+    private var cachedConfig: LLMConfig? = null
+
+    init {
+        scope.launch {
+            settingsRepository.llmConfig.collect { cfg ->
+                cachedConfig = cfg
+            }
+        }
+    }
+
+    private suspend fun fastConfig(): LLMConfig =
+        cachedConfig ?: settingsRepository.llmConfig.first().also { cachedConfig = it }
 
     /** Called on the main thread with the id speak() returned, when that utterance ends. */
     override var onCompletionListener: ((utteranceId: String) -> Unit)? = null
@@ -293,7 +308,7 @@ class TextToSpeechEngine(
                     staleClipCleanup.join()
                     if (generation.get() != turn.speechGeneration) return@withLock
 
-                    val config = settingsRepository.llmConfig.first()
+                    val config = fastConfig()
                     var directNeuralSession: KokoroStreamSession? = null
                     var isOmniVoiceTurn = false
                     var queueAndroidClause: String? = null
@@ -614,7 +629,7 @@ class TextToSpeechEngine(
 
             val elText = elevenLabsText
             if (elText != null) {
-                val config = settingsRepository.llmConfig.first()
+                val config = fastConfig()
                 try {
                     val ok = playElevenLabsTts(
                         text = elText,
@@ -735,7 +750,7 @@ class TextToSpeechEngine(
 
         scope.launch {
             staleClipCleanup.join()
-            val config = settingsRepository.llmConfig.first()
+            val config = fastConfig()
             val apiKey = config.elevenLabsApiKey
             val voiceId = config.elevenLabsVoiceId.ifEmpty { "21m00Tcm4TlvDq8ikWAM" }
             val detectedLang = SpokenTextPreparer.detectSpokenLanguageTag(preparedText)
@@ -1115,15 +1130,12 @@ class TextToSpeechEngine(
     override fun warmUp() {
         val tts = kokoroTts ?: return
         scope.launch {
-            val config = settingsRepository.llmConfig.first()
+            val config = fastConfig()
             if (config.omniVoicePredictivePrewarm && tts.isOmniVoiceReadyForTurn(config)) {
                 tts.warmUp(TtsModelArchitecture.OMNIVOICE_GGUF)
                 return@launch
             }
-            val targetProfile = resolveNeuralProfileForTurn(config, overrideProfile = null)
-            if (targetProfile != null) {
-                tts.warmUp(targetProfile.architecture)
-            }
+            tts.warmUpSmart(config.voiceOutputProvider)
         }
     }
 

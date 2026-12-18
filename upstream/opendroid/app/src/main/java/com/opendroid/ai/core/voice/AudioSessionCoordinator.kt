@@ -364,8 +364,11 @@ class AudioSessionCoordinator(
      * Highest-priority emergency stop: silences speech, releases mic, disarms approvals,
      * and prevents silent wake reactivation until an explicit user resume or mic request.
      */
-    fun emergencyStop() = runSerialized {
-        val stopT0 = System.nanoTime()
+    fun emergencyStop() {
+        // Lock-free immediate audio cut so active AudioTrack halts in <10ms even if executionLock is busy.
+        runCatching { ttsEngine.stop() }
+        runSerialized {
+            val stopT0 = System.nanoTime()
         emergencyStopped = true
         interruptAllInternalLocked(
             reason = "emergency_stop",
@@ -384,6 +387,7 @@ class AudioSessionCoordinator(
         }
         val stopMs = ((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L)
         pipelineTracer?.recordCancellationMs(stopMs)
+        }
     }
 
     /**
@@ -391,6 +395,14 @@ class AudioSessionCoordinator(
      */
     fun prewarmTtsIfSafe() {
         runCatching { ttsEngine.warmUp() }
+    }
+
+    /**
+     * Prewarms both offline ASR and thermal-safe neural TTS asynchronously on chat entry.
+     */
+    fun prewarmConversationalAudio() {
+        runCatching { ttsEngine.warmUp() }
+        runCatching { speechEngine.prewarm() }
     }
 
     /**
@@ -620,8 +632,11 @@ class AudioSessionCoordinator(
     /**
      * Stops active speech synthesis/playback and disarms any queued approval listen.
      */
-    fun stopSpeaking() = runSerialized {
-        val stopT0 = System.nanoTime()
+    fun stopSpeaking() {
+        // Lock-free immediate audio cut before waiting on serialized coordinator cleanup.
+        runCatching { ttsEngine.stop() }
+        runSerialized {
+            val stopT0 = System.nanoTime()
         approvalListenGate.disarm()
         postSpeechAction = null
         continuousConversationArmed = false
@@ -652,6 +667,7 @@ class AudioSessionCoordinator(
         }
         settleIdleOrStandbyLocked("tts_stopped_settled")
         pipelineTracer?.recordCancellationMs(((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L))
+        }
     }
 
     /**

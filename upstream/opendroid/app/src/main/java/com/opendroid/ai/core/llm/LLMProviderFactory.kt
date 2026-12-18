@@ -227,6 +227,25 @@ class LLMProviderFactory private constructor(
     suspend fun recordPlanningLatency(response: LLMResponse): LatencyBudgetResult? =
         runCatching { onDeviceLatencyTracker.recordPlanning(response) }.getOrNull()
 
+    /**
+     * Preloads the active LiteRT-LM on-device model asynchronously when local/multi-model execution
+     * or offline resilience requires it, leaving online cloud-only manual mode untouched.
+     */
+    suspend fun prewarmLocalModelIfSafe(config: LLMConfig, isNetworkAvailable: Boolean): Boolean {
+        val canonical = ProviderCatalog.canonicalName(config.activeProvider)
+        val usesLocalDirectly = canonical == "LiteRT-LM (On-device)"
+        val multiModelUsesLocal = config.modelExecutionMode in setOf(
+            com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
+            com.opendroid.ai.core.cognition.ModelExecutionMode.RACE,
+            com.opendroid.ai.core.cognition.ModelExecutionMode.PARALLEL,
+            com.opendroid.ai.core.cognition.ModelExecutionMode.COUNCIL
+        )
+        val offlineFallbackNeedsLocal = !isNetworkAvailable &&
+            config.modelExecutionMode != com.opendroid.ai.core.cognition.ModelExecutionMode.MANUAL
+        if (!usesLocalDirectly && !multiModelUsesLocal && !offlineFallbackNeedsLocal) return false
+        return runCatching { liteRTLMProvider.get().prewarmIfConfigured() }.getOrDefault(false)
+    }
+
     private fun isConfigured(config: LLMConfig, providerName: String): Boolean {
         val provider = ProviderCatalog.canonicalName(providerName)
         if (ProviderCatalog.isOnDevice(provider)) return true
