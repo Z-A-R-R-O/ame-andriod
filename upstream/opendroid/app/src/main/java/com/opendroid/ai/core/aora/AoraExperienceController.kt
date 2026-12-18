@@ -134,7 +134,7 @@ class AoraExperienceController @Inject constructor(
                 rebuildSnapshot(
                     voice = voiceSnap,
                     amplitude = amp,
-                    vadSpeechActive = coordinator.aoraSnapshot.value.metrics.vadActive || amp > 0.04f,
+                    vadSpeechActive = coordinator.aoraSnapshot.value.metrics.vadActive || amp > 0.018f,
                     panelOpen = if (enteringWakeOrVoice) true else _experience.value.panelOpen,
                     panelExpanded = if (enteringWakeOrVoice) true else _experience.value.panelExpanded,
                     userPartialTranscript = if (voiceSnap.state == AudioSessionState.LISTENING) livePartial else _experience.value.userPartialTranscript,
@@ -210,7 +210,10 @@ class AoraExperienceController @Inject constructor(
             coordinator.micRmsLevel.collect { micRms ->
                 val st = coordinator.snapshot.value.state
                 if (st == AudioSessionState.LISTENING || st == AudioSessionState.TRANSCRIBING) {
-                    rebuildSnapshot(amplitude = micRms)
+                    rebuildSnapshot(
+                        amplitude = micRms,
+                        vadSpeechActive = micRms > 0.018f
+                    )
                 }
             }
         }
@@ -698,7 +701,8 @@ class AoraExperienceController @Inject constructor(
             dndQuietActive = dndQuietActive,
             powerSaveActive = powerSaveActive,
             hasPendingApproval = pendingApproval != null,
-            activeMentorSessions = activeMentorSessions
+            activeMentorSessions = activeMentorSessions,
+            agentThinking = lastAgentState is AgentState.Thinking
         )
         if (nextActivity != prevActivity) {
             currentTransitionNonce += 1L

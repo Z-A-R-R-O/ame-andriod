@@ -711,7 +711,8 @@ object AoraExperienceReducer {
         dndQuietActive: Boolean = false,
         powerSaveActive: Boolean = false,
         hasPendingApproval: Boolean = false,
-        activeMentorSessions: Int = 0
+        activeMentorSessions: Int = 0,
+        agentThinking: Boolean = false
     ): EdgeActivityLighting {
         if (voice.emergencyStopped || !voice.hasMicPermission) {
             return when {
@@ -743,9 +744,13 @@ object AoraExperienceReducer {
             AudioSessionState.LISTENING -> EdgeActivityLighting.LISTENING
             AudioSessionState.SPEAKING -> EdgeActivityLighting.SPEAKING
             AudioSessionState.TRANSCRIBING -> EdgeActivityLighting.TRANSCRIBING
-            AudioSessionState.THINKING -> EdgeActivityLighting.THINKING
+            AudioSessionState.THINKING -> when {
+                agentThinking -> EdgeActivityLighting.THINKING
+                else -> EdgeActivityLighting.TRANSCRIBING
+            }
             AudioSessionState.ERROR -> EdgeActivityLighting.ERROR
             else -> when {
+                agentThinking -> EdgeActivityLighting.THINKING
                 aora.state == AoraState.LISTENING -> EdgeActivityLighting.LISTENING
                 aora.state == AoraState.SPEAKING -> EdgeActivityLighting.SPEAKING
                 aora.state == AoraState.THINKING -> EdgeActivityLighting.THINKING

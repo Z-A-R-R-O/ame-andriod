@@ -1006,7 +1006,6 @@ class AgentLoop @Inject constructor(
                 // card had paused can no longer be resumed, so it fails.
                 _chatError.value?.resumePlanId?.let { planManager.failPausedPlan(it) }
                 _chatError.value = null
-                _agentState.value = AgentState.Thinking
 
                 // Deterministic owner voice-control routing before planner/alias execution.
                 if (handleVoiceCommandIfMatched(query, userMsg.id, sessionId)) {
@@ -1030,6 +1029,9 @@ class AgentLoop @Inject constructor(
                         return
                     }
                 }
+
+                // Enter THINKING state ONLY when downstream classification/planning/LLM processing is required.
+                _agentState.value = AgentState.Thinking
 
                 // 0. Check if this is a complex, multi-step query
                 //    If so, skip ALL shortcuts and let the LLM planner handle it properly

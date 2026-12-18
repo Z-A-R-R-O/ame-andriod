@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -49,9 +50,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.sin
 
 /**
@@ -121,6 +120,14 @@ class AoraEdgeOverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (windowsAttached) {
+            perimeterView?.refreshCornersFromConfig()
+            updateWindowLayouts(lastConfig)
+        }
+    }
 
     override fun onDestroy() {
         detachWindows()
@@ -880,6 +887,12 @@ class AoraEdgeOverlayService : Service() {
                     density = resources.displayMetrics.density
                 )
             }
+        }
+
+        fun refreshCornersFromConfig() {
+            displayCorners = null
+            requestApplyInsets()
+            invalidate()
         }
 
         override fun onAttachedToWindow() {

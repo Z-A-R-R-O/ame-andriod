@@ -170,5 +170,28 @@ class LumenRendererAndStateTest {
             activeMentorSessions = 1
         )
         assertEquals(EdgeActivityLighting.IDLE, suppressedUnderDnd)
+
+        // Thinking perimeter activates ONLY when agentThinking is true (never on sub-5ms REFLEX handoff)
+        val noSpuriousThinking = AoraExperienceReducer.reduceActivity(
+            voice = baseVoice.copy(state = AudioSessionState.THINKING),
+            aora = aoraStandby,
+            tasks = emptyList(),
+            panelOpen = true,
+            pendingTransient = null,
+            config = cfg,
+            agentThinking = false
+        )
+        assertEquals(EdgeActivityLighting.TRANSCRIBING, noSpuriousThinking)
+
+        val genuineThinking = AoraExperienceReducer.reduceActivity(
+            voice = baseVoice.copy(state = AudioSessionState.THINKING),
+            aora = aoraStandby,
+            tasks = emptyList(),
+            panelOpen = true,
+            pendingTransient = null,
+            config = cfg,
+            agentThinking = true
+        )
+        assertEquals(EdgeActivityLighting.THINKING, genuineThinking)
     }
 }

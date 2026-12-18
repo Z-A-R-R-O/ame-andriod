@@ -2,6 +2,7 @@ package com.opendroid.ai.core.voice
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.BatteryManager
@@ -15,12 +16,14 @@ import com.opendroid.ai.core.actions.InstalledAppResolver
 import com.opendroid.ai.core.agent.ReflexFastActionRouter
 import com.opendroid.ai.core.agent.ReflexRouteDecision
 import com.opendroid.ai.core.aora.AoraEdgeConfig
+import com.opendroid.ai.core.aora.AoraEdgeOverlayService
 import com.opendroid.ai.core.aora.EdgeActivityLighting
 import com.opendroid.ai.core.aora.LumenDisplayCorners
 import com.opendroid.ai.core.aora.LumenRenderer
 import com.opendroid.ai.core.personality.EnglishOutputPolicy
 import com.opendroid.ai.di.ResonanceSingletonEntryPoint
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -175,6 +178,34 @@ class FlowAsrAndWhatsAppS24Test {
             decoder.unload()
         }
         assertNotNull(pm)
+
+        // Verify live AoraEdgeOverlayService WindowManager attachment + standby invisibility on S24
+        val expCtrl = entry.aoraExperienceController()
+        expCtrl.refreshOverlayPermission()
+        val expState = expCtrl.experience.value
+        if (expState.overlayPermitted && expState.edgeConfig.enabled) {
+            ctx.startService(Intent(ctx, AoraEdgeOverlayService::class.java))
+            delay(400L)
+            val initialAct = expCtrl.experience.value.activity
+            Log.i(TAG, "LUMEN_S24_OVERLAY_ARMED overlayPerm=${expState.overlayPermitted} standbyActivity=$initialAct")
+            assertTrue(
+                "At rest without active session, activity must never be stuck animating ($initialAct)",
+                !initialAct.animatesPerimeter
+            )
+            // Drive real runtime controller -> live S24 WindowManager overlay across WORKING -> COMPLETE -> STANDBY
+            expCtrl.upsertTask("lumen_s24_probe", "Qualifying LUMEN")
+            delay(250L)
+            val workingAct = expCtrl.experience.value.activity
+            expCtrl.completeTask("lumen_s24_probe", succeeded = true)
+            delay(150L)
+            val completeAct = expCtrl.experience.value.activity
+            delay(LumenRenderer.COMPLETE_FLASH_DURATION_MS + 250L)
+            val settledAct = expCtrl.experience.value.activity
+            Log.i(TAG, "LUMEN_S24_SEQUENCE working=$workingAct complete=$completeAct settled=$settledAct")
+            assertEquals(EdgeActivityLighting.WORKING, workingAct)
+            assertEquals(EdgeActivityLighting.COMPLETE, completeAct)
+            assertTrue("Expected perimeter invisible after completion settle ($settledAct)", !settledAct.animatesPerimeter)
+        }
     }
 
     private fun loadWav16kFloats(context: Context, assetPath: String): FloatArray {
