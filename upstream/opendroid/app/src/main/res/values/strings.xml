@@ -5,4 +5,12 @@
     <string name="ame_edge_brand">Ame.</string>
     <string name="ame_edge_close">×</string>
     <string name="ame_edge_ready">READY</string>
+    <string name="ame_edge_cancel">Cancel</string>
+    <string name="ame_edge_speak">◉ Speak</string>
+    <string name="ame_edge_listening">◉ Listening</string>
+    <string name="ame_edge_interrupt">◉ Interrupt</string>
+    <string name="ame_edge_stop">□ Stop</string>
+    <string name="ame_edge_allow">Allow</string>
+    <string name="ame_edge_remember">Remember</string>
+    <string name="ame_edge_deny">Deny</string>
 </resources>

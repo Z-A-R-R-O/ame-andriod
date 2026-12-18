@@ -57,6 +57,16 @@ class AoraExperienceController @Inject constructor(
     private var activeVoiceDictationSessionId: Long? = null
     private var pushToTalkSessionId: Long? = null
     private var lastAgentState: AgentState = AgentState.Idle
+    private var lastObservedVoiceState: AudioSessionState = AudioSessionState.DISABLED
+    private var latestStreamReplyText: String = ""
+    private var latestUserCommandText: String = ""
+    private var latestRawTranscriptText: String = ""
+    private var latestActionStatusText: String = ""
+    private var latestUnderstandingStage: String = ""
+    private var latestSpokenCharEndIndex: Int = 0
+    private var latestPlaybackInterrupted: Boolean = false
+    private var lastUtteranceTrackedId: String? = null
+    private var activeTurnUserMsgId: String? = null
 
     init {
         scope.launch {
@@ -66,7 +76,99 @@ class AoraExperienceController @Inject constructor(
                 } else {
                     coordinator.micRmsLevel.value
                 }
-                rebuildSnapshot(voice = voiceSnap, amplitude = amp)
+                val enteringWakeOrVoice =
+                    (voiceSnap.state == AudioSessionState.WAKE_DETECTED ||
+                        (voiceSnap.state == AudioSessionState.LISTENING &&
+                            voiceSnap.listeningMode == com.opendroid.ai.core.voice.ListeningMode.VOICE_QUERY)) &&
+                        lastObservedVoiceState != voiceSnap.state
+                lastObservedVoiceState = voiceSnap.state
+
+                if (enteringWakeOrVoice) {
+                    latestStreamReplyText = ""
+                    latestUserCommandText = ""
+                    latestRawTranscriptText = ""
+                    latestActionStatusText = ""
+                    latestSpokenCharEndIndex = 0
+                    latestPlaybackInterrupted = false
+                }
+
+                val livePartial = voiceSnap.partialTranscript.trim()
+                if (livePartial.isNotEmpty() && voiceSnap.state == AudioSessionState.LISTENING) {
+                    latestRawTranscriptText = livePartial
+                }
+                latestUnderstandingStage = computeUnderstandingStage(
+                    voiceState = voiceSnap.state,
+                    agentState = lastAgentState,
+                    playbackStage = coordinator.playbackStatus.value.stage
+                )
+
+                rebuildSnapshot(
+                    voice = voiceSnap,
+                    amplitude = amp,
+                    panelOpen = if (enteringWakeOrVoice) true else _experience.value.panelOpen,
+                    panelExpanded = if (enteringWakeOrVoice) true else _experience.value.panelExpanded,
+                    userPartialTranscript = if (voiceSnap.state == AudioSessionState.LISTENING) livePartial else _experience.value.userPartialTranscript,
+                    finalCommandText = latestUserCommandText,
+                    rawTranscript = latestRawTranscriptText,
+                    understandingStage = latestUnderstandingStage,
+                    actionStatusText = latestActionStatusText,
+                    streamingResponseText = latestStreamReplyText,
+                    spokenCharEndIndex = latestSpokenCharEndIndex,
+                    playbackInterrupted = latestPlaybackInterrupted
+                )
+            }
+        }
+        scope.launch {
+            coordinator.playbackStatus.collect { pb ->
+                if (pb.activeUtteranceId != null && pb.activeUtteranceId != lastUtteranceTrackedId) {
+                    lastUtteranceTrackedId = pb.activeUtteranceId
+                    latestSpokenCharEndIndex = 0
+                    latestPlaybackInterrupted = false
+                }
+                latestSpokenCharEndIndex = computeSpokenOffset(
+                    displayedReply = latestStreamReplyText,
+                    activeClause = pb.activeClauseText,
+                    completedChars = pb.completedSpokenCharCount
+                )
+                latestUnderstandingStage = computeUnderstandingStage(
+                    voiceState = coordinator.snapshot.value.state,
+                    agentState = lastAgentState,
+                    playbackStage = pb.stage
+                )
+                rebuildSnapshot(
+                    understandingStage = latestUnderstandingStage,
+                    spokenCharEndIndex = latestSpokenCharEndIndex,
+                    playbackInterrupted = latestPlaybackInterrupted
+                )
+            }
+        }
+        scope.launch {
+            conversationRepository.conversations.collect { messages ->
+                val lastUser = messages.lastOrNull { it.sender == com.opendroid.ai.data.models.ChatMessage.Sender.USER }
+                val lastAgent = messages.lastOrNull { it.sender == com.opendroid.ai.data.models.ChatMessage.Sender.AGENT }
+                val userIdx = if (lastUser != null) messages.indexOfLast { it.id == lastUser.id } else -1
+                val agentIdx = if (lastAgent != null) messages.indexOfLast { it.id == lastAgent.id } else -1
+
+                if (lastUser != null && lastUser.id != activeTurnUserMsgId) {
+                    activeTurnUserMsgId = lastUser.id
+                    latestUserCommandText = lastUser.text
+                    if (latestRawTranscriptText.isBlank()) {
+                        latestRawTranscriptText = lastUser.text
+                    }
+                }
+                if (lastAgent != null && agentIdx > userIdx) {
+                    latestStreamReplyText = com.opendroid.ai.core.personality.EnglishOutputPolicy.enforceAssistantText(
+                        lastAgent.text,
+                        lastAgent.text
+                    )
+                    latestSpokenCharEndIndex = latestSpokenCharEndIndex.coerceAtMost(latestStreamReplyText.length)
+                }
+                rebuildSnapshot(
+                    finalCommandText = latestUserCommandText,
+                    rawTranscript = latestRawTranscriptText,
+                    streamingResponseText = latestStreamReplyText,
+                    spokenCharEndIndex = latestSpokenCharEndIndex
+                )
             }
         }
         scope.launch {
@@ -152,6 +254,74 @@ class AoraExperienceController @Inject constructor(
 
     fun setPanelOpen(open: Boolean) {
         rebuildSnapshot(panelOpen = open)
+    }
+
+    fun togglePanelExpanded() {
+        rebuildSnapshot(panelExpanded = !_experience.value.panelExpanded)
+    }
+
+    fun setPanelExpanded(expanded: Boolean) {
+        rebuildSnapshot(panelExpanded = expanded)
+    }
+
+    fun allowPendingActionOnce() {
+        val pending = _experience.value.pendingApproval ?: return
+        val currentProposed = (agentLoop.agentState.value as? AgentState.PlanProposed)?.plan?.planId
+        if (currentProposed != pending.planId) {
+            rebuildSnapshot(pendingApproval = null)
+            return
+        }
+        latestActionStatusText = "Opening ${pending.targetLabel}..."
+        rebuildSnapshot(actionStatusText = latestActionStatusText, pendingApproval = null)
+        agentLoop.approveProposedPlanScoped(context, pending.planId, scopedLaunchKey = null)
+    }
+
+    fun rememberPendingAction() {
+        val pending = _experience.value.pendingApproval ?: return
+        val currentProposed = (agentLoop.agentState.value as? AgentState.PlanProposed)?.plan?.planId
+        if (currentProposed != pending.planId) {
+            rebuildSnapshot(pendingApproval = null)
+            return
+        }
+        val scopedKey = when {
+            pending.targetPackage != null && pending.actionName == "OPEN_APP" ->
+                "OPEN_APP:${pending.targetPackage.lowercase()}"
+            pending.actionName == "OPEN_BROWSER" || pending.actionName == "WEB_SEARCH" ->
+                pending.actionName
+            else -> null
+        }
+        latestActionStatusText = "Remembered & running ${pending.targetLabel}..."
+        rebuildSnapshot(actionStatusText = latestActionStatusText, pendingApproval = null)
+        agentLoop.approveProposedPlanScoped(context, pending.planId, scopedLaunchKey = scopedKey)
+    }
+
+    fun denyPendingAction() {
+        val pending = _experience.value.pendingApproval ?: return
+        latestActionStatusText = "Cancelled ${pending.targetLabel}."
+        rebuildSnapshot(actionStatusText = latestActionStatusText, pendingApproval = null)
+        agentLoop.rejectProposedPlan(pending.planId)
+    }
+
+    fun selectDisambiguatedApp(
+        candidatePackage: String,
+        candidateLabel: String,
+        rememberChoice: Boolean = false
+    ) {
+        val pending = _experience.value.pendingApproval ?: return
+        val currentProposed = (agentLoop.agentState.value as? AgentState.PlanProposed)?.plan?.planId
+        if (currentProposed != pending.planId) {
+            rebuildSnapshot(pendingApproval = null)
+            return
+        }
+        latestActionStatusText = "Opening $candidateLabel..."
+        rebuildSnapshot(actionStatusText = latestActionStatusText, pendingApproval = null)
+        agentLoop.resolveAmbiguousAppLaunch(
+            context = context,
+            planId = pending.planId,
+            candidatePackage = candidatePackage,
+            candidateLabel = candidateLabel,
+            rememberChoice = rememberChoice
+        )
     }
 
     fun togglePanel() {
@@ -266,18 +436,72 @@ class AoraExperienceController @Inject constructor(
         val prev = lastAgentState
         lastAgentState = state
         when (state) {
+            is AgentState.Listening -> {
+                latestUnderstandingStage = "Listening..."
+                rebuildSnapshot(panelOpen = true, understandingStage = latestUnderstandingStage, pendingApproval = null)
+            }
             is AgentState.ExecutingPlan -> {
-                upsertTask("agent_plan", state.currentStepDesc.ifBlank { "Executing plan" }.take(32))
+                latestActionStatusText = state.currentStepDesc.ifBlank { "Executing action" }.take(48)
+                latestUnderstandingStage = "Running action..."
+                upsertTask("agent_plan", latestActionStatusText.take(32))
+                rebuildSnapshot(
+                    actionStatusText = latestActionStatusText,
+                    understandingStage = latestUnderstandingStage,
+                    pendingApproval = null
+                )
             }
             is AgentState.Thinking -> {
+                latestUnderstandingStage = "Understanding..."
                 upsertTask("agent_thinking", "Thinking...")
+                rebuildSnapshot(understandingStage = latestUnderstandingStage)
+            }
+            is AgentState.PlanProposed -> {
+                val approvalCard = buildPendingApproval(
+                    plan = state.plan,
+                    conversationSessionId = agentLoop.proposedPlanSessionId.value.orEmpty(),
+                    interactionSessionId = _experience.value.sessionId
+                )
+                latestActionStatusText = approvalCard.actionTitle
+                latestUnderstandingStage = if (approvalCard.disambiguationOptions.isNotEmpty()) {
+                    "Choose app"
+                } else {
+                    "Permission requested"
+                }
+                rebuildSnapshot(
+                    panelOpen = true,
+                    panelExpanded = true,
+                    actionStatusText = latestActionStatusText,
+                    understandingStage = latestUnderstandingStage,
+                    pendingApproval = approvalCard
+                )
+            }
+            is AgentState.Speaking -> {
+                val spoken = com.opendroid.ai.core.personality.EnglishOutputPolicy.enforceAssistantText(state.text, state.text)
+                if (spoken.isNotBlank()) {
+                    latestStreamReplyText = spoken
+                }
+                latestUnderstandingStage = "Speaking"
+                rebuildSnapshot(
+                    streamingResponseText = latestStreamReplyText,
+                    understandingStage = latestUnderstandingStage,
+                    pendingApproval = null
+                )
             }
             is AgentState.Idle -> {
                 val hadPlan = prev is AgentState.ExecutingPlan || prev is AgentState.Thinking
                 val cleaned = _experience.value.tasks.filterNot {
                     it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
                 }
-                rebuildSnapshot(tasks = cleaned)
+                latestUnderstandingStage = computeUnderstandingStage(
+                    voiceState = coordinator.snapshot.value.state,
+                    agentState = state,
+                    playbackStage = coordinator.playbackStatus.value.stage
+                )
+                rebuildSnapshot(
+                    tasks = cleaned,
+                    understandingStage = latestUnderstandingStage,
+                    pendingApproval = null
+                )
                 if (hadPlan) {
                     triggerTransientOutcome(EdgeActivityLighting.COMPLETE)
                 }
@@ -286,11 +510,100 @@ class AoraExperienceController @Inject constructor(
                 val cleaned = _experience.value.tasks.filterNot {
                     it.id.startsWith("agent_plan_") || it.id == "agent_thinking"
                 }
-                rebuildSnapshot(tasks = cleaned)
+                latestActionStatusText = com.opendroid.ai.core.personality.EnglishOutputPolicy.enforceAssistantText(
+                    state.message,
+                    "Something interrupted that action."
+                )
+                rebuildSnapshot(
+                    tasks = cleaned,
+                    actionStatusText = latestActionStatusText,
+                    understandingStage = "Needs attention",
+                    pendingApproval = null
+                )
                 triggerTransientOutcome(EdgeActivityLighting.ERROR)
             }
-            else -> Unit
         }
+    }
+
+    private fun buildPendingApproval(
+        plan: com.opendroid.ai.data.models.Plan,
+        conversationSessionId: String,
+        interactionSessionId: Long
+    ): PendingEdgeApproval {
+        val first = plan.steps.firstOrNull()
+        val action = first?.action?.uppercase().orEmpty()
+        val targetLabel = first?.params?.get("appName")?.takeIf { it.isNotBlank() }
+            ?: if (action == "OPEN_BROWSER") "Chrome" else plan.goal.take(36)
+        val targetPackage = first?.params?.get("packageName")?.takeIf { it.isNotBlank() }
+        val rawOptions = first?.params?.get("disambiguateOptions").orEmpty()
+        val disambig = rawOptions.split('|').mapNotNull { entry ->
+            val parts = entry.split("::")
+            if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) parts[0] to parts[1] else null
+        }
+        val ordinaryLaunch = action in setOf("OPEN_APP", "OPEN_BROWSER", "WEB_SEARCH")
+        val title = when {
+            disambig.isNotEmpty() -> "Which app for \"$targetLabel\"?"
+            action == "OPEN_APP" -> "Open $targetLabel?"
+            action == "OPEN_BROWSER" -> "Open Chrome browser?"
+            action == "WEB_SEARCH" -> "Search Chrome for ${first?.params?.get("query").orEmpty().take(28)}?"
+            else -> plan.goal.take(44)
+        }
+        val consequences = when {
+            disambig.isNotEmpty() -> "Select which installed app Ameila should launch."
+            action == "OPEN_APP" -> "Launches $targetLabel on your phone."
+            action == "OPEN_BROWSER" -> "Opens Chrome in a new task."
+            action == "WEB_SEARCH" -> "Opens Google search in your browser."
+            else -> com.opendroid.ai.core.agent.PlanApprovalSummary.stepLines(plan).joinToString("; ").take(100)
+        }
+        val allowRemember = ordinaryLaunch &&
+            disambig.isEmpty() &&
+            !com.opendroid.ai.core.agent.ActionSchema.isNeverAutoApprove(action)
+
+        return PendingEdgeApproval(
+            planId = plan.planId,
+            conversationSessionId = conversationSessionId,
+            interactionSessionId = interactionSessionId,
+            actionName = action,
+            actionTitle = title,
+            targetLabel = targetLabel,
+            targetPackage = targetPackage,
+            consequences = consequences,
+            allowRemember = allowRemember,
+            isOrdinaryAppLaunch = ordinaryLaunch,
+            disambiguationOptions = disambig
+        )
+    }
+
+    private fun computeUnderstandingStage(
+        voiceState: AudioSessionState,
+        agentState: AgentState,
+        playbackStage: com.opendroid.ai.core.voice.VoicePlaybackStage
+    ): String = when {
+        agentState is AgentState.PlanProposed -> "Permission requested"
+        agentState is AgentState.ExecutingPlan -> "Running action"
+        voiceState == AudioSessionState.WAKE_DETECTED -> "Heard Ameila"
+        voiceState == AudioSessionState.LISTENING -> "Listening..."
+        voiceState == AudioSessionState.TRANSCRIBING -> "Understanding..."
+        voiceState == AudioSessionState.THINKING || agentState is AgentState.Thinking -> "Thinking..."
+        playbackStage == com.opendroid.ai.core.voice.VoicePlaybackStage.SPEAKING ||
+            voiceState == AudioSessionState.SPEAKING -> "Speaking"
+        else -> "Ready"
+    }
+
+    private fun computeSpokenOffset(
+        displayedReply: String,
+        activeClause: String?,
+        completedChars: Int
+    ): Int {
+        if (displayedReply.isBlank()) return 0
+        val clause = activeClause?.trim().orEmpty()
+        if (clause.length >= 3) {
+            val found = displayedReply.indexOf(clause, startIndex = (completedChars - clause.length - 8).coerceAtLeast(0), ignoreCase = true)
+            if (found >= 0) {
+                return (found + clause.length).coerceAtMost(displayedReply.length)
+            }
+        }
+        return completedChars.coerceIn(0, displayedReply.length)
     }
 
     private fun triggerTransientOutcome(outcome: EdgeActivityLighting) {
@@ -310,6 +623,7 @@ class AoraExperienceController @Inject constructor(
         voice: AudioSessionSnapshot = _experience.value.voice,
         aora: AoraStatusSnapshot = _experience.value.aora,
         panelOpen: Boolean = _experience.value.panelOpen,
+        panelExpanded: Boolean = _experience.value.panelExpanded,
         pushToTalkActive: Boolean = _experience.value.pushToTalkActive,
         pendingTransientOutcome: EdgeActivityLighting? = _experience.value.pendingTransientOutcome,
         tasks: List<AoraTaskSnapshot> = _experience.value.tasks,
@@ -321,7 +635,16 @@ class AoraExperienceController @Inject constructor(
         activeLearningLabel: String = _experience.value.activeLearningLabel,
         activeLearningDetail: String = _experience.value.activeLearningDetail,
         pendingClarificationCount: Int = _experience.value.pendingClarificationCount,
-        activeMentorSessions: Int = _experience.value.activeMentorSessions
+        activeMentorSessions: Int = _experience.value.activeMentorSessions,
+        userPartialTranscript: String = _experience.value.userPartialTranscript,
+        finalCommandText: String = _experience.value.finalCommandText,
+        rawTranscript: String = _experience.value.rawTranscript,
+        understandingStage: String = _experience.value.understandingStage,
+        actionStatusText: String = _experience.value.actionStatusText,
+        streamingResponseText: String = _experience.value.streamingResponseText,
+        spokenCharEndIndex: Int = _experience.value.spokenCharEndIndex,
+        playbackInterrupted: Boolean = _experience.value.playbackInterrupted,
+        pendingApproval: PendingEdgeApproval? = _experience.value.pendingApproval
     ) {
         val nextActivity = AoraExperienceReducer.reduceActivity(
             voice = voice,
@@ -338,6 +661,7 @@ class AoraExperienceController @Inject constructor(
             voice = voice,
             aora = aora,
             panelOpen = panelOpen,
+            panelExpanded = panelExpanded,
             pushToTalkActive = pushToTalkActive,
             pendingTransientOutcome = pendingTransientOutcome,
             activity = nextActivity,
@@ -352,7 +676,16 @@ class AoraExperienceController @Inject constructor(
             activeLearningLabel = activeLearningLabel,
             activeLearningDetail = activeLearningDetail,
             pendingClarificationCount = pendingClarificationCount,
-            activeMentorSessions = activeMentorSessions
+            activeMentorSessions = activeMentorSessions,
+            userPartialTranscript = userPartialTranscript,
+            finalCommandText = finalCommandText,
+            rawTranscript = rawTranscript,
+            understandingStage = understandingStage,
+            actionStatusText = actionStatusText,
+            streamingResponseText = streamingResponseText,
+            spokenCharEndIndex = spokenCharEndIndex,
+            playbackInterrupted = playbackInterrupted,
+            pendingApproval = pendingApproval
         )
     }
 }

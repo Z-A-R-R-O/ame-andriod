@@ -103,7 +103,14 @@ data class AoraEnergyMetrics(
     val kwsFramesSkippedByVad: Long = 0L,
     val vadSilenceSkipPercent: Int = 0,
     val lastFrameRms: Float = 0f,
-    val adaptiveNoiseFloorRms: Float = 0.002f,
+    val peakAmplitude: Float = 0f,
+    val adaptiveNoiseFloorRms: Float = 0.0012f,
+    val vadGateThresholdRms: Float = AoraEnergyVadGate.DEFAULT_MIN_SPEECH_RMS,
+    val vadActive: Boolean = false,
+    val pipelineStage: String = "IDLE",
+    val lastDetectedPhrase: String? = null,
+    val lastRejectionReason: String? = null,
+    val waveformBins: List<Float> = emptyList(),
     val lastFrameLatencyMs: Double = 0.0,
     val peakFrameLatencyMs: Double = 0.0,
     val detectionsCount: Long = 0L,
@@ -168,7 +175,7 @@ class AoraEnergyVadGate(
     private val snrGateRatio: Float = DEFAULT_SNR_GATE_RATIO
 ) {
     private val preRing = ArrayDeque<FloatArray>(preGateFrames + 1)
-    private var floorRms: Float = 0.0025f
+    private var floorRms: Float = 0.0012f
     private var activeHangoverRemaining: Int = 0
     private var consecutiveVoicedFrames: Int = 0
 
@@ -176,13 +183,16 @@ class AoraEnergyVadGate(
     fun reset() {
         for (buf in preRing) buf.fill(0f)
         preRing.clear()
-        floorRms = 0.0025f
+        floorRms = 0.0012f
         activeHangoverRemaining = 0
         consecutiveVoicedFrames = 0
     }
 
     @Synchronized
     fun currentNoiseFloorRms(): Float = floorRms
+
+    @Synchronized
+    fun currentGateThresholdRms(): Float = maxOf(minSpeechRms, floorRms * snrGateRatio)
 
     @Synchronized
     fun consecutiveActiveFrames(): Int = consecutiveVoicedFrames
@@ -226,8 +236,9 @@ class AoraEnergyVadGate(
             val wasSleeping = activeHangoverRemaining == 0
             activeHangoverRemaining = hangoverFrames
             consecutiveVoicedFrames = (consecutiveVoicedFrames + 1).coerceAtMost(100)
-            // Update noise floor very conservatively during active speech.
-            floorRms = floorRms * 0.997f + rms * 0.003f
+            // Update noise floor very conservatively during active speech, capped so prolonged speech
+            // never ratchets the ambient floor above quiet utterances.
+            floorRms = (floorRms * 0.997f + rms * 0.003f).coerceIn(0.0004f, 0.006f)
             return if (wasSleeping) {
                 val batch = ArrayList<FloatArray>(preRing.size + 1)
                 batch.addAll(preRing)
@@ -241,10 +252,10 @@ class AoraEnergyVadGate(
 
         // Adapt floor downward faster than upward during ambient silence.
         floorRms = if (rms < floorRms) {
-            floorRms * 0.92f + rms * 0.08f
+            floorRms * 0.90f + rms * 0.10f
         } else {
-            floorRms * 0.99f + rms * 0.01f
-        }.coerceIn(0.0008f, 0.05f)
+            floorRms * 0.995f + rms * 0.005f
+        }.coerceIn(0.0004f, 0.010f)
 
         if (activeHangoverRemaining > 0) {
             activeHangoverRemaining -= 1
@@ -263,10 +274,10 @@ class AoraEnergyVadGate(
     }
 
     companion object {
-        const val DEFAULT_PRE_GATE_FRAMES = 5 // 500 ms @ 100 ms/frame
+        const val DEFAULT_PRE_GATE_FRAMES = 6 // 600 ms @ 100 ms/frame
         const val DEFAULT_HANGOVER_FRAMES = 10 // 1.0 s speech tail window
-        const val DEFAULT_MIN_SPEECH_RMS = 0.0055f
-        const val DEFAULT_SNR_GATE_RATIO = 2.0f
+        const val DEFAULT_MIN_SPEECH_RMS = 0.0020f
+        const val DEFAULT_SNR_GATE_RATIO = 1.6f
     }
 }
 
@@ -360,9 +371,9 @@ object AoraStrictSignalVerifier {
         )
     }
 
-    private const val STRICT_AME_MIN_RMS = 0.0085f
-    private const val STRICT_AME_MIN_SNR_RATIO = 1.9f
-    private const val STRICT_AME_MIN_VOICED_FRAMES = 2
+    private const val STRICT_AME_MIN_RMS = 0.0035f
+    private const val STRICT_AME_MIN_SNR_RATIO = 1.55f
+    private const val STRICT_AME_MIN_VOICED_FRAMES = 1
 }
 
 /**
@@ -592,10 +603,26 @@ data class AoraTaskSnapshot(
  * Unified single-source experience snapshot extending existing AORA state without creating
  * a competing voice coordinator. Voice activity, panel visibility, and tasks evolve independently.
  */
+data class PendingEdgeApproval(
+    val planId: String,
+    val conversationSessionId: String,
+    val interactionSessionId: Long,
+    val actionName: String,
+    val actionTitle: String,
+    val targetLabel: String,
+    val targetPackage: String? = null,
+    val consequences: String,
+    val allowRemember: Boolean = true,
+    val isOrdinaryAppLaunch: Boolean = false,
+    val disambiguationOptions: List<Pair<String, String>> = emptyList(),
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 data class AoraExperienceState(
     val voice: AudioSessionSnapshot = AudioSessionSnapshot(),
     val aora: AoraStatusSnapshot = AoraStatusSnapshot(),
     val panelOpen: Boolean = false,
+    val panelExpanded: Boolean = true,
     val pushToTalkActive: Boolean = false,
     val pendingTransientOutcome: EdgeActivityLighting? = null,
     val activity: EdgeActivityLighting = EdgeActivityLighting.IDLE,
@@ -611,7 +638,16 @@ data class AoraExperienceState(
     val activeLearningLabel: String = "",
     val activeLearningDetail: String = "",
     val pendingClarificationCount: Int = 0,
-    val activeMentorSessions: Int = 0
+    val activeMentorSessions: Int = 0,
+    val userPartialTranscript: String = "",
+    val finalCommandText: String = "",
+    val rawTranscript: String = "",
+    val understandingStage: String = "",
+    val actionStatusText: String = "",
+    val streamingResponseText: String = "",
+    val spokenCharEndIndex: Int = 0,
+    val playbackInterrupted: Boolean = false,
+    val pendingApproval: PendingEdgeApproval? = null
 )
 
 object AoraExperienceReducer {

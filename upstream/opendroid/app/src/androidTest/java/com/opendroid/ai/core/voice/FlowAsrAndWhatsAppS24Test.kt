@@ -1,0 +1,153 @@
+package com.opendroid.ai.core.voice
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.BatteryManager
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.opendroid.ai.core.actions.InstalledAppResolver
+import com.opendroid.ai.core.agent.ReflexFastActionRouter
+import com.opendroid.ai.core.agent.ReflexRouteDecision
+import com.opendroid.ai.core.personality.EnglishOutputPolicy
+import com.opendroid.ai.di.ResonanceSingletonEntryPoint
+import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Physical Samsung Galaxy S24 benchmark & live qualification for PROJECT FLOW:
+ * - Evaluates installed launcher apps via PackageManager (<queries>) including WhatsApp & Chrome.
+ * - Verifies deterministic REFLEX routing ("Hey Ameila, open WhatsApp.", Tanglish, self-correction).
+ * - Benchmarks installed offline ASR engines on real WAV fixtures on Exynos 2400.
+ */
+@RunWith(AndroidJUnit4::class)
+class FlowAsrAndWhatsAppS24Test {
+
+    companion object {
+        private const val TAG = "FLOW_S24_QUAL"
+    }
+
+    @Test
+    fun verifyWhatsAppResolutionAndBenchmarkInstalledAsrOnS24(): Unit = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val testCtx = InstrumentationRegistry.getInstrumentation().context
+        val entry = EntryPointAccessors.fromApplication(ctx.applicationContext, ResonanceSingletonEntryPoint::class.java)
+        val modelManager = entry.speechModelManager()
+        val pm = ctx.packageManager
+
+        val installedApps = InstalledAppResolver.queryInstalledApps(ctx)
+        assertTrue("Expected launcher apps visible on S24", installedApps.isNotEmpty())
+        val whatsApp = installedApps.firstOrNull { it.packageName == "com.whatsapp" }
+        val chrome = installedApps.firstOrNull { it.packageName == "com.android.chrome" }
+        Log.i(TAG, "LAUNCHER_APPS=${installedApps.size} whatsapp=${whatsApp?.label} chrome=${chrome?.label}")
+
+        // Verify continuous wake -> command resolution against real S24 installed packages
+        val wakeCmdDecision = ReflexFastActionRouter.evaluate(
+            rawQuery = "Hey Ameila, open WhatsApp.",
+            installedApps = installedApps,
+            wakeTriggered = true
+        )
+        if (whatsApp != null) {
+            assertTrue("Expected LaunchApp for WhatsApp on S24", wakeCmdDecision is ReflexRouteDecision.LaunchApp)
+            assertEquals("com.whatsapp", (wakeCmdDecision as ReflexRouteDecision.LaunchApp).candidate.packageName)
+        }
+
+        val tanglishDecision = ReflexFastActionRouter.evaluate(
+            rawQuery = "Open Chrome... illa, WhatsApp open pannu",
+            installedApps = installedApps,
+            wakeTriggered = false
+        )
+        if (whatsApp != null) {
+            assertTrue(tanglishDecision is ReflexRouteDecision.LaunchApp)
+            assertEquals("com.whatsapp", (tanglishDecision as ReflexRouteDecision.LaunchApp).candidate.packageName)
+        }
+
+        // Collect thermal + battery + memory baseline before ASR sweeps
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val pwr = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val memInfo = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        val thermal = runCatching { pwr?.currentThermalStatus ?: -1 }.getOrDefault(-1)
+        val battPct = runCatching { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1 }.getOrDefault(-1)
+        Log.i(TAG, "DEVICE_ENV thermal=$thermal battPct=$battPct availRamMb=${memInfo.availMem / (1024 * 1024)}")
+
+        // Benchmark offline ASR models installed on this Galaxy S24
+        val installedModels = SpeechModelId.entries.filter {
+            modelManager.validateInstalledModel(it) is SpeechModelAvailability.Installed
+        }
+        Log.i(TAG, "INSTALLED_ASR_MODELS=${installedModels.joinToString { it.id }}")
+        assertTrue("Expected at least one installed offline ASR model on S24", installedModels.isNotEmpty())
+
+        val decoder = SherpaWhisperDecoder(modelManager)
+        val streamAsr = SherpaStreamingZipformerEngine(modelManager)
+        val enPcm = loadWav16kFloats(testCtx, "asr_eval/en_02.wav")
+        val taPcm = loadWav16kFloats(testCtx, "asr_eval/ta_01.wav")
+        val hiMixPcm = loadWav16kFloats(testCtx, "asr_eval/mix_en_hi.wav")
+
+        if (SpeechModelId.ZIPFORMER_STREAMING_EN in installedModels) {
+            val tLoad0 = SystemClock.elapsedRealtime()
+            val load = streamAsr.ensureLoaded(numThreads = 4)
+            val loadMs = SystemClock.elapsedRealtime() - tLoad0
+            if (load.isSuccess && streamAsr.startStream()) {
+                val tDec0 = SystemClock.elapsedRealtime()
+                streamAsr.acceptAudio(enPcm)
+                val outEn = streamAsr.finishStream()
+                val decMs = SystemClock.elapsedRealtime() - tDec0
+                Log.i(TAG, "BENCH model=zipformer-en-streaming loadMs=$loadMs enDecMs=$decMs text='$outEn'")
+            }
+            streamAsr.unload()
+        }
+
+        for (modelId in listOf(SpeechModelId.WHISPER_BASE_INT8, SpeechModelId.WHISPER_SMALL_INT8, SpeechModelId.OMNILINGUAL_300M_INT8)) {
+            if (modelId !in installedModels) continue
+            val tLoad0 = SystemClock.elapsedRealtime()
+            val loadRes = decoder.ensureLoaded(modelId, languageCode = "", numThreads = 4)
+            val loadMs = SystemClock.elapsedRealtime() - tLoad0
+            if (loadRes.isSuccess) {
+                val enRes = decoder.decode(enPcm, languageCode = "en").getOrNull()
+                val taRes = decoder.decode(taPcm, languageCode = "").getOrNull()
+                val mixRes = decoder.decode(hiMixPcm, languageCode = "").getOrNull()
+                Log.i(
+                    TAG,
+                    "BENCH model=${modelId.id} loadMs=$loadMs enMs=${enRes?.inferenceMs} taMs=${taRes?.inferenceMs} mixMs=${mixRes?.inferenceMs} enText='${enRes?.text}' taText='${taRes?.text}'"
+                )
+                assertNotNull(enRes)
+                // Enforce English Output Lock on assistant message formatting even after Tamil input
+                val lockedReply = EnglishOutputPolicy.enforceAssistantText("Understood your Tamil request, Zarro.")
+                assertTrue(EnglishOutputPolicy.isCompliantEnglishResponse(lockedReply))
+            }
+            decoder.unload()
+        }
+        assertNotNull(pm)
+    }
+
+    private fun loadWav16kFloats(context: Context, assetPath: String): FloatArray {
+        val bytes = context.assets.open(assetPath).use { it.readBytes() }
+        var offset = 12
+        while (offset + 8 <= bytes.size) {
+            val id = String(bytes, offset, 4, Charsets.US_ASCII)
+            val chunkSize = ByteBuffer.wrap(bytes, offset + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (id == "data") {
+                val dataStart = offset + 8
+                val sampleCount = minOf(chunkSize, bytes.size - dataStart) / 2
+                val out = FloatArray(sampleCount)
+                val bb = ByteBuffer.wrap(bytes, dataStart, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until sampleCount) {
+                    out[i] = bb.short / 32768.0f
+                }
+                return out
+            }
+            offset += 8 + chunkSize + (chunkSize and 1)
+        }
+        return FloatArray(0)
+    }
+}

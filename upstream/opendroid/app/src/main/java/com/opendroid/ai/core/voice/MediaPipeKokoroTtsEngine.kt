@@ -535,7 +535,8 @@ class MediaPipeKokoroTtsEngine(
         data class Chunk(
             val samples: FloatArray,
             val sampleRateHz: Int,
-            val isCachedReaction: Boolean = false
+            val isCachedReaction: Boolean = false,
+            val clauseText: String? = null
         ) : PcmItem
         data object EndOfStream : PcmItem
     }
@@ -558,6 +559,11 @@ class MediaPipeKokoroTtsEngine(
 
         private var producerThread: Thread? = null
         private var consumerThread: Thread? = null
+        @Volatile private var clauseAudioStartListener: ((String) -> Unit)? = null
+
+        override fun setOnClauseAudioStartListener(listener: ((clauseText: String) -> Unit)?) {
+            clauseAudioStartListener = listener
+        }
 
         fun startThreads() {
             val producer = Thread({ runProducer() }, "AmeLiteRtProd-$sessionGen").apply { isDaemon = true }
@@ -702,6 +708,7 @@ class MediaPipeKokoroTtsEngine(
             val engine = bridge ?: return
 
             pipelineTracer?.markTtsSynthStart()
+            var labelSent = false
             engine.synthesizeStream(clauseText, voiceKey) { rawSamples, sampleRateHz ->
                 if (stopped.get() || playbackGeneration.get() != sessionGen) {
                     return@synthesizeStream false
@@ -714,7 +721,13 @@ class MediaPipeKokoroTtsEngine(
                         sampleRateHz = sampleRateHz,
                         targetRate = cadenceRate
                     )
-                    enqueuePcmSafely(PcmItem.Chunk(paced, sampleRateHz, isCachedReaction = false))
+                    val label = if (!labelSent) {
+                        labelSent = true
+                        clauseText
+                    } else {
+                        null
+                    }
+                    enqueuePcmSafely(PcmItem.Chunk(paced, sampleRateHz, isCachedReaction = false, clauseText = label))
                 }
                 true
             }
@@ -766,6 +779,7 @@ class MediaPipeKokoroTtsEngine(
                     pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                 }
                 onPlaybackStarted?.invoke()
+                firstChunk.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                 if (prefillMax < firstChunk.samples.size) {
                     totalFramesWritten += writeRemainingSafely(
                         track = targetTrack,
@@ -778,6 +792,7 @@ class MediaPipeKokoroTtsEngine(
                     if (!stagedChunks[i].isCachedReaction) {
                         pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                     }
+                    stagedChunks[i].clauseText?.let { clauseAudioStartListener?.invoke(it) }
                     totalFramesWritten += writeRemainingSafely(
                         track = targetTrack,
                         samples = stagedChunks[i].samples,
@@ -824,6 +839,7 @@ class MediaPipeKokoroTtsEngine(
                         if (!chunk.isCachedReaction) {
                             pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                         }
+                        chunk.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                         val activeOut = track ?: break
                         totalFramesWritten += writeRemainingSafely(
                             track = activeOut,

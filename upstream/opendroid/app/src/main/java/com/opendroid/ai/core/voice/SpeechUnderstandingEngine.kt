@@ -234,7 +234,10 @@ class SpeechUnderstandingEngine @Inject constructor() {
     }
 
     companion object {
-        private val LEADING_WAKE_PREFIX = Regex("""^(?:hey[, ]+ameila|ameila|hey[, ]+ame|ame)[,:\s]+(?=\S)""", RegexOption.IGNORE_CASE)
+        private val LEADING_WAKE_PREFIX = Regex(
+            """^\s*(?:hey[,.\s]+(?:ameila|amelia|amela|ame|amy|ammy|ah[- ]?meh|ah[- ]?may)|(?:ameila|amelia|amela|ame|amy|ammy|ah[- ]?meh|ah[- ]?may))(?:[,:\.\-!\s]+(?=\S)|$)""",
+            RegexOption.IGNORE_CASE
+        )
 
         // Third-person contact/human cues where "Amy" or "Amelia" MUST stay human contact name (never rewritten to Ame/Ameila).
         private val THIRD_PERSON_AMY_CUES = Regex(
@@ -258,7 +261,8 @@ class SpeechUnderstandingEngine @Inject constructor() {
 
         private val TAMIL_ROMANIZED_MARKERS = setOf(
             "vanakkam", "nandri", "enna", "eppadi", "machan", "nanba", "sollu", "pannu",
-            "ponga", "vaanga", "illa", "aama", "romba", "konjam", "seri", "thambi", "akka", "anna"
+            "pannungo", "panna", "vendaam", "vendam", "pathi", "pesadha", "niruthu", "pothum",
+            "ponga", "vaanga", "illa", "illai", "aama", "romba", "konjam", "seri", "thambi", "akka", "anna"
         )
         private val HINDI_ROMANIZED_MARKERS = setOf(
             "namaste", "kya", "kaise", "haan", "nahi", "bhai", "yaar", "achha", "accha",

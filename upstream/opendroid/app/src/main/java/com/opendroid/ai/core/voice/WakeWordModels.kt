@@ -43,25 +43,30 @@ enum class WakeSensitivity(
     val keywordsScore: Float,
     val keywordsThreshold: Float
 ) {
-    CONSERVATIVE("Conservative", keywordsScore = 1.35f, keywordsThreshold = 0.22f),
-    BALANCED("Balanced", keywordsScore = 1.85f, keywordsThreshold = 0.14f),
-    SENSITIVE("Sensitive", keywordsScore = 2.15f, keywordsThreshold = 0.10f)
+    CONSERVATIVE("Conservative", keywordsScore = 1.65f, keywordsThreshold = 0.16f),
+    BALANCED("Balanced", keywordsScore = 2.05f, keywordsThreshold = 0.09f),
+    SENSITIVE("Sensitive", keywordsScore = 2.35f, keywordsThreshold = 0.06f)
 }
 
 /**
  * Effective wake configuration passed to the local wake-word engine.
  */
 data class WakeEngineConfig(
-    val phraseMode: WakePhraseMode = WakePhraseMode.HEY_AME,
+    val phraseMode: WakePhraseMode = WakePhraseMode.BOTH,
     val pronunciation: WakePronunciation = WakePronunciation.AH_MEH,
     val customPhonemes: String = "",
     val sensitivity: WakeSensitivity = WakeSensitivity.BALANCED,
     val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
-    val numThreads: Int = DEFAULT_NUM_THREADS
+    val numThreads: Int = DEFAULT_NUM_THREADS,
+    val preRollDurationMs: Long = DEFAULT_PRE_ROLL_MS
 ) {
+    val preRollSamples: Int
+        get() = ((preRollDurationMs.coerceIn(800L, 2_000L) * WakeModelSpec.SAMPLE_RATE_HZ) / 1000L).toInt()
+
     companion object {
         const val DEFAULT_COOLDOWN_MS = 2000L
         const val DEFAULT_NUM_THREADS = 2
+        const val DEFAULT_PRE_ROLL_MS = 800L
     }
 }
 
@@ -100,7 +105,7 @@ object WakeModelSpec {
     const val SAMPLE_RATE_HZ = 16000
     const val FEATURE_DIM = 80
     const val CHUNK_SAMPLES = 1600 // 100 ms per frame at 16 kHz
-    const val RING_BUFFER_CAPACITY_SAMPLES = 16000 // Bounded 1.0 s volatile RAM buffer
+    const val RING_BUFFER_CAPACITY_SAMPLES = 32000 // Bounded 2.0 s volatile RAM pre-roll buffer
 
     const val ENCODER_ASSET = "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
     const val DECODER_ASSET = "decoder-epoch-13-avg-2-chunk-16-left-64.onnx"
@@ -150,7 +155,10 @@ object WakeKeywordCatalog {
         "AA0 M EH1",
         "AH1 M EH0",
         "AH1 M EH1",
-        "AA1 M AH0"
+        "AA1 M AH0",
+        "AA1 M EY1",
+        "EY1 M EH1",
+        "AE1 M EH1"
     )
 
     private val AH_MAY_PHONEMES = listOf(
@@ -164,12 +172,15 @@ object WakeKeywordCatalog {
         "EY1 M IY1"
     )
 
-    private val HEY_PREFIXES = listOf("HH EY1")
+    private val HEY_PREFIXES = listOf("HH EY1", "HH EY0")
 
     // Connected-speech variants for "Hey Ame" when speakers elide hiatus between "Hey" and "Ame".
     private val HEY_AME_CONNECTED = listOf(
         "HH EY1 M EH1",
-        "HH EY1 AH0 M EH1"
+        "HH EY1 AH0 M EH1",
+        "HH EY1 M EY1",
+        "HH EY1 EY1 M EH1",
+        "HH EY1 AA1 M EY1"
     )
 
     // Calibrated phonemes for "Amy" (/ˈeɪmi/) and "Hey Amy" using validated tokens.txt symbols.

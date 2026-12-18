@@ -56,6 +56,8 @@ data class LearnedSpeechCorrection(
     val misheardPhrase: String,
     val correctedTerm: String,
     val usageCount: Int = 1,
+    val helpedCount: Int = 0,
+    val revertedCount: Int = 0,
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
@@ -100,6 +102,22 @@ object PersonalDictionaryDefaults {
             aliases = listOf("open droid", "open android"),
             category = PersonalDictionaryCategory.PROJECT,
             phoneticHint = "Open-Droid",
+            scope = AliasNormalizationScope.ALWAYS
+        ),
+        PersonalDictionaryEntry(
+            id = "builtin-whatsapp",
+            canonicalTerm = "WhatsApp",
+            aliases = listOf("wattsapp", "watsapp", "whatsup", "what's app"),
+            category = PersonalDictionaryCategory.APP,
+            phoneticHint = "WhatsApp Messenger",
+            scope = AliasNormalizationScope.ALWAYS
+        ),
+        PersonalDictionaryEntry(
+            id = "builtin-gemma",
+            canonicalTerm = "Gemma",
+            aliases = listOf("jemma", "gema", "gamma"),
+            category = PersonalDictionaryCategory.PROJECT,
+            phoneticHint = "Gemma 4 E2B",
             scope = AliasNormalizationScope.ALWAYS
         )
     )

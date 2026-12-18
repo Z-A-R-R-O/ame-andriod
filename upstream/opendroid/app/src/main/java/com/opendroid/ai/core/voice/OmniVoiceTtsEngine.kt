@@ -802,7 +802,12 @@ class OmniVoiceTtsEngine(
     }
 
     private sealed interface PcmItem {
-        data class Chunk(val samples: FloatArray, val sampleRateHz: Int, val rtf: Float) : PcmItem
+        data class Chunk(
+            val samples: FloatArray,
+            val sampleRateHz: Int,
+            val rtf: Float,
+            val clauseText: String? = null
+        ) : PcmItem
         data object EndOfStream : PcmItem
     }
 
@@ -824,6 +829,11 @@ class OmniVoiceTtsEngine(
         private val completedDispatched = AtomicBoolean(false)
         private val doneLatch = CountDownLatch(1)
         private var consumerThread: Thread? = null
+        @Volatile private var clauseAudioStartListener: ((String) -> Unit)? = null
+
+        override fun setOnClauseAudioStartListener(listener: ((clauseText: String) -> Unit)?) {
+            clauseAudioStartListener = listener
+        }
 
         fun start() {
             consumerThread = Thread({ runConsumer() }, "AmeOmniVoicePlay-$sessionGen").apply {
@@ -912,7 +922,7 @@ class OmniVoiceTtsEngine(
                             )
                             if (res.samples.isNotEmpty() && !stopped.get() && playbackGeneration.get() == sessionGen) {
                                 pipelineTracer?.markFirstGeneratedAudio()
-                                pcmQueue.put(PcmItem.Chunk(res.samples, res.sampleRateHz, res.rtf))
+                                pcmQueue.put(PcmItem.Chunk(res.samples, res.sampleRateHz, res.rtf, clauseText = item.text))
                             }
                         }
                     }
@@ -977,11 +987,13 @@ class OmniVoiceTtsEngine(
                 }
                 pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                 onPlaybackStarted?.invoke()
+                first.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                 if (prefillMax < first.samples.size) {
                     totalFramesWritten += writeRemainingSafely(targetTrack, first.samples, prefillMax)
                 }
                 for (i in 1 until staged.size) {
                     if (stopped.get() || playbackGeneration.get() != sessionGen) break
+                    staged[i].clauseText?.let { clauseAudioStartListener?.invoke(it) }
                     totalFramesWritten += writeRemainingSafely(targetTrack, staged[i].samples, 0)
                 }
                 staged.clear()
@@ -1017,6 +1029,7 @@ class OmniVoiceTtsEngine(
                         }
                     } else {
                         val activeOut = track ?: break
+                        chunk.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                         totalFramesWritten += writeRemainingSafely(activeOut, chunk.samples, 0)
                     }
                 }

@@ -55,7 +55,11 @@ class AoraSentinelService : Service() {
     private var recoveryAttempt = 0
     private var lastTelemetryPushMs: Long = 0L
     private var currentConfig: WakeEngineConfig = WakeEngineConfig()
+    private var appliedConfig: WakeEngineConfig? = null
     private var currentSpeakerGuard: Boolean = false
+    private var appliedSpeakerGuard: Boolean = false
+    @Volatile
+    private var liveDiagEnabled: Boolean = false
     private var foregroundStarted = false
     private var standbyActive = false
 
@@ -97,6 +101,11 @@ class AoraSentinelService : Service() {
                 recoveryJob?.cancel()
                 stopSentinelStandby()
                 return START_NOT_STICKY
+            }
+            ACTION_SET_LIVE_DIAG -> {
+                liveDiagEnabled = intent.getBooleanExtra(EXTRA_LIVE_DIAG, false)
+                pushTelemetry(running = standbyActive)
+                return if (standbyActive) START_STICKY else START_NOT_STICKY
             }
             else -> {
                 val persisted = AlwaysAliveHealthStore.read(this)
@@ -206,19 +215,29 @@ class AoraSentinelService : Service() {
             observeMetrics(created)
         }
 
+        val configChanged = standbyActive && (appliedConfig != config || appliedSpeakerGuard != speakerGuard)
+        if (configChanged) {
+            Log.i("AoraLiveDiag", "STAGE=CONFIG_RELOAD old=${appliedConfig?.phraseMode}/${appliedConfig?.sensitivity} new=${config.phraseMode}/${config.sensitivity}")
+            standbyActive = false
+            wakeDetector.stopListening()
+        }
+
         wakeDetector.updateConfig(config)
         wakeDetector.updateSpeakerGuard(speakerGuard, profile = null)
+        appliedConfig = config
+        appliedSpeakerGuard = speakerGuard
         if (!standbyActive) {
             recoveryJob?.cancel()
             standbyActive = true
             AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = true)
+            AlwaysAliveHealthStore.recordEvent(this, "SENTINEL_STANDBY_READY", clearMicError = true)
             wakeDetector.startListening(
                 onWakeDetected = {
                     recoveryAttempt = 0
                     handleWakeFromSentinel(wakeDetector)
                 },
                 onFailure = { reason ->
-                    Log.w(TAG, "Sentinel wake failure: $reason")
+                    Log.w("AoraLiveDiag", "STAGE=SENTINEL_MIC_FAILURE reason=$reason")
                     standbyActive = false
                     AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
                     AlwaysAliveHealthStore.recordEvent(
@@ -279,6 +298,9 @@ class AoraSentinelService : Service() {
         AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
         val tail = wakeDetector.consumeLastWakeAudioTail()
         wakeDetector.stopListening()
+        // Synchronously release :aora's AudioRecord handle before triggering main-process ASR
+        // so Samsung Exynos AudioFlinger doesn't block or fail the main capture handover.
+        wakeDetector.releaseCaptureHardwareSync()
         pushTelemetry(running = false)
 
         // Acquire brief partial WakeLock so Exynos SoC finishes IPC + OpenDroidService wakeup reliably when screen is off
@@ -297,10 +319,11 @@ class AoraSentinelService : Service() {
                 putExtra(AoraProcessBridge.EXTRA_WAKE_TAIL_FLOATS, tail)
             }
         }
+        Log.i("AoraLiveDiag", "STAGE=IPC_SENDING phrase=$matchedPhrase tailSamples=${tail?.size ?: 0} rms=${"%.4f".format(diag.lastWakeRms)}")
         try {
             ContextCompat.startForegroundService(this, triggerIntent)
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed handing wake from :aora to OpenDroidService", t)
+            Log.e("AoraLiveDiag", "STAGE=IPC_SEND_FAILED err=${t.message}", t)
             AlwaysAliveHealthStore.recordEvent(this, "WAKE_HANDOFF_FAILED: ${t.message}", micError = t.message)
         } finally {
             runCatching {
@@ -314,8 +337,8 @@ class AoraSentinelService : Service() {
         metricsCollectorJob = scope.launch {
             wakeDetector.aoraMetrics.collectLatest { metrics ->
                 val now = System.currentTimeMillis()
-                // Push only when meaningful cadence elapsed (~4s) to avoid binder/IPC overhead.
-                if (now - lastTelemetryPushMs >= 4_000L || metrics.detectionsCount > 0L) {
+                val cadenceMs = if (liveDiagEnabled) 180L else 4_000L
+                if (now - lastTelemetryPushMs >= cadenceMs || metrics.detectionsCount > 0L || metrics.lastRejectionReason != null) {
                     lastTelemetryPushMs = now
                     sendBroadcast(AoraProcessBridge.buildTelemetryIntent(applicationContext, standbyActive, metrics))
                 }
@@ -384,15 +407,35 @@ class AoraSentinelService : Service() {
         const val ACTION_CONFIGURE_SENTINEL = "com.zarro.ame.action.AORA_CONFIGURE_SENTINEL"
         const val ACTION_PAUSE_SENTINEL = "com.zarro.ame.action.AORA_PAUSE_SENTINEL"
         const val ACTION_STOP_SENTINEL = "com.zarro.ame.action.AORA_STOP_SENTINEL"
+        const val ACTION_SET_LIVE_DIAG = "com.zarro.ame.action.AORA_SET_LIVE_DIAG"
         const val ACTION_SUSPEND_NOTIFICATION = "com.zarro.ame.action.AORA_SUSPEND_NOTIFICATION"
         const val ACTION_MIC_OFF_NOTIFICATION = "com.zarro.ame.action.AORA_MIC_OFF_NOTIFICATION"
 
+        private const val EXTRA_LIVE_DIAG = "extra_live_diag"
         private const val EXTRA_PHRASE_MODE = "extra_phrase_mode"
         private const val EXTRA_PRONUNCIATION = "extra_pronunciation"
         private const val EXTRA_SENSITIVITY = "extra_sensitivity"
         private const val EXTRA_CUSTOM_PHONEMES = "extra_custom_phonemes"
         private const val EXTRA_COOLDOWN_MS = "extra_cooldown_ms"
         private const val EXTRA_SPEAKER_GUARD = "extra_speaker_guard"
+
+        fun pause(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, AoraSentinelService::class.java).setAction(ACTION_PAUSE_SENTINEL)
+                )
+            }
+        }
+
+        fun setLiveDiagMode(context: Context, enabled: Boolean) {
+            runCatching {
+                context.startService(
+                    Intent(context, AoraSentinelService::class.java)
+                        .setAction(ACTION_SET_LIVE_DIAG)
+                        .putExtra(EXTRA_LIVE_DIAG, enabled)
+                )
+            }
+        }
 
         fun startOrConfigure(
             context: Context,

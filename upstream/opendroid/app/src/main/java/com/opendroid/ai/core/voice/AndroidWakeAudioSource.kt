@@ -294,8 +294,12 @@ class AndroidWakeAudioSource(
             return false
         }
 
-        val ns = if (sessionEnableNoiseSuppressor &&
-            preferredSourceMode == VoiceInputSourceMode.AUTO &&
+        // Avoid triple-stacking client NoiseSuppressor/AEC on top of hardware VOICE_RECOGNITION DSP
+        // (Samsung HAL already attaches hardware NS/AEC on source 6). Only attach client effects when
+        // using unprocessed MIC source mode.
+        val useClientEffects = preferredSourceMode == VoiceInputSourceMode.MIC_UNPROCESSED
+        val ns = if (useClientEffects &&
+            sessionEnableNoiseSuppressor &&
             runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
         ) {
             runCatching {
@@ -307,7 +311,7 @@ class AndroidWakeAudioSource(
             null
         }
 
-        val aec = if (preferredSourceMode != VoiceInputSourceMode.MIC_UNPROCESSED &&
+        val aec = if (useClientEffects &&
             runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
         ) {
             runCatching {
@@ -350,8 +354,11 @@ class AndroidWakeAudioSource(
             val pcmShort = ShortArray(chunkSamples)
             val normalizedFloat = FloatArray(chunkSamples)
             var peakOverall = 0f
-            var noiseFloorRms = 1.0f
+            var noiseFloorRms = 0.0012f
             var maxSpeechRms = 0f
+            var agcGain = 1.0f
+            var agcInitialized = false
+            var totalSamplesTimestamp = 0L
 
             val worker = Thread({
                 try {
@@ -359,28 +366,56 @@ class AndroidWakeAudioSource(
                         val read = record.read(pcmShort, 0, chunkSamples, AudioRecord.READ_BLOCKING)
                         if (!localRunning.get()) break
                         if (read > 0) {
+                            totalSamplesTimestamp += read.toLong()
+                            var rawSumSq = 0.0
+                            var rawMaxAbs = 0f
+                            for (i in 0 until read) {
+                                val sampleF = pcmShort[i] / PCM16_SCALE
+                                normalizedFloat[i] = sampleF
+                                rawSumSq += sampleF * sampleF
+                                val a = abs(sampleF)
+                                if (a > rawMaxAbs) rawMaxAbs = a
+                            }
+                            val rawChunkRms = sqrt((rawSumSq / read).coerceAtLeast(1e-12)).toFloat()
+                            if (!agcInitialized) {
+                                noiseFloorRms = rawChunkRms.coerceIn(0.0004f, 0.008f)
+                                agcInitialized = true
+                            } else if (rawChunkRms < noiseFloorRms * 1.4f) {
+                                noiseFloorRms = (noiseFloorRms * 0.90f + rawChunkRms * 0.10f).coerceIn(0.0004f, 0.008f)
+                            }
+
+                            // Speech-safe Automatic Gain Control (AGC): boost quiet low-volume speech cleanly
+                            // into Sherpa-ONNX / Silero VAD / Whisper dynamic range without clipping or amplifying silence.
+                            val speechMargin = maxOf(0.0015f, noiseFloorRms * 1.55f)
+                            val desiredGain = if (rawChunkRms >= speechMargin) {
+                                val targetGain = (AGC_TARGET_RMS / rawChunkRms.coerceAtLeast(0.002f)).coerceIn(1.0f, AGC_MAX_GAIN)
+                                val ceilingGain = if (rawMaxAbs > 0.01f) (AGC_PEAK_CEILING / rawMaxAbs) else AGC_MAX_GAIN
+                                minOf(targetGain, ceilingGain).coerceAtLeast(1.0f)
+                            } else {
+                                1.0f
+                            }
+                            agcGain = if (desiredGain < agcGain) {
+                                agcGain * 0.45f + desiredGain * 0.55f // fast downward attack against sudden loud transients
+                            } else {
+                                agcGain * 0.80f + desiredGain * 0.20f // smooth upward boost
+                            }
+
                             var clipped = false
                             var sumSq = 0.0
                             for (i in 0 until read) {
-                                val s = pcmShort[i]
-                                if (abs(s.toInt()) >= 32760) clipped = true
-                                val sampleF = s / PCM16_SCALE
-                                normalizedFloat[i] = sampleF
-                                sumSq += sampleF * sampleF
-                                val a = abs(sampleF)
+                                val scaled = (normalizedFloat[i] * agcGain).coerceIn(-0.98f, 0.98f)
+                                normalizedFloat[i] = scaled
+                                if (abs(scaled) >= 0.97f) clipped = true
+                                sumSq += scaled * scaled
+                                val a = abs(scaled)
                                 if (a > peakOverall) peakOverall = a
                             }
                             val chunkRms = sqrt((sumSq / read).coerceAtLeast(1e-12)).toFloat()
-                            if (chunkRms < noiseFloorRms) {
-                                noiseFloorRms = chunkRms
-                            } else {
-                                noiseFloorRms = noiseFloorRms * 0.992f + chunkRms * 0.008f
-                            }
                             if (chunkRms > maxSpeechRms) {
                                 maxSpeechRms = chunkRms
                             }
                             val rmsDb = (20f * log10(chunkRms.coerceAtLeast(1e-6f)))
-                            val floorDb = (20f * log10(noiseFloorRms.coerceAtLeast(1e-6f)))
+                            val floorDb = (20f * log10((noiseFloorRms * agcGain).coerceAtLeast(1e-6f)))
                             val peakSpeechDb = (20f * log10(maxSpeechRms.coerceAtLeast(1e-6f)))
                             val snrDb = (peakSpeechDb - floorDb).coerceAtLeast(0f)
                             captureStats = captureStats.copy(
@@ -533,5 +568,8 @@ class AndroidWakeAudioSource(
     private companion object {
         const val PCM16_SCALE = 32768.0f
         const val STOP_JOIN_TIMEOUT_MS = 300L
+        const val AGC_TARGET_RMS = 0.065f
+        const val AGC_MAX_GAIN = 8.0f
+        const val AGC_PEAK_CEILING = 0.85f
     }
 }

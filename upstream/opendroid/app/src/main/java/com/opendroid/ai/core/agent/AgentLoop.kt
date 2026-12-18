@@ -22,6 +22,7 @@ import com.opendroid.ai.data.models.PlanStatus
 import com.opendroid.ai.data.models.PlanStep
 import com.opendroid.ai.data.models.StepStatus
 import com.opendroid.ai.data.models.effectiveGrantedActions
+import com.opendroid.ai.data.models.isScopedLaunchRemembered
 import com.opendroid.ai.data.models.resolvedAutoMode
 import com.opendroid.ai.data.models.approvalSettings
 import com.opendroid.ai.data.models.selectedModelFor
@@ -358,7 +359,20 @@ interface ChatAgent {
     fun resumePlan(planId: String, sessionId: String, context: Context)
     fun dismissChatError()
     fun approveProposedPlan(context: Context, planId: String, grantActions: Set<String> = emptySet())
+    fun approveProposedPlanScoped(context: Context, planId: String, scopedLaunchKey: String? = null) {
+        approveProposedPlan(context, planId, emptySet())
+    }
+    fun resolveAmbiguousAppLaunch(
+        context: Context,
+        planId: String,
+        candidatePackage: String,
+        candidateLabel: String,
+        rememberChoice: Boolean = false
+    ) {}
     fun rejectProposedPlan()
+    fun rejectProposedPlan(planId: String) {
+        rejectProposedPlan()
+    }
     fun forgetSession(sessionId: String)
     fun cancelCurrentTask()
 
@@ -999,6 +1013,24 @@ class AgentLoop @Inject constructor(
                     return
                 }
 
+                // 0a. REFLEX Fast Action Router: sub-5ms Tanglish/English/self-correction routing
+                val recentSpeech = lastSpeechResultProvider?.invoke()
+                    ?.takeIf { it.text.equals(query, ignoreCase = true) || it.originalRawText.equals(query, ignoreCase = true) }
+                val installedApps = runCatching {
+                    com.opendroid.ai.core.actions.InstalledAppResolver.queryInstalledApps(context)
+                }.getOrDefault(emptyList())
+                val reflexDecision = ReflexFastActionRouter.evaluate(
+                    rawQuery = query,
+                    installedApps = installedApps,
+                    speechUnderstanding = null,
+                    wakeTriggered = recentSpeech != null
+                )
+                if (reflexDecision !is ReflexRouteDecision.NotHandled) {
+                    if (handleReflexRouteDecision(reflexDecision, query, context, sessionId)) {
+                        return
+                    }
+                }
+
                 // 0. Check if this is a complex, multi-step query
                 //    If so, skip ALL shortcuts and let the LLM planner handle it properly
                 val complexity = intentClassifier.classifyComplexity(query)
@@ -1129,6 +1161,119 @@ class AgentLoop @Inject constructor(
             throw e
         } catch (e: Exception) {
             _agentState.value = AgentState.Error("Alias execution failed: ${e.localizedMessage}")
+        }
+    }
+
+    private suspend fun handleReflexRouteDecision(
+        decision: ReflexRouteDecision,
+        originalQuery: String,
+        context: Context,
+        sessionId: String
+    ): Boolean {
+        when (decision) {
+            ReflexRouteDecision.NotHandled -> return false
+            ReflexRouteDecision.WakeOnly -> {
+                speakAndSaveMessage("I'm listening, Zarro.", sessionId)
+                return true
+            }
+            ReflexRouteDecision.StopSpeaking -> {
+                onStopSpeakingCallback?.invoke()
+                _agentState.value = AgentState.Idle
+                return true
+            }
+            ReflexRouteDecision.CancelTask -> {
+                cancelCurrentTask()
+                return true
+            }
+            is ReflexRouteDecision.NegatedAbort -> {
+                speakAndSaveMessage(
+                    com.opendroid.ai.core.personality.EnglishOutputPolicy.enforceAssistantText(decision.messageEnglish),
+                    sessionId
+                )
+                return true
+            }
+            is ReflexRouteDecision.AppNotInstalled -> {
+                speakAndSaveMessage(
+                    "I couldn't find ${decision.requestedName} installed on this device.",
+                    sessionId
+                )
+                return true
+            }
+            is ReflexRouteDecision.DisambiguateApp -> {
+                val optionsEncoded = decision.candidates.joinToString("|") { "${it.label}::${it.packageName}" }
+                val plan = buildSingleStepPlan(
+                    goal = "Choose app for ${decision.requestedName}",
+                    action = "OPEN_APP",
+                    params = mapOf(
+                        "appName" to decision.requestedName,
+                        "disambiguateOptions" to optionsEncoded
+                    )
+                )
+                val validated = planManager.startNewPlan(plan, context, PlanStatus.PROPOSED)
+                proposePlan(validated, sessionId)
+                return true
+            }
+            is ReflexRouteDecision.LaunchApp -> {
+                val plan = buildSingleStepPlan(
+                    goal = "Open ${decision.candidate.label}",
+                    action = "OPEN_APP",
+                    params = mapOf(
+                        "appName" to decision.candidate.label,
+                        "packageName" to decision.candidate.packageName,
+                        "scopedLaunchKey" to decision.scopedLaunchKey
+                    )
+                )
+                val validated = planManager.startNewPlan(plan, context, PlanStatus.PROPOSED)
+                val cfg = settingsRepository.llmConfig.first()
+                val approval = cfg.approvalSettings()
+                val authorized = cfg.isScopedLaunchRemembered(decision.scopedLaunchKey) ||
+                    AutoApprovalPolicy.shouldAutoApprove(approval.mode, approval.grantedActions, validated, originalQuery)
+                if (authorized) {
+                    executePlanLoop(validated, context, sessionId, autoApproved = true)
+                } else {
+                    proposePlan(validated, sessionId)
+                }
+                return true
+            }
+            is ReflexRouteDecision.OpenBrowser -> {
+                val plan = buildSingleStepPlan(
+                    goal = "Open Chrome browser",
+                    action = "OPEN_BROWSER",
+                    params = mapOf("scopedLaunchKey" to decision.scopedLaunchKey)
+                )
+                val validated = planManager.startNewPlan(plan, context, PlanStatus.PROPOSED)
+                val cfg = settingsRepository.llmConfig.first()
+                val approval = cfg.approvalSettings()
+                val authorized = cfg.isScopedLaunchRemembered(decision.scopedLaunchKey) ||
+                    AutoApprovalPolicy.shouldAutoApprove(approval.mode, approval.grantedActions, validated, originalQuery)
+                if (authorized) {
+                    executePlanLoop(validated, context, sessionId, autoApproved = true)
+                } else {
+                    proposePlan(validated, sessionId)
+                }
+                return true
+            }
+            is ReflexRouteDecision.WebSearch -> {
+                val plan = buildSingleStepPlan(
+                    goal = "Search Chrome for ${decision.query}",
+                    action = "WEB_SEARCH",
+                    params = mapOf(
+                        "query" to decision.query,
+                        "scopedLaunchKey" to decision.scopedLaunchKey
+                    )
+                )
+                val validated = planManager.startNewPlan(plan, context, PlanStatus.PROPOSED)
+                val cfg = settingsRepository.llmConfig.first()
+                val approval = cfg.approvalSettings()
+                val authorized = cfg.isScopedLaunchRemembered(decision.scopedLaunchKey) ||
+                    AutoApprovalPolicy.shouldAutoApprove(approval.mode, approval.grantedActions, validated, originalQuery)
+                if (authorized) {
+                    executePlanLoop(validated, context, sessionId, autoApproved = true)
+                } else {
+                    proposePlan(validated, sessionId)
+                }
+                return true
+            }
         }
     }
 
@@ -1891,13 +2036,88 @@ class AgentLoop @Inject constructor(
                     }
                 }
             ) {
-                runApproved(context, planId, grantActions)
+                runApproved(context, planId, grantActions, scopedLaunchKey = null)
             }
         }
         currentJob = job
     }
 
-    private suspend fun runApproved(context: Context, planId: String, grantActions: Set<String>) {
+    override fun approveProposedPlanScoped(context: Context, planId: String, scopedLaunchKey: String?) {
+        if (!claimProposedPlan(_agentState, planId)) return
+        currentJob?.cancel()
+        val job = scope.launch {
+            runApprovedPlan(
+                state = _agentState,
+                failPlan = {
+                    if (planManager.currentPlan.value?.planId == planId) {
+                        planManager.updatePlanStatus(PlanStatus.FAILED)
+                    }
+                }
+            ) {
+                runApproved(context, planId, grantActions = emptySet(), scopedLaunchKey = scopedLaunchKey)
+            }
+        }
+        currentJob = job
+    }
+
+    override fun resolveAmbiguousAppLaunch(
+        context: Context,
+        planId: String,
+        candidatePackage: String,
+        candidateLabel: String,
+        rememberChoice: Boolean
+    ) {
+        if (!claimProposedPlan(_agentState, planId)) return
+        val scopedKey = if (rememberChoice) ReflexFastActionRouter.scopedLaunchKeyForApp(candidatePackage) else null
+        currentJob?.cancel()
+        val job = scope.launch {
+            runApprovedPlan(
+                state = _agentState,
+                failPlan = {
+                    if (planManager.currentPlan.value?.planId == planId) {
+                        planManager.updatePlanStatus(PlanStatus.FAILED)
+                    }
+                }
+            ) {
+                queryMutex.withLock {
+                    val existing = planManager.currentPlan.value
+                    if (existing == null || !isAwaitingApproval(existing, planId)) {
+                        _proposedPlanSessionId.value = null
+                        _agentState.compareAndSet(AgentState.Thinking, AgentState.Idle)
+                        return@withLock
+                    }
+                    if (scopedKey != null) {
+                        val grantedAt = System.currentTimeMillis()
+                        settingsRepository.updateConfig { current ->
+                            current.copy(rememberedLaunchActions = current.rememberedLaunchActions + (scopedKey to grantedAt))
+                        }
+                    }
+                    val chosenPlan = buildSingleStepPlan(
+                        goal = "Open $candidateLabel",
+                        action = "OPEN_APP",
+                        params = mapOf(
+                            "appName" to candidateLabel,
+                            "packageName" to candidatePackage,
+                            "scopedLaunchKey" to ReflexFastActionRouter.scopedLaunchKeyForApp(candidatePackage)
+                        )
+                    )
+                    val validated = planManager.startNewPlan(chosenPlan, context, PlanStatus.PROPOSED)
+                    val sessionId = (_proposedPlanSessionId.value ?: conversationRepository.ensureCurrentSessionId())
+                        .also { _activeTaskSessionId.value = it }
+                    _proposedPlanSessionId.value = null
+                    executePlanLoop(validated, context, sessionId)
+                }
+            }
+        }
+        currentJob = job
+    }
+
+    private suspend fun runApproved(
+        context: Context,
+        planId: String,
+        grantActions: Set<String>,
+        scopedLaunchKey: String? = null
+    ) {
         queryMutex.withLock {
             val plan = planManager.currentPlan.value
             if (plan == null || !isAwaitingApproval(plan, planId)) {
@@ -1905,16 +2125,22 @@ class AgentLoop @Inject constructor(
                 _agentState.compareAndSet(AgentState.Thinking, AgentState.Idle)
                 return@withLock
             }
-            // "Always allow" checkboxes from the approval modal: persist BEFORE
-            // executing so a crash mid-plan can't lose an explicit user grant.
-            // Filter through isGrantable - neverAutoApprove actions can never
-            // enter the allowlist no matter what the UI sends.
             val toGrant = grantActions.filter { AutoApprovalPolicy.isGrantable(it) }
-            if (toGrant.isNotEmpty()) {
+            val cleanScopedKey = scopedLaunchKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (toGrant.isNotEmpty() || cleanScopedKey != null) {
                 val grantedAt = System.currentTimeMillis()
                 settingsRepository.updateConfig { current ->
                     current.copy(
-                        grantedActions = current.effectiveGrantedActions() + toGrant.associateWith { grantedAt }
+                        grantedActions = if (toGrant.isNotEmpty()) {
+                            current.effectiveGrantedActions() + toGrant.associateWith { grantedAt }
+                        } else {
+                            current.grantedActions
+                        },
+                        rememberedLaunchActions = if (cleanScopedKey != null) {
+                            current.rememberedLaunchActions + (cleanScopedKey to grantedAt)
+                        } else {
+                            current.rememberedLaunchActions
+                        }
                     )
                 }
             }
@@ -1935,6 +2161,12 @@ class AgentLoop @Inject constructor(
         _proposedPlanSessionId.value = null
         planManager.clearPlan()
         _agentState.value = AgentState.Idle
+    }
+
+    override fun rejectProposedPlan(planId: String) {
+        val current = (_agentState.value as? AgentState.PlanProposed)?.plan?.planId
+        if (current != null && current != planId) return
+        rejectProposedPlan()
     }
 
     /**
@@ -2758,9 +2990,10 @@ class AgentLoop @Inject constructor(
     }
 
     private suspend fun speakAndSaveMessage(summaryText: String, sessionId: String) {
+        val englishText = com.opendroid.ai.core.personality.EnglishOutputPolicy.enforceAssistantText(summaryText)
         val assistantMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
-            text = summaryText,
+            text = englishText,
             sender = ChatMessage.Sender.AGENT,
             modelBadge = "System"
         )
@@ -2775,8 +3008,8 @@ class AgentLoop @Inject constructor(
             explicitSpeechRequested = false
         )
         if (shouldSpeak) {
-            _agentState.value = AgentState.Speaking(summaryText)
-            dispatchSpeakMessage(summaryText, assistantMsg.id)
+            _agentState.value = AgentState.Speaking(englishText)
+            dispatchSpeakMessage(englishText, assistantMsg.id)
         } else {
             _agentState.value = AgentState.Idle
         }

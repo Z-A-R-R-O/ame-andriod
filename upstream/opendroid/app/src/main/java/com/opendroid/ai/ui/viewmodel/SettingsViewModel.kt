@@ -249,6 +249,12 @@ class SettingsViewModel private constructor(
     private val _isRunningWakeTest = MutableStateFlow(false)
     val isRunningWakeTest: StateFlow<Boolean> = _isRunningWakeTest.asStateFlow()
 
+    private val _liveDiagnosticEnabled = MutableStateFlow(false)
+    val liveDiagnosticEnabled: StateFlow<Boolean> = _liveDiagnosticEnabled.asStateFlow()
+
+    private val _liveTestMetrics = MutableStateFlow<com.opendroid.ai.core.aora.AoraEnergyMetrics?>(null)
+    val liveTestMetrics: StateFlow<com.opendroid.ai.core.aora.AoraEnergyMetrics?> = _liveTestMetrics.asStateFlow()
+
     val omniVoiceDiagnostics: String
         get() = offlineKokoroTtsPort?.omniVoiceDiagnostics().orEmpty().ifBlank { "Standby" }
 
@@ -1233,6 +1239,14 @@ class SettingsViewModel private constructor(
         }
     }
 
+    fun setLiveDiagnosticMode(enabled: Boolean) {
+        _liveDiagnosticEnabled.value = enabled
+        com.opendroid.ai.core.service.AoraSentinelService.setLiveDiagMode(context, enabled)
+        if (enabled) {
+            refreshAoraHardwareReport()
+        }
+    }
+
     fun runLiveWakeWordTest() {
         if (_isRunningWakeTest.value) return
         val micOk = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -1243,10 +1257,12 @@ class SettingsViewModel private constructor(
             return
         }
         _isRunningWakeTest.value = true
-        _wakeTestStatus.value = "Initializing Sherpa-ONNX 3M KWS..."
+        _liveDiagnosticEnabled.value = true
+        _wakeTestStatus.value = "Pausing :aora sentinel & initializing Sherpa-ONNX 3M KWS..."
         viewModelScope.launch(Dispatchers.IO) {
-            val wasSuspended = _llmConfig.value.aoraTempSuspended
-            val cfg = _llmConfig.value.toWakeEngineConfig()
+            val curCfg = _llmConfig.value
+            val wasSuspended = curCfg.aoraTempSuspended
+            val cfg = curCfg.toWakeEngineConfig()
             val testDetector = LocalWakeWordDetector(
                 context = context,
                 kwsEngine = SherpaOnnxWakeEngine(context),
@@ -1255,9 +1271,16 @@ class SettingsViewModel private constructor(
                 vadGateEnabled = true,
                 signalVerificationEnabled = true
             )
+            val telemetryJob = launch {
+                testDetector.aoraMetrics.collect { m ->
+                    _liveTestMetrics.value = m
+                }
+            }
             try {
+                // Pause isolated :aora sentinel cleanly so AudioRecord does not contend across processes!
                 audioCoordinator?.setAoraTempSuspended(true, "live_wake_test")
-                delay(180L)
+                com.opendroid.ai.core.service.AoraSentinelService.pause(context)
+                delay(280L)
                 val startMs = System.currentTimeMillis()
                 val latch = java.util.concurrent.CountDownLatch(1)
                 var failureMsg: String? = null
@@ -1273,8 +1296,8 @@ class SettingsViewModel private constructor(
                     _wakeTestStatus.value = "Init failed: ${failureMsg ?: dInit.lastError ?: "model assets missing"}"
                     return@launch
                 }
-                _wakeTestStatus.value = "Listening 6s (init=${dInit.initTimeMs}ms) — say Hey Ameila, Ameila, Ame, Hey Ame, Amy, or Hey Amy..."
-                val triggered = latch.await(6, java.util.concurrent.TimeUnit.SECONDS)
+                _wakeTestStatus.value = "Listening 8s (${cfg.phraseMode.label}) — say any phrase cleanly..."
+                val triggered = latch.await(8, java.util.concurrent.TimeUnit.SECONDS)
                 val dEnd = testDetector.diagnostics.value
                 val mEnd = testDetector.currentAoraMetrics()
                 _wakeTestStatus.value = when {
@@ -1283,11 +1306,21 @@ class SettingsViewModel private constructor(
                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         "Triggered ${dEnd.lastDetectedPhrase} in ${elapsed}ms (RMS=${"%.4f".format(dEnd.lastWakeRms)}, SNR=${"%.2f".format(dEnd.lastWakeSnrRatio)})"
                     }
-                    else -> "Model & mic ready (${mEnd.totalFramesCaptured} frames, VAD skip ${mEnd.vadSilenceSkipPercent}%) — no wake phrase heard in 6s."
+                    else -> "Captured ${mEnd.totalFramesCaptured} frames (KWS fed=${mEnd.kwsFramesExecuted}, lastRms=${"%.4f".format(mEnd.lastFrameRms)}, peak=${"%.4f".format(mEnd.peakAmplitude)}) — no match (${mEnd.lastRejectionReason ?: "adjust sensitivity or speak clearly"})."
                 }
             } finally {
+                telemetryJob.cancel()
                 testDetector.destroy()
+                _liveTestMetrics.value = null
                 audioCoordinator?.setAoraTempSuspended(wasSuspended, "live_wake_test_done")
+                val latest = _llmConfig.value
+                if (!latest.showFloatingButton && !wasSuspended) {
+                    com.opendroid.ai.core.service.AoraSentinelService.startOrConfigure(
+                        context = context,
+                        config = latest.toWakeEngineConfig(),
+                        speakerGuard = latest.aoraSpeakerGuardEnabled
+                    )
+                }
                 _isRunningWakeTest.value = false
                 refreshAoraHardwareReport()
             }
@@ -1339,6 +1372,35 @@ class SettingsViewModel private constructor(
                 revert = { stored -> copy(speechLanguageCode = stored.speechLanguageCode) }
             ) { current ->
                 current.copy(speechLanguageCode = normalized)
+            }
+        }
+    }
+
+    fun revokeRememberedLaunchAction(scopedKey: String) {
+        val target = scopedKey.trim()
+        if (target.isEmpty()) return
+        val updatedMap = _llmConfig.value.rememberedLaunchActions.filterKeys { !it.equals(target, ignoreCase = true) }
+        _llmConfig.value = _llmConfig.value.copy(rememberedLaunchActions = updatedMap)
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(rememberedLaunchActions = stored.rememberedLaunchActions) }
+            ) { current ->
+                current.copy(
+                    rememberedLaunchActions = current.rememberedLaunchActions.filterKeys {
+                        !it.equals(target, ignoreCase = true)
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearRememberedLaunchActions() {
+        _llmConfig.value = _llmConfig.value.copy(rememberedLaunchActions = emptyMap())
+        viewModelScope.launch {
+            configSaver.save(
+                revert = { stored -> copy(rememberedLaunchActions = stored.rememberedLaunchActions) }
+            ) { current ->
+                current.copy(rememberedLaunchActions = emptyMap())
             }
         }
     }

@@ -71,7 +71,8 @@ object AmeIdentityCore {
                 "Never identify yourself as OpenDroid, Gemini, Claude, ChatGPT, or Gemma. " +
                 "If you genuinely don't know a private detail (like a PIN or secret not shared with you), say warmly that it hasn't been shared yet — never invent one or claim to check your own PIN. " +
                 "If earlier messages in an existing session called you OpenDroid or Ame, treat that as legacy history and identify cleanly as $PERSONAL_NAME in $PRODUCT_NAME. " +
-                "If asked about your model/provider or heritage, answer transparently that you are $PERSONAL_NAME inside $PRODUCT_NAME running on $modelDesc over $UPSTREAM_ATTRIBUTION."
+                "If asked about your model/provider or heritage, answer transparently that you are $PERSONAL_NAME inside $PRODUCT_NAME running on $modelDesc over $UPSTREAM_ATTRIBUTION. " +
+                EnglishOutputPolicy.PROMPT_DIRECTIVE
         }
 
         return """
@@ -93,6 +94,7 @@ object AmeIdentityCore {
             - Never use guilt, jealousy, possessiveness, dependency pressure, or discourage real-world human relationships.
             Transparency & Honesty:
             - Always identify strictly as $PERSONAL_NAME within $PRODUCT_NAME regardless of underlying model or cloud/local provider.
+            ${EnglishOutputPolicy.PROMPT_DIRECTIVE}
             - If a fact, PIN, or preference was never shared, say honestly and gently that you don't know it yet instead of guessing or claiming to look up your own.
             - If earlier messages in an existing chat referred to you as OpenDroid or Ame, treat that as legacy context and naturally identify as $PERSONAL_NAME in $PRODUCT_NAME now.
             - If asked about your underlying model or OpenDroid heritage, answer transparently: $PERSONAL_NAME inside $PRODUCT_NAME, powered by $modelDesc on the open-source $UPSTREAM_ATTRIBUTION foundation.
@@ -235,7 +237,7 @@ object AmeIdentityCore {
             "Zarro just corrected a word ('${corr.misheardPhrase}' -> '${corr.correctedTerm}'); acknowledge briefly and naturally."
         }.orEmpty()
         val multilingualHint = understanding?.multilingualTag?.takeIf { it != "en" && it.isNotBlank() }?.let { tag ->
-            "Language context=$tag (preserve mixed-language intent & native script naturally rather than translating away)."
+            "Language context=$tag: understand full multilingual/Tamil/Tanglish intent cleanly, and ALWAYS respond in natural English only (unless Zarro explicitly asks for another output language)."
         }.orEmpty()
 
         val emotionCue = if (emotionalContext != null && !personalityConfig.professionalMode) {
@@ -321,14 +323,18 @@ object AmeIdentityCore {
 
         if (hadLegacyMarker || sanitized.isEmpty()) {
             val combined = if (sanitized.isEmpty()) header else "$header\n\n$sanitized"
-            return BloomUltraPersonalityEngine.deduplicatePromptHeaders(combined)
+            return EnglishOutputPolicy.enforceSystemPromptDirective(
+                BloomUltraPersonalityEngine.deduplicatePromptHeaders(combined)
+            )
         }
 
         if (!rewroteLegacy) {
             return BloomUltraPersonalityEngine.deduplicatePromptHeaders(rawPrompt)
         }
 
-        return BloomUltraPersonalityEngine.deduplicatePromptHeaders("$header\n\n$sanitized")
+        return EnglishOutputPolicy.enforceSystemPromptDirective(
+            BloomUltraPersonalityEngine.deduplicatePromptHeaders("$header\n\n$sanitized")
+        )
     }
 
     fun formatSecondaryModelLabel(rawBadge: String?): String {

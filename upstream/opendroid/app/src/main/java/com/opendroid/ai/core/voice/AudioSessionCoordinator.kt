@@ -198,7 +198,20 @@ class AudioSessionCoordinator(
                         activeMessageId = activePlaybackMessageId,
                         backendLabel = backendLabel,
                         failureReason = null,
-                        lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
+                        lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId,
+                        activeClauseText = _playbackStatus.value.activeClauseText,
+                        completedSpokenCharCount = _playbackStatus.value.completedSpokenCharCount
+                    )
+                }
+            }
+        }
+        ttsEngine.setClausePlaybackListener { utteranceId, clauseText ->
+            runSerialized {
+                if (utteranceId == activeTtsUtteranceId && ttsPlaybackActive) {
+                    val prev = _playbackStatus.value
+                    _playbackStatus.value = prev.copy(
+                        activeClauseText = clauseText,
+                        completedSpokenCharCount = prev.completedSpokenCharCount + clauseText.length + 1
                     )
                 }
             }

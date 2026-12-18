@@ -256,8 +256,10 @@ class LocalWhisperSpeechProvider(
                             val formatted = PersonalVocabularyPostProcessor.formatStreamingTranscript(
                                 rawText = rawPartial,
                                 customVocabulary = currentOptions.customVocabulary,
+                                stripLeadingWakePrefix = usedWakePreRoll,
                                 personalDictionary = currentOptions.personalDictionary,
-                                learnedCorrections = currentOptions.learnedCorrections
+                                learnedCorrections = currentOptions.learnedCorrections,
+                                isVoiceWakeTriggered = usedWakePreRoll
                             )
                             if (formatted.isNotBlank() && formatted != lastEmittedPartial) {
                                 lastEmittedPartial = formatted
@@ -538,7 +540,14 @@ class LocalWhisperSpeechProvider(
                     ) {
                         if (optionsSnapshot.unloadModelAfterResult) streamingAsr?.unload()
                         if (streamFormattedCandidate.isBlank()) {
-                            errCb?.invoke("No transcription results found")
+                            val wakeStrippedOnly = wakePreRollSession && rawStreamText.isNotBlank()
+                            errCb?.invoke(
+                                if (wakeStrippedOnly) {
+                                    "WAKE_ONLY: Waiting for command after wake phrase"
+                                } else {
+                                    "No transcription results found"
+                                }
+                            )
                         } else {
                             val diag = buildDiagnosticsSnapshot(
                                 captureStats = captureStats,
@@ -566,10 +575,15 @@ class LocalWhisperSpeechProvider(
                     }
                 }
 
+                val decoderLanguageCode = if (optionsSnapshot.languageCode.equals("ta-en", ignoreCase = true)) {
+                    ""
+                } else {
+                    optionsSnapshot.languageCode
+                }
                 val wasLoaded = whisperDecoder.isLoaded
                 val loadRes = whisperDecoder.ensureLoaded(
                     optionsSnapshot.selectedModelId,
-                    optionsSnapshot.languageCode,
+                    decoderLanguageCode,
                     optionsSnapshot.qualityProfile.whisperThreads
                 )
                 pipelineTracer?.markAsrInit(cold = !wasLoaded, durationMs = whisperDecoder.lastLoadDurationMs)
@@ -582,7 +596,7 @@ class LocalWhisperSpeechProvider(
                 if (sessionId != activeSessionId) return@execute
 
                 val primaryDecodeStartMs = android.os.SystemClock.elapsedRealtime()
-                val primaryDecode = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
+                val primaryDecode = whisperDecoder.decode(pcmToDecode, decoderLanguageCode)
                 if (sessionId != activeSessionId) return@execute
 
                 if (primaryDecode.isFailure) {
@@ -603,11 +617,11 @@ class LocalWhisperSpeechProvider(
                     if (secondaryModelId != null) {
                         val secLoad = whisperDecoder.ensureLoaded(
                             secondaryModelId,
-                            optionsSnapshot.languageCode,
+                            decoderLanguageCode,
                             optionsSnapshot.qualityProfile.whisperThreads
                         )
                         if (secLoad.isSuccess && sessionId == activeSessionId) {
-                            val secDecode = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
+                            val secDecode = whisperDecoder.decode(pcmToDecode, decoderLanguageCode)
                             if (secDecode.isSuccess && sessionId == activeSessionId) {
                                 val secResult = secDecode.getOrThrow()
                                 val secClean = normalizeWithOptions(secResult.text, optionsSnapshot, wakePreRollSession)
@@ -630,7 +644,14 @@ class LocalWhisperSpeechProvider(
 
                 val finalNormalized = normalizeWithOptions(primaryResult.text, optionsSnapshot, wakePreRollSession)
                 if (finalNormalized.isBlank()) {
-                    errCb?.invoke("No transcription results found")
+                    val wakeStrippedOnly = wakePreRollSession && primaryResult.text.isNotBlank()
+                    errCb?.invoke(
+                        if (wakeStrippedOnly) {
+                            "WAKE_ONLY: Waiting for command after wake phrase"
+                        } else {
+                            "No transcription results found"
+                        }
+                    )
                 } else {
                     val confidence = deriveFinalConfidenceSignal(
                         finalText = finalNormalized,
@@ -759,7 +780,7 @@ class LocalWhisperSpeechProvider(
                 SpeechModelId.WHISPER_BASE_INT8,
                 SpeechModelId.WHISPER_TINY_INT8
             )
-            lang in setOf("ta", "hi", "tl") -> listOf(
+            lang in setOf("ta", "ta-en", "hi", "tl") -> listOf(
                 SpeechModelId.OMNILINGUAL_300M_INT8,
                 options.selectedModelId,
                 SpeechModelId.WHISPER_SMALL_INT8,
@@ -851,14 +872,16 @@ class LocalWhisperSpeechProvider(
         rawText: String,
         options: SpeechRecognitionOptions,
         wakeTriggered: Boolean
-    ): String = PersonalVocabularyPostProcessor.apply(
-        rawText = rawText,
-        customVocabulary = options.customVocabulary,
-        stripLeadingWakePrefix = false,
-        personalDictionary = options.personalDictionary,
-        learnedCorrections = options.learnedCorrections,
-        isVoiceWakeTriggered = wakeTriggered
-    )
+    ): String {
+        return PersonalVocabularyPostProcessor.apply(
+            rawText = rawText,
+            customVocabulary = options.customVocabulary,
+            stripLeadingWakePrefix = false,
+            personalDictionary = options.personalDictionary,
+            learnedCorrections = options.learnedCorrections,
+            isVoiceWakeTriggered = wakeTriggered
+        )
+    }
 
     private fun shouldEscalateToSecondaryOffline(
         normalizedText: String,

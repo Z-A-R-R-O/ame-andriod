@@ -281,7 +281,7 @@ class LocalWakeWordDetectorTest {
 
     @Test
     fun `wake keyword catalog validates phonemes separately for Hey Ame, Hey Ameila, and standalone names`() {
-        val validTokens = setOf("HH", "EY1", "AA1", "AA0", "AH1", "M", "EH0", "EH1", "EH2", "AH0", "EY0", "IY0", "IY1", "L")
+        val validTokens = setOf("HH", "EY1", "AA1", "AA0", "AE1", "AH1", "M", "EH0", "EH1", "EH2", "AH0", "EY0", "IY0", "IY1", "L")
 
         val heyOnly = WakeKeywordCatalog.buildKeywordLines(
             WakeEngineConfig(phraseMode = WakePhraseMode.HEY_AME, pronunciation = WakePronunciation.AH_MEH)

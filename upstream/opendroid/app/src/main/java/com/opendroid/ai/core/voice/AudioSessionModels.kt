@@ -174,7 +174,9 @@ data class VoicePlaybackStatus(
     val activeMessageId: String? = null,
     val backendLabel: String = "",
     val failureReason: String? = null,
-    val lastSpokenMessageId: String? = null
+    val lastSpokenMessageId: String? = null,
+    val activeClauseText: String? = null,
+    val completedSpokenCharCount: Int = 0
 ) {
     val isBusy: Boolean
         get() = stage == VoicePlaybackStage.PREPARING || stage == VoicePlaybackStage.SPEAKING
@@ -186,6 +188,7 @@ data class VoicePlaybackStatus(
 interface TextToSpeechPort {
     var onCompletionListener: ((utteranceId: String) -> Unit)?
     fun setPlaybackStartedListener(listener: ((utteranceId: String, backendLabel: String) -> Unit)?) {}
+    fun setClausePlaybackListener(listener: ((utteranceId: String, clauseText: String) -> Unit)?) {}
     fun setFailureListener(listener: ((utteranceId: String, reason: String) -> Unit)?) {}
     fun setDeliveryContext(
         emotion: com.opendroid.ai.core.personality.TentativeEmotion = com.opendroid.ai.core.personality.TentativeEmotion.NEUTRAL,

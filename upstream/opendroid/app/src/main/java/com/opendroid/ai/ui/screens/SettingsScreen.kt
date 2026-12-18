@@ -151,6 +151,8 @@ fun SettingsScreen(
     onNavigateToPermissions: () -> Unit = {},
     onNavigateToCrashLog: () -> Unit = {},
     onNavigateToRoutines: () -> Unit = {},
+    requestedCategoryName: String? = null,
+    onRequestedCategoryConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val config by viewModel.llmConfig.collectAsState()
@@ -177,6 +179,13 @@ fun SettingsScreen(
     val previewingVoiceKey by viewModel.previewingVoiceKey.collectAsState()
 
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(requestedCategoryName) {
+        val target = requestedCategoryName?.trim()
+        if (!target.isNullOrEmpty()) {
+            selectedCategoryName = if (SettingsCategory.entries.any { it.name == target }) target else null
+            onRequestedCategoryConsumed()
+        }
+    }
     val selectedCategory = selectedCategoryName?.let { name ->
         SettingsCategory.entries.firstOrNull { it.name == name }
     }
@@ -461,10 +470,18 @@ fun SettingsScreen(
                     val aaHealth by viewModel.alwaysAliveHealth.collectAsState()
                     val wakeTestStatus by viewModel.wakeTestStatus.collectAsState()
                     val isTestingWake by viewModel.isRunningWakeTest.collectAsState()
+                    val liveDiagEnabled by viewModel.liveDiagnosticEnabled.collectAsState()
+                    val liveTestMetrics by viewModel.liveTestMetrics.collectAsState()
+                    val liveMetrics = liveTestMetrics ?: aoraSnap.metrics
                     val alwaysOn = !config.showFloatingButton
 
                     LaunchedEffect(selectedCategory) {
                         viewModel.refreshAoraHardwareReport()
+                    }
+                    DisposableEffect(selectedCategory) {
+                        onDispose {
+                            viewModel.setLiveDiagnosticMode(false)
+                        }
                     }
 
                     AmeCard(contentPadding = PaddingValues(AmeSpacing.lg)) {
@@ -500,6 +517,42 @@ fun SettingsScreen(
                             onCheckedChange = { viewModel.updateAoraTempSuspended(it) }
                         )
 
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Active Wake Phrases", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(
+                                WakePhraseMode.BOTH to "All 6 Phrases",
+                                WakePhraseMode.HEY_AME to "Hey Only",
+                                WakePhraseMode.AME_ONLY to "Short Only"
+                            ).forEach { (mode, title) ->
+                                val selected = config.wakePhraseMode == mode
+                                OutlinedButton(
+                                    onClick = { viewModel.updateWakePhraseMode(mode) },
+                                    modifier = Modifier.weight(1f),
+                                    border = BorderStroke(1.dp, if (selected) AccentCyan else BorderColor)
+                                ) {
+                                    Text(title, fontSize = 10.sp, color = if (selected) AccentCyan else TextSecondary)
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text("Wake Sensitivity", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            WakeSensitivity.entries.forEach { sens ->
+                                val selected = config.wakeSensitivity == sens
+                                OutlinedButton(
+                                    onClick = { viewModel.updateWakeSensitivity(sens) },
+                                    modifier = Modifier.weight(1f),
+                                    border = BorderStroke(1.dp, if (selected) AccentCyan else BorderColor)
+                                ) {
+                                    Text(sens.label, fontSize = 10.sp, color = if (selected) AccentCyan else TextSecondary)
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
                         HorizontalDivider(color = BorderColor)
                         Spacer(modifier = Modifier.height(10.dp))
@@ -512,7 +565,7 @@ fun SettingsScreen(
                             fontSize = 11.sp, color = TextPrimary
                         )
                         Text(
-                            text = "Mic Permission: ${if (aoraHw.micPermissionGranted) "Granted" else "MISSING"} · Notifications: ${if (aoraHw.notificationPermissionGranted) "Granted" else "Missing"} · VAD Skip: ${aoraSnap.metrics.vadSilenceSkipPercent}%",
+                            text = "Mic Permission: ${if (aoraHw.micPermissionGranted) "Granted" else "MISSING"} · Notifications: ${if (aoraHw.notificationPermissionGranted) "Granted" else "Missing"} · VAD Skip: ${liveMetrics.vadSilenceSkipPercent}%",
                             fontSize = 11.sp, color = TextSecondary
                         )
                         Text(
@@ -524,6 +577,78 @@ fun SettingsScreen(
                             fontSize = 11.sp, color = TextSecondary
                         )
 
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider(color = BorderColor)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        AmeSwitchRow(
+                            title = "Real-Time Wake Diagnostic Mode",
+                            subtitle = "Streams live PCM waveform, RMS/SNR, VAD state, KWS scores, and rejection reasons directly from `:aora` / test capture.",
+                            checked = liveDiagEnabled,
+                            onCheckedChange = { viewModel.setLiveDiagnosticMode(it) }
+                        )
+                        if (liveDiagEnabled || isTestingWake) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF101216), RoundedCornerShape(10.dp))
+                                    .border(1.dp, if (liveMetrics.vadActive) AccentCyan else BorderColor, RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE MIC TELEMETRY · Stage: ${liveMetrics.pipelineStage} · ${if (liveMetrics.vadActive) "SPEECH ACTIVE (KWS ON)" else "VAD QUIET (SKIP)"}",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (liveMetrics.vadActive) AccentCyan else TextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val bars = if (liveMetrics.waveformBins.isEmpty()) List(16) { 0f } else liveMetrics.waveformBins
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(34.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    bars.take(16).forEach { bin ->
+                                        val frac = bin.coerceIn(0.06f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(frac)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(if (liveMetrics.vadActive) AccentCyan else Color(0xFF4C5564))
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val rmsDb = (20.0 * kotlin.math.log10(liveMetrics.lastFrameRms.coerceAtLeast(1e-5f).toDouble())).toFloat()
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "RMS: %.4f (%.1f dBFS) · Peak: %.4f · Floor: %.4f · Gate: %.4f",
+                                        liveMetrics.lastFrameRms, rmsDb, liveMetrics.peakAmplitude,
+                                        liveMetrics.adaptiveNoiseFloorRms, liveMetrics.vadGateThresholdRms
+                                    ),
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = "Frames: ${liveMetrics.totalFramesCaptured} · KWS Fed: ${liveMetrics.kwsFramesExecuted} · Detections: ${liveMetrics.detectionsCount} · Latency: ${String.format(Locale.US, "%.2f", liveMetrics.lastFrameLatencyMs)} ms",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextSecondary
+                                )
+                                Text(
+                                    text = "Last Match: ${liveMetrics.lastDetectedPhrase ?: "None"} · Rejection: ${liveMetrics.lastRejectionReason ?: "None"}",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (liveMetrics.lastRejectionReason != null) Color(0xFFFF8A65) else TextPrimary
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
@@ -532,7 +657,7 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f),
                                 border = BorderStroke(1.dp, BorderColor)
                             ) {
-                                Text(if (isTestingWake) "Listening (6s)..." else "Test Wake Word", fontSize = 11.sp, color = AccentCyan)
+                                Text(if (isTestingWake) "Listening (8s)..." else "Test Wake Word", fontSize = 11.sp, color = AccentCyan)
                             }
                             OutlinedButton(
                                 onClick = { viewModel.refreshAoraHardwareReport() },
@@ -3665,11 +3790,15 @@ fun SettingsScreen(
                                 color = TextSecondary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 listOf(
                                     SpeechLanguage.AUTO to "Auto",
                                     SpeechLanguage.ENGLISH to "EN",
                                     SpeechLanguage.TAMIL to "TA",
+                                    SpeechLanguage.TANGLISH to "Tanglish",
                                     SpeechLanguage.HINDI to "HI",
                                     SpeechLanguage.TAGALOG to "TL"
                                 ).forEach { (lang, short) ->
@@ -4418,6 +4547,72 @@ fun SettingsScreen(
 
             // Privacy Policy link card
             if (selectedCategory == SettingsCategory.PRIVACY) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BorderColor, RoundedCornerShape(12.dp)),
+                    colors = CardDefaults.cardColors(containerColor = CardBackground)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "SCOPED ACTION PERMISSIONS",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = AccentCyan
+                            )
+                            if (config.rememberedLaunchActions.isNotEmpty()) {
+                                TextButton(onClick = { viewModel.clearRememberedLaunchActions() }) {
+                                    Text("Clear all", fontSize = 11.sp, color = TextSecondary)
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Apps authorized via \"Remember\" in the EDGE quick card launch directly when called by voice. Sensitive SMS, call, payment, and delete actions always require explicit confirmation.",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (config.rememberedLaunchActions.isEmpty()) {
+                            Text(
+                                text = "No remembered app launches yet.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                        } else {
+                            config.rememberedLaunchActions.keys.sorted().forEach { scopedKey ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = scopedKey,
+                                        fontSize = 12.sp,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { viewModel.revokeRememberedLaunchAction(scopedKey) }) {
+                                        Text("Revoke", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 Card(
                     modifier = Modifier

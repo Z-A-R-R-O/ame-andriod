@@ -382,6 +382,18 @@ fun MainDashboard(
 
     val reducedMotion = rememberReducedMotionEnabled()
     var currentTab by remember { mutableStateOf<Screen>(Screen.Home) }
+    var requestedSettingsCategory by remember { mutableStateOf<String?>(null) }
+    val pendingEdgeNav by com.opendroid.ai.core.aora.AoraOverlayNavigationBridge.pendingTarget.collectAsState()
+    LaunchedEffect(pendingEdgeNav) {
+        val target = pendingEdgeNav
+        if (target != null) {
+            if (target.route == "settings") {
+                currentTab = Screen.Settings
+                requestedSettingsCategory = target.categoryName
+            }
+            com.opendroid.ai.core.aora.AoraOverlayNavigationBridge.consumeIfMatches(target)
+        }
+    }
 
     // Ensure background/foreground permission changes propagate to the coordinator immediately
     // without forcing non-Home ViewModels & Room DAOs onto startup.
@@ -533,7 +545,9 @@ fun MainDashboard(
                         onNavigateToNotificationHistory = onNavigateToNotificationHistory,
                         onNavigateToPermissions = onNavigateToPermissions,
                         onNavigateToCrashLog = onNavigateToCrashLog,
-                        onNavigateToRoutines = onNavigateToRoutines
+                        onNavigateToRoutines = onNavigateToRoutines,
+                        requestedCategoryName = requestedSettingsCategory,
+                        onRequestedCategoryConsumed = { requestedSettingsCategory = null }
                     )
                 }
             }

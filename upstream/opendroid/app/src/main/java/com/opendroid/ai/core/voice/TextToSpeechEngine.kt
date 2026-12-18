@@ -74,6 +74,7 @@ class TextToSpeechEngine(
         var streamedExpressionCount: Int = 0,
         val bufferedFallbackClauses: MutableList<String> = mutableListOf(),
         val pendingAndroidClauseIds: MutableSet<String> = mutableSetOf(),
+        val clauseTextByAndroidClauseId: MutableMap<String, String> = mutableMapOf(),
         var androidClauseSeq: Int = 0
     )
 
@@ -82,10 +83,16 @@ class TextToSpeechEngine(
     @Volatile
     private var playbackStartedListener: ((utteranceId: String, backendLabel: String) -> Unit)? = null
     @Volatile
+    private var clausePlaybackListener: ((utteranceId: String, clauseText: String) -> Unit)? = null
+    @Volatile
     private var failureListener: ((utteranceId: String, reason: String) -> Unit)? = null
 
     override fun setPlaybackStartedListener(listener: ((utteranceId: String, backendLabel: String) -> Unit)?) {
         playbackStartedListener = listener
+    }
+
+    override fun setClausePlaybackListener(listener: ((utteranceId: String, clauseText: String) -> Unit)?) {
+        clausePlaybackListener = listener
     }
 
     override fun setFailureListener(listener: ((utteranceId: String, reason: String) -> Unit)?) {
@@ -95,6 +102,14 @@ class TextToSpeechEngine(
     private fun notifyPlaybackStarted(utteranceId: String, backendLabel: String) {
         mainHandler.post {
             playbackStartedListener?.invoke(utteranceId, backendLabel)
+        }
+    }
+
+    private fun notifyClausePlaybackStarted(utteranceId: String, clauseText: String) {
+        val clean = clauseText.trim()
+        if (clean.isEmpty()) return
+        mainHandler.post {
+            clausePlaybackListener?.invoke(utteranceId, clean)
         }
     }
 
@@ -160,11 +175,17 @@ class TextToSpeechEngine(
                         override fun onStart(utteranceId: String?) {
                             val startedId = utteranceId.orEmpty()
                             if (startedId.isNotBlank()) {
-                                val resolvedId = synchronized(streamLock) {
-                                    activeStream?.takeIf { startedId in it.pendingAndroidClauseIds }?.utteranceId ?: startedId
+                                val (resolvedId, clauseText) = synchronized(streamLock) {
+                                    val t = activeStream?.takeIf { startedId in it.pendingAndroidClauseIds }
+                                    if (t != null) {
+                                        t.utteranceId to t.clauseTextByAndroidClauseId[startedId]
+                                    } else {
+                                        startedId to null
+                                    }
                                 }
                                 mainHandler.post {
                                     notifyPlaybackStarted(resolvedId, "Android TTS")
+                                    clauseText?.let { notifyClausePlaybackStarted(resolvedId, it) }
                                 }
                             }
                         }
@@ -386,6 +407,9 @@ class TextToSpeechEngine(
                                 if (ovSession != null) {
                                     turn.useOmniVoice = true
                                     turn.kokoroSession = ovSession
+                                    ovSession.setOnClauseAudioStartListener { startedClause ->
+                                        notifyClausePlaybackStarted(turn.utteranceId, startedClause)
+                                    }
                                 }
                             }
                             if (!turn.useOmniVoice && resolvedNeuralProfile != null) {
@@ -401,6 +425,9 @@ class TextToSpeechEngine(
                                 if (session != null) {
                                     turn.useKokoro = true
                                     turn.kokoroSession = session
+                                    session.setOnClauseAudioStartListener { startedClause ->
+                                        notifyClausePlaybackStarted(turn.utteranceId, startedClause)
+                                    }
                                 }
                             }
                             if (!turn.useOmniVoice && !turn.useKokoro && !wantElevenLabs && detectedLang == null) {
@@ -419,6 +446,9 @@ class TextToSpeechEngine(
                                     if (session != null) {
                                         turn.useKokoro = true
                                         turn.kokoroSession = session
+                                        session.setOnClauseAudioStartListener { startedClause ->
+                                            notifyClausePlaybackStarted(turn.utteranceId, startedClause)
+                                        }
                                     }
                                 }
                             }
@@ -468,6 +498,7 @@ class TextToSpeechEngine(
                                     turn.androidClauseSeq += 1
                                     val cid = "${turn.utteranceId}__c${turn.androidClauseSeq}"
                                     turn.pendingAndroidClauseIds += cid
+                                    turn.clauseTextByAndroidClauseId[cid] = rendered.normalizedSpokenText
                                     androidClauseId = cid
                                     queueAndroidClause = rendered.normalizedSpokenText
                                 }

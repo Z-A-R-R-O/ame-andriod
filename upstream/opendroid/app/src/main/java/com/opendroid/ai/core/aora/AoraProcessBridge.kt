@@ -35,6 +35,13 @@ object AoraProcessBridge {
     const val EXTRA_UPTIME_MS = "extra_aora_uptime_ms"
     const val EXTRA_PHRASE = "extra_aora_phrase"
     const val EXTRA_WAKE_TAIL_FLOATS = "extra_aora_wake_tail"
+    const val EXTRA_PEAK_AMPLITUDE = "extra_aora_peak_amp"
+    const val EXTRA_VAD_GATE_THRESHOLD = "extra_aora_vad_gate_thresh"
+    const val EXTRA_VAD_ACTIVE = "extra_aora_vad_active"
+    const val EXTRA_PIPELINE_STAGE = "extra_aora_pipeline_stage"
+    const val EXTRA_LAST_PHRASE = "extra_aora_last_phrase"
+    const val EXTRA_LAST_REJECTION = "extra_aora_last_rejection"
+    const val EXTRA_WAVEFORM_BINS = "extra_aora_waveform_bins"
 
     fun buildTelemetryIntent(
         context: Context,
@@ -49,6 +56,15 @@ object AoraProcessBridge {
         putExtra(EXTRA_SKIP_PERCENT, metrics.vadSilenceSkipPercent)
         putExtra(EXTRA_NOISE_FLOOR, metrics.adaptiveNoiseFloorRms)
         putExtra(EXTRA_LAST_RMS, metrics.lastFrameRms)
+        putExtra(EXTRA_PEAK_AMPLITUDE, metrics.peakAmplitude)
+        putExtra(EXTRA_VAD_GATE_THRESHOLD, metrics.vadGateThresholdRms)
+        putExtra(EXTRA_VAD_ACTIVE, metrics.vadActive)
+        putExtra(EXTRA_PIPELINE_STAGE, metrics.pipelineStage)
+        metrics.lastDetectedPhrase?.let { putExtra(EXTRA_LAST_PHRASE, it) }
+        metrics.lastRejectionReason?.let { putExtra(EXTRA_LAST_REJECTION, it) }
+        if (metrics.waveformBins.isNotEmpty()) {
+            putExtra(EXTRA_WAVEFORM_BINS, metrics.waveformBins.toFloatArray())
+        }
         putExtra(EXTRA_LAST_LATENCY_MS, metrics.lastFrameLatencyMs)
         putExtra(EXTRA_PEAK_LATENCY_MS, metrics.peakFrameLatencyMs)
         putExtra(EXTRA_DETECTIONS, metrics.detectionsCount)
@@ -64,7 +80,14 @@ object AoraProcessBridge {
             kwsFramesSkippedByVad = intent.getLongExtra(EXTRA_SKIPPED_FRAMES, 0L),
             vadSilenceSkipPercent = intent.getIntExtra(EXTRA_SKIP_PERCENT, 0),
             lastFrameRms = intent.getFloatExtra(EXTRA_LAST_RMS, 0f),
-            adaptiveNoiseFloorRms = intent.getFloatExtra(EXTRA_NOISE_FLOOR, 0.0025f),
+            peakAmplitude = intent.getFloatExtra(EXTRA_PEAK_AMPLITUDE, 0f),
+            adaptiveNoiseFloorRms = intent.getFloatExtra(EXTRA_NOISE_FLOOR, 0.0012f),
+            vadGateThresholdRms = intent.getFloatExtra(EXTRA_VAD_GATE_THRESHOLD, AoraEnergyVadGate.DEFAULT_MIN_SPEECH_RMS),
+            vadActive = intent.getBooleanExtra(EXTRA_VAD_ACTIVE, false),
+            pipelineStage = intent.getStringExtra(EXTRA_PIPELINE_STAGE) ?: if (running) "SENTINEL_STANDBY" else "IDLE",
+            lastDetectedPhrase = intent.getStringExtra(EXTRA_LAST_PHRASE),
+            lastRejectionReason = intent.getStringExtra(EXTRA_LAST_REJECTION),
+            waveformBins = intent.getFloatArrayExtra(EXTRA_WAVEFORM_BINS)?.toList() ?: emptyList(),
             lastFrameLatencyMs = intent.getDoubleExtra(EXTRA_LAST_LATENCY_MS, 0.0),
             peakFrameLatencyMs = intent.getDoubleExtra(EXTRA_PEAK_LATENCY_MS, 0.0),
             detectionsCount = intent.getLongExtra(EXTRA_DETECTIONS, 0L),

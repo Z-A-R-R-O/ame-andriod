@@ -98,6 +98,8 @@ interface KokoroStreamSession {
     fun enqueuePrecomputedPcm(samples: FloatArray, sampleRateHz: Int = 24_000) {}
     /** Schedules a clean silent pause on the same continuous AudioTrack without tearing down playback. */
     fun enqueueSilenceMs(durationMs: Int) {}
+    /** Optional genuine playback-sink callback fired when audio for [clauseText] starts writing to AudioTrack. */
+    fun setOnClauseAudioStartListener(listener: ((clauseText: String) -> Unit)?) {}
     fun finish()
     fun abort()
     fun awaitCompletion(timeoutMs: Long = 120_000L): Boolean
@@ -560,7 +562,12 @@ class SherpaKokoroTtsEngine(
     }
 
     private sealed interface PcmPacket {
-        data class Samples(val pcm: FloatArray, val isClauseTail: Boolean, val isCachedReaction: Boolean = false) : PcmPacket
+        data class Samples(
+            val pcm: FloatArray,
+            val isClauseTail: Boolean,
+            val isCachedReaction: Boolean = false,
+            val clauseText: String? = null
+        ) : PcmPacket
         data object EndOfStream : PcmPacket
     }
 
@@ -582,6 +589,11 @@ class SherpaKokoroTtsEngine(
         private val completedDispatched = AtomicBoolean(false)
         private val producerFailed = AtomicBoolean(false)
         private val activeClauses = AtomicInteger(0)
+        @Volatile private var clauseAudioStartListener: ((String) -> Unit)? = null
+
+        override fun setOnClauseAudioStartListener(listener: ((clauseText: String) -> Unit)?) {
+            clauseAudioStartListener = listener
+        }
 
         fun startThreads() {
             // Producer: serialized Kokoro native synthesis decoupled from AudioTrack writes.
@@ -711,6 +723,7 @@ class SherpaKokoroTtsEngine(
                             genConfig
                         }
                         var pendingChunk: FloatArray? = null
+                        var clauseLabelAssigned = false
                         pipelineTracer?.markTtsSynthStart()
 
                         engine.generateWithConfigAndCallback(text, clauseGenConfig) { chunk ->
@@ -727,7 +740,13 @@ class SherpaKokoroTtsEngine(
                                 // Hold one chunk so we can trim trailing silence cleanly at clause boundary.
                                 val prev = pendingChunk
                                 if (prev != null) {
-                                    enqueuePcmSafely(PcmPacket.Samples(prev, isClauseTail = false, isCachedReaction = false))
+                                    val label = if (!clauseLabelAssigned) {
+                                        clauseLabelAssigned = true
+                                        text
+                                    } else {
+                                        null
+                                    }
+                                    enqueuePcmSafely(PcmPacket.Samples(prev, isClauseTail = false, isCachedReaction = false, clauseText = label))
                                 }
                                 pendingChunk = copy
                                 if (generation.get() == myGen) 1 else 0
@@ -742,7 +761,8 @@ class SherpaKokoroTtsEngine(
                                 prependPauseMs = if (clauseIndex > 0) INTER_CLAUSE_PAUSE_MS else 0
                             )
                             if (processed.isNotEmpty()) {
-                                enqueuePcmSafely(PcmPacket.Samples(processed, isClauseTail = true, isCachedReaction = false))
+                                val label = if (!clauseLabelAssigned) text else null
+                                enqueuePcmSafely(PcmPacket.Samples(processed, isClauseTail = true, isCachedReaction = false, clauseText = label))
                             }
                         }
                         clauseIndex += 1
@@ -793,6 +813,7 @@ class SherpaKokoroTtsEngine(
                                     if (!pkt.isCachedReaction) {
                                         pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                                     }
+                                    pkt.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                                     totalFramesWritten += writeFloatPcmSafely(track, pkt.pcm, myGen)
                                 }
                             }
@@ -813,6 +834,7 @@ class SherpaKokoroTtsEngine(
                                     if (!pkt.isCachedReaction) {
                                         pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                                     }
+                                    pkt.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                                     totalFramesWritten += writeFloatPcmSafely(track, pkt.pcm, myGen)
                                 }
                             }
@@ -822,6 +844,7 @@ class SherpaKokoroTtsEngine(
                         if (!samplePkt.isCachedReaction) {
                             pipelineTracer?.markMeaningfulSpeechPlaybackStart()
                         }
+                        samplePkt.clauseText?.let { clauseAudioStartListener?.invoke(it) }
                         totalFramesWritten += writeFloatPcmSafely(track, samplePkt.pcm, myGen)
                     }
                 }

@@ -322,12 +322,28 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/aora/AoraProcessBridge.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraEdgeOverlayService.kt",
         "app/src/main/java/com/opendroid/ai/core/aora/AoraExperienceController.kt",
+        "app/src/main/java/com/opendroid/ai/core/aora/AoraOverlayNavigationBridge.kt",
         "app/src/main/java/com/opendroid/ai/core/service/AoraSentinelService.kt",
         "app/src/main/java/com/opendroid/ai/core/service/AmeVoiceInteractionService.kt",
         "app/src/main/res/xml/aora_voice_interaction_service.xml",
         "app/src/test/java/com/opendroid/ai/core/aora/AoraArchitectureTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/aora/AoraS24InstrumentedTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/aora/AlwaysAliveS24QualificationTest.kt",
+        # AME-003 PROJECT FLOW (HEAR VII CRYSTAL x LINGUA ULTRA x AORA x EDGE LIVE)
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/opendroid/ai/actions/SystemActions.kt",
+        "app/src/main/java/com/opendroid/ai/core/actions/InstalledAppResolver.kt",
+        "app/src/main/java/com/opendroid/ai/core/agent/ReflexFastActionRouter.kt",
+        "app/src/main/java/com/opendroid/ai/core/personality/EnglishOutputPolicy.kt",
+        "app/src/main/java/com/opendroid/ai/core/personality/ValidatedResponseEnvelope.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/FlowUnderstandingAndLinguaEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/AudioSessionModels.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/PersonalDictionary.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/SpeechUnderstandingEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/OmniVoiceTtsEngine.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/MediaPipeKokoroTtsEngine.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/ProjectFlowQualificationTest.kt",
+        "app/src/androidTest/java/com/opendroid/ai/core/voice/FlowAsrAndWhatsAppS24Test.kt",
     }
 )
 

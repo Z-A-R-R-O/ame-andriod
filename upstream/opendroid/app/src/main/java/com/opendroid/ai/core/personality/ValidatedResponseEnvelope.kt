@@ -38,11 +38,16 @@ data class ValidatedResponseEnvelope(
             responseFormat: ResponseFormat = ResponseFormat.TEXT,
             userAskedHeritage: Boolean = false
         ): ValidatedResponseEnvelope {
-            val sanitizedDisplay = BloomUltraPersonalityEngine.sanitizeGeneratedResponse(
+            val rawSanitizedDisplay = BloomUltraPersonalityEngine.sanitizeGeneratedResponse(
                 rawText = rawText,
                 responseFormat = responseFormat,
                 userAskedHeritage = userAskedHeritage
             )
+            val sanitizedDisplay = if (responseFormat == ResponseFormat.JSON || rawSanitizedDisplay.startsWith("{")) {
+                rawSanitizedDisplay
+            } else {
+                EnglishOutputPolicy.enforceAssistantText(rawSanitizedDisplay)
+            }
             val emotion = emotionalContext?.tentativeEmotion ?: TentativeEmotion.NEUTRAL
             val mode = when {
                 personalityConfig.professionalMode -> AmePersonalityMode.FOCUSED

@@ -107,13 +107,19 @@ class OpenDroidService : Service() {
         audioSessionCoordinator.onServiceStarted(
             wakeGreeting = AudioSessionCoordinator.DEFAULT_WAKE_GREETING,
             onVoiceQueryResult = { query ->
+                android.util.Log.i("AoraLiveDiag", "STAGE=ASR_QUERY_RESULT len=${query.length}")
                 agentLoop.processQuery(query, this)
             },
-            onVoiceQueryError = { _ ->
-                if (agentLoop.agentState.value is AgentState.Listening) {
-                    agentLoop.setAgentState(AgentState.Idle)
+            onVoiceQueryError = { err ->
+                android.util.Log.w("AoraLiveDiag", "STAGE=ASR_QUERY_ERROR err=$err")
+                if (err.startsWith("WAKE_ONLY:") && !latestConfig.voiceOutputMuted) {
+                    audioSessionCoordinator.speak("I'm listening, Zarro.")
+                } else {
+                    if (agentLoop.agentState.value is AgentState.Listening) {
+                        agentLoop.setAgentState(AgentState.Idle)
+                    }
+                    audioSessionCoordinator.clearError()
                 }
-                audioSessionCoordinator.clearError()
             },
             onApprovalUtterance = { planId, utterance ->
                 when (VoiceApprovalParser.parse(utterance)) {
@@ -221,6 +227,18 @@ class OpenDroidService : Service() {
         }
     }
 
+    private fun playWakeAckToneIfAllowed() {
+        if (latestConfig.voiceOutputMuted) return
+        runCatching {
+            val tg = android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 75)
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 90)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { tg.release() }
+            }, 220L)
+            android.util.Log.i("AoraLiveDiag", "STAGE=AUDIBLE_ACK_TONE")
+        }
+    }
+
     private fun startForegroundCompat(): Boolean {
         val notification = createNotification()
         val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -267,7 +285,19 @@ class OpenDroidService : Service() {
                 val phrase = intent.getStringExtra(AoraProcessBridge.EXTRA_PHRASE) ?: "@Hey_Ameila"
                 val wakeTail = intent.getFloatArrayExtra(AoraProcessBridge.EXTRA_WAKE_TAIL_FLOATS)
                 sentinelRunningReported = false
+                val persisted = com.opendroid.ai.core.aora.AlwaysAliveHealthStore.read(this)
+                if (persisted.alwaysAliveEnabled && !audioSessionCoordinator.snapshot.value.emergencyStopped) {
+                    audioSessionCoordinator.setWakeWordEnabled(true)
+                    audioSessionCoordinator.setAoraTempSuspended(false, "sentinel_wake_ipc")
+                }
+                android.util.Log.i(
+                    "AoraLiveDiag",
+                    "STAGE=IPC_RECEIVED phrase=$phrase tailSamples=${wakeTail?.size ?: 0} muted=${latestConfig.voiceOutputMuted}"
+                )
+                // Do NOT play an audible ack beep over the continuous user command;
+                // EDGE auto-expands visually via AoraExperienceController.
                 audioSessionCoordinator.notifyExternalSentinelWake(phrase = phrase, wakeTail = wakeTail)
+                android.util.Log.i("AoraLiveDiag", "STAGE=SPEECH_HANDOFF_DISPATCHED state=${audioSessionCoordinator.snapshot.value.state}")
             }
         }
         return START_STICKY

@@ -79,6 +79,7 @@ enum class SpeechLanguage(val code: String, val displayName: String) {
     AUTO("", "Auto-detect"),
     ENGLISH("en", "English"),
     TAMIL("ta", "Tamil (தமிழ்)"),
+    TANGLISH("ta-en", "Tanglish (Tamil + English)"),
     HINDI("hi", "Hindi (हिन्दी)"),
     TAGALOG("tl", "Filipino / Tagalog");
 

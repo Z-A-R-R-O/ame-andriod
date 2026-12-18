@@ -103,7 +103,7 @@ data class LLMConfig(
     val multiAgentModeEnabled: Boolean = false,
     val wakeCooldownMs: Long = WakeEngineConfig.DEFAULT_COOLDOWN_MS,
     val showFloatingButton: Boolean = true,
-    val wakePhraseMode: WakePhraseMode = WakePhraseMode.HEY_AME,
+    val wakePhraseMode: WakePhraseMode = WakePhraseMode.BOTH,
     val wakePronunciation: WakePronunciation = WakePronunciation.AH_MEH,
     val wakeCustomPhonemes: String = "",
     val wakeSensitivity: WakeSensitivity = WakeSensitivity.BALANCED,
@@ -160,7 +160,8 @@ data class LLMConfig(
     val explicitOriginModelLock: Boolean = false,
     val originDatasetOptIn: Boolean = false,
     val originMaxDatasetItems: Int = 500,
-    val activeOriginAdapterId: String? = null
+    val activeOriginAdapterId: String? = null,
+    val rememberedLaunchActions: Map<String, Long> = emptyMap()
 )
 
 fun LLMConfig.toWakeEngineConfig(): WakeEngineConfig = WakeEngineConfig(
@@ -168,7 +169,8 @@ fun LLMConfig.toWakeEngineConfig(): WakeEngineConfig = WakeEngineConfig(
     pronunciation = wakePronunciation,
     customPhonemes = wakeCustomPhonemes,
     sensitivity = wakeSensitivity,
-    cooldownMs = wakeCooldownMs.coerceIn(500L, 10_000L)
+    cooldownMs = wakeCooldownMs.coerceIn(500L, 10_000L),
+    preRollDurationMs = 1_400L
 )
 
 fun LLMConfig.resolvedPersonalDictionary(): List<PersonalDictionaryEntry> =
@@ -219,6 +221,13 @@ fun LLMConfig.approvalSettings(): ApprovalSettings = ApprovalSettings(
     mode = resolvedAutoMode(),
     grantedActions = effectiveGrantedActions().keys
 )
+
+fun LLMConfig.isScopedLaunchRemembered(scopedKey: String?): Boolean {
+    val clean = scopedKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+    return rememberedLaunchActions.keys.any { it.lowercase() == clean } ||
+        (resolvedAutoMode() == AutoMode.AUTO &&
+            clean.substringBefore(':').uppercase() in effectiveGrantedActions().keys)
+}
 
 /**
  * Resolves a Claude model ID for outbound use without coercing to the default.

@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableOpenDroidEdgeToEdge(isDarkTheme = true)
         super.onCreate(savedInstanceState)
+        handleEdgeDestinationIntent(intent)
 
         // Start foreground assistant service only if RECORD_AUDIO permission is granted
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -61,6 +62,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleEdgeDestinationIntent(intent)
+    }
+
+    private fun handleEdgeDestinationIntent(intent: Intent?) {
+        if (intent?.getStringExtra(EXTRA_EDGE_DESTINATION) == "settings") {
+            val cat = intent.getStringExtra(EXTRA_EDGE_CATEGORY)
+            com.opendroid.ai.core.aora.AoraOverlayNavigationBridge.requestSettings(categoryName = cat)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         aoraExperienceController.refreshOverlayPermission()
@@ -83,6 +97,11 @@ class MainActivity : ComponentActivity() {
         // We want the foreground service to continue running even if UI is destroyed
         // to maintain wake word tracking, but we can stop it if the user wants full quit.
         // For production autonomous helper, we keep the service running in background.
+    }
+
+    companion object {
+        const val EXTRA_EDGE_DESTINATION = "ame_edge_destination"
+        const val EXTRA_EDGE_CATEGORY = "ame_edge_category"
     }
 }
 

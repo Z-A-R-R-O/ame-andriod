@@ -75,6 +75,8 @@ class LocalWakeWordDetector(
     private var recentPeakRmsAgeFrames: Int = 0
     private var recentPeakSamples: FloatArray = FloatArray(0)
     private var recentPeakVoicedFrames: Int = 0
+    private var wasVadActiveLastFrame: Boolean = false
+    private var diagHeartbeatCounter: Int = 0
 
     private var onWakeDetectedCallback: (() -> Unit)? = null
     private var onFailureCallback: ((String) -> Unit)? = null
@@ -202,11 +204,23 @@ class LocalWakeWordDetector(
                 processCapturedChunk(sessionId, samples, sampleCount)
             },
             onError = { err ->
+                diagLog("STAGE=MIC_ERROR err=$err")
                 handleSourceError(sessionId, err)
             }
         )
 
-        if (!started) {
+        if (started) {
+            diagLog(
+                "STAGE=LISTENING_STARTED session=$sessionId phraseMode=${currentConfig.phraseMode} " +
+                    "sensitivity=${currentConfig.sensitivity}(score=${currentConfig.sensitivity.keywordsScore},thresh=${currentConfig.sensitivity.keywordsThreshold}) " +
+                    "pron=${currentConfig.pronunciation} initMs=${kwsEngine.initDurationMs}"
+            )
+            _aoraMetrics.value = _aoraMetrics.value.copy(
+                pipelineStage = "SENTINEL_STANDBY",
+                lastRejectionReason = null
+            )
+        } else {
+            diagLog("STAGE=MIC_START_FAILED session=$sessionId")
             lock.lock()
             try {
                 if (sessionId == activeSessionId && isListening) {
@@ -260,12 +274,18 @@ class LocalWakeWordDetector(
                     kwsFramesSkippedByVad = skipped,
                     vadSilenceSkipPercent = ((skipped * 100L) / totalCaptured.coerceAtLeast(1L)).toInt(),
                     lastFrameRms = frameRms,
+                    peakAmplitude = computePeak(samples, sampleCount),
+                    vadActive = false,
+                    pipelineStage = "ECHO_GUARD",
+                    waveformBins = computeWaveformBins(samples, sampleCount),
                     suppressedEchoCount = echoCount,
                     standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
                 )
             } else {
                 boundedBuffer.write(samples, sampleCount)
                 val frameRms = computeRms(samples, sampleCount)
+                val framePeak = computePeak(samples, sampleCount)
+                val waveBins = computeWaveformBins(samples, sampleCount)
                 if (frameRms >= recentPeakRms || recentPeakRmsAgeFrames >= 8) {
                     recentPeakRms = frameRms
                     recentPeakRmsAgeFrames = 0
@@ -280,6 +300,24 @@ class LocalWakeWordDetector(
                 }
                 val curVoiced = vadGate.consecutiveActiveFrames()
                 recentPeakVoicedFrames = maxOf(curVoiced, if (recentPeakRmsAgeFrames < 8) recentPeakVoicedFrames else 0)
+                val noiseFloorNow = vadGate.currentNoiseFloorRms()
+                val gateThresholdNow = vadGate.currentGateThresholdRms()
+                val vadNowActive = framesToFeed.isNotEmpty()
+                if (vadNowActive != wasVadActiveLastFrame) {
+                    wasVadActiveLastFrame = vadNowActive
+                    diagLog(
+                        "STAGE=${if (vadNowActive) "VAD_ACTIVE" else "VAD_IDLE"} rms=${"%.4f".format(frameRms)} " +
+                            "peak=${"%.4f".format(framePeak)} floor=${"%.4f".format(noiseFloorNow)} gate=${"%.4f".format(gateThresholdNow)} batch=${framesToFeed.size}"
+                    )
+                }
+                diagHeartbeatCounter += 1
+                if (diagHeartbeatCounter >= 20) {
+                    diagHeartbeatCounter = 0
+                    diagLog(
+                        "STAGE=PCM_HEARTBEAT rms=${"%.4f".format(frameRms)} peak=${"%.4f".format(framePeak)} " +
+                            "floor=${"%.4f".format(noiseFloorNow)} vad=$vadNowActive kwsFed=${_aoraMetrics.value.kwsFramesExecuted}"
+                    )
+                }
 
                 if (framesToFeed.isEmpty()) {
                     val prevMetrics = _aoraMetrics.value
@@ -290,7 +328,12 @@ class LocalWakeWordDetector(
                         kwsFramesSkippedByVad = skipped,
                         vadSilenceSkipPercent = ((skipped * 100L) / totalCaptured.coerceAtLeast(1L)).toInt(),
                         lastFrameRms = frameRms,
-                        adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                        peakAmplitude = framePeak,
+                        adaptiveNoiseFloorRms = noiseFloorNow,
+                        vadGateThresholdRms = gateThresholdNow,
+                        vadActive = false,
+                        pipelineStage = "VAD_SKIP",
+                        waveformBins = waveBins,
                         lastFrameLatencyMs = 0.0,
                         standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
                     )
@@ -354,13 +397,15 @@ class LocalWakeWordDetector(
                             }
 
                             if (verification != null && !verification.accepted) {
+                                val rejectMsg = verification.rejectionReason ?: "Strict signal check rejected"
+                                diagLog("STAGE=VERIFIER_REJECTED phrase=$matched reason=$rejectMsg rms=${"%.4f".format(verification.rms)} snr=${"%.2f".format(verification.snrRatio)}")
                                 kwsEngine.resetStream()
                                 _diagnostics.value = prev.copy(
                                     framesProcessed = updatedFrames,
                                     lastFrameInferenceMs = elapsedMs,
                                     peakFrameInferenceMs = updatedPeak,
                                     suppressedDuplicateCount = prev.suppressedDuplicateCount + 1L,
-                                    lastSuppressedReason = verification.rejectionReason ?: "Strict signal check rejected",
+                                    lastSuppressedReason = rejectMsg,
                                     bufferedSamples = boundedBuffer.size()
                                 )
                                 _aoraMetrics.value = prevMetrics.copy(
@@ -368,20 +413,29 @@ class LocalWakeWordDetector(
                                     kwsFramesExecuted = executedFrames,
                                     vadSilenceSkipPercent = skipPct,
                                     lastFrameRms = frameRms,
-                                    adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    peakAmplitude = framePeak,
+                                    adaptiveNoiseFloorRms = noiseFloorNow,
+                                    vadGateThresholdRms = gateThresholdNow,
+                                    vadActive = true,
+                                    pipelineStage = "REJECTED",
+                                    lastDetectedPhrase = matched,
+                                    lastRejectionReason = rejectMsg,
+                                    waveformBins = waveBins,
                                     lastFrameLatencyMs = elapsedMs,
                                     peakFrameLatencyMs = peakMetricsLatency,
                                     suppressedStrictVerificationCount = prevMetrics.suppressedStrictVerificationCount + 1L,
                                     standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
                                 )
                             } else if (withinCooldown) {
+                                val cdMsg = "Cooldown (${config.cooldownMs} ms)"
+                                diagLog("STAGE=COOLDOWN_REJECTED phrase=$matched reason=$cdMsg")
                                 kwsEngine.resetStream()
                                 _diagnostics.value = prev.copy(
                                     framesProcessed = updatedFrames,
                                     lastFrameInferenceMs = elapsedMs,
                                     peakFrameInferenceMs = updatedPeak,
                                     suppressedDuplicateCount = prev.suppressedDuplicateCount + 1L,
-                                    lastSuppressedReason = "Cooldown (${config.cooldownMs} ms)",
+                                    lastSuppressedReason = cdMsg,
                                     bufferedSamples = boundedBuffer.size()
                                 )
                                 _aoraMetrics.value = prevMetrics.copy(
@@ -389,7 +443,14 @@ class LocalWakeWordDetector(
                                     kwsFramesExecuted = executedFrames,
                                     vadSilenceSkipPercent = skipPct,
                                     lastFrameRms = frameRms,
-                                    adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    peakAmplitude = framePeak,
+                                    adaptiveNoiseFloorRms = noiseFloorNow,
+                                    vadGateThresholdRms = gateThresholdNow,
+                                    vadActive = true,
+                                    pipelineStage = "COOLDOWN",
+                                    lastDetectedPhrase = matched,
+                                    lastRejectionReason = cdMsg,
+                                    waveformBins = waveBins,
                                     lastFrameLatencyMs = elapsedMs,
                                     peakFrameLatencyMs = peakMetricsLatency,
                                     suppressedCooldownCount = prevMetrics.suppressedCooldownCount + 1L,
@@ -399,9 +460,12 @@ class LocalWakeWordDetector(
                                 lastTriggerTimeMs = now
                                 callbackToInvoke = onWakeDetectedCallback
                                 lastTriggerAudioTail?.fill(0f)
-                                lastTriggerAudioTail = boundedBuffer.snapshotTailAndClear(MAX_HANDOFF_TAIL_SAMPLES)
+                                lastTriggerAudioTail = boundedBuffer.snapshotTailAndClear(config.preRollSamples)
                                 stopListeningInternalLocked()
                                 shouldStopCapture = true
+                                val wakeRms = verification?.rms ?: maxOf(frameRms, recentPeakRms)
+                                val wakeSnr = verification?.snrRatio ?: 1f
+                                diagLog("STAGE=WAKE_TRIGGERED phrase=$matched rms=${"%.4f".format(wakeRms)} snr=${"%.2f".format(wakeSnr)} kwsMs=${"%.2f".format(elapsedMs)}")
                                 _diagnostics.value = prev.copy(
                                     framesProcessed = updatedFrames,
                                     lastFrameInferenceMs = elapsedMs,
@@ -410,15 +474,22 @@ class LocalWakeWordDetector(
                                     lastDetectedPhrase = matched,
                                     lastError = null,
                                     bufferedSamples = 0,
-                                    lastWakeRms = verification?.rms ?: maxOf(frameRms, recentPeakRms),
-                                    lastWakeSnrRatio = verification?.snrRatio ?: 1f
+                                    lastWakeRms = wakeRms,
+                                    lastWakeSnrRatio = wakeSnr
                                 )
                                 _aoraMetrics.value = prevMetrics.copy(
                                     totalFramesCaptured = totalCaptured,
                                     kwsFramesExecuted = executedFrames,
                                     vadSilenceSkipPercent = skipPct,
                                     lastFrameRms = frameRms,
-                                    adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                    peakAmplitude = framePeak,
+                                    adaptiveNoiseFloorRms = noiseFloorNow,
+                                    vadGateThresholdRms = gateThresholdNow,
+                                    vadActive = true,
+                                    pipelineStage = "WAKE_TRIGGERED",
+                                    lastDetectedPhrase = matched,
+                                    lastRejectionReason = null,
+                                    waveformBins = waveBins,
                                     lastFrameLatencyMs = elapsedMs,
                                     peakFrameLatencyMs = peakMetricsLatency,
                                     detectionsCount = prevMetrics.detectionsCount + 1L,
@@ -437,7 +508,12 @@ class LocalWakeWordDetector(
                                 kwsFramesExecuted = executedFrames,
                                 vadSilenceSkipPercent = skipPct,
                                 lastFrameRms = frameRms,
-                                adaptiveNoiseFloorRms = vadGate.currentNoiseFloorRms(),
+                                peakAmplitude = framePeak,
+                                adaptiveNoiseFloorRms = noiseFloorNow,
+                                vadGateThresholdRms = gateThresholdNow,
+                                vadActive = true,
+                                pipelineStage = "KWS_EVALUATING",
+                                waveformBins = waveBins,
                                 lastFrameLatencyMs = elapsedMs,
                                 peakFrameLatencyMs = peakMetricsLatency,
                                 standbyUptimeMs = (clockMs() - standbyStartedAtMs).coerceAtLeast(0L)
@@ -459,6 +535,12 @@ class LocalWakeWordDetector(
         } else {
             callbackToInvoke?.invoke()
         }
+    }
+
+    /** Synchronously closes local capture hardware (used for cross-process sentinel wake handoff). */
+    fun releaseCaptureHardwareSync() {
+        audioSource.abortParkedHandoff()
+        audioSource.stop()
     }
 
     private fun handleSourceError(sessionId: Long, errorMessage: String) {
@@ -545,7 +627,45 @@ class LocalWakeWordDetector(
         return sqrt((sumSq / count).coerceAtLeast(1e-12)).toFloat()
     }
 
+    private fun computePeak(samples: FloatArray, sampleCount: Int): Float {
+        val count = sampleCount.coerceIn(0, samples.size)
+        var peak = 0f
+        for (i in 0 until count) {
+            val a = kotlin.math.abs(samples[i])
+            if (a > peak) peak = a
+        }
+        return peak
+    }
+
+    private fun computeWaveformBins(samples: FloatArray, sampleCount: Int, bins: Int = 16): List<Float> {
+        val count = sampleCount.coerceIn(0, samples.size)
+        if (count <= 0 || bins <= 0) return emptyList()
+        val out = ArrayList<Float>(bins)
+        val step = (count / bins).coerceAtLeast(1)
+        for (b in 0 until bins) {
+            val start = b * step
+            if (start >= count) {
+                out += 0f
+                continue
+            }
+            val end = if (b == bins - 1) count else minOf(count, start + step)
+            var segPeak = 0f
+            for (i in start until end) {
+                val a = kotlin.math.abs(samples[i])
+                if (a > segPeak) segPeak = a
+            }
+            // Visually responsive perceptual scaling for soft speech (0.01..0.25) without distortion
+            out += (segPeak * 4.5f).coerceIn(0f, 1f)
+        }
+        return out
+    }
+
+    private fun diagLog(message: String) {
+        runCatching { android.util.Log.i(DIAG_TAG, message) }
+    }
+
     private companion object {
+        const val DIAG_TAG = "AoraLiveDiag"
         const val MAX_HANDOFF_TAIL_SAMPLES = 12800 // 0.80s continuous pre-roll / post-wake handoff
     }
 }
