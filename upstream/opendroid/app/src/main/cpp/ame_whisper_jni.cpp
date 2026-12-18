@@ -35,18 +35,30 @@ bool g_saw_vulkan_backend = false;
 static void jni_whisper_log_cb(enum ggml_log_level level, const char * text, void * user_data) {
     (void) user_data;
     if (!text) return;
-    if (std::strstr(text, "Vulkan") != nullptr || std::strstr(text, "vulkan") != nullptr) {
-        if (std::strstr(text, "use_gpu = 0") == nullptr &&
-            std::strstr(text, "failed") == nullptr &&
-            std::strstr(text, "not found") == nullptr) {
-            g_saw_vulkan_backend = true;
-            g_captured_backend = "Vulkan GPU";
-        }
+    const bool mentionsVulkan =
+        std::strstr(text, "Vulkan") != nullptr || std::strstr(text, "vulkan") != nullptr;
+    const bool isFailureOrMissing =
+        std::strstr(text, "no GPU found") != nullptr ||
+        std::strstr(text, "Found 0 Vulkan") != nullptr ||
+        std::strstr(text, "failed to initialize") != nullptr ||
+        std::strstr(text, "use_gpu = 0") != nullptr ||
+        std::strstr(text, "not found") != nullptr;
+    if (isFailureOrMissing && (mentionsVulkan || std::strstr(text, "whisper_backend_init_gpu") != nullptr)) {
+        g_saw_vulkan_backend = false;
+        g_captured_backend = "CPU NEON";
+    } else if (mentionsVulkan &&
+               (std::strstr(text, "using Vulkan") != nullptr ||
+                std::strstr(text, "using vulkan") != nullptr ||
+                std::strstr(text, "whisper_backend_init_gpu: using ") != nullptr)) {
+        g_saw_vulkan_backend = true;
+        g_captured_backend = "Vulkan GPU";
     }
     if (level == GGML_LOG_LEVEL_ERROR) {
         ALOGE("%s", text);
     } else if (level == GGML_LOG_LEVEL_WARN) {
         ALOGW("%s", text);
+    } else if (mentionsVulkan || std::strstr(text, "whisper_backend_init_gpu") != nullptr) {
+        ALOGI("%s", text);
     }
 }
 
@@ -90,6 +102,18 @@ Java_com_opendroid_ai_core_voice_WhisperCppNativeBridge_nativeLoadModel(
     g_captured_backend.clear();
     g_saw_vulkan_backend = false;
     whisper_log_set(jni_whisper_log_cb, nullptr);
+
+    const size_t devCount = ggml_backend_dev_count();
+    for (size_t i = 0; i < devCount; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev != nullptr) {
+            ALOGI("ggml backend device[%zu]: name=%s desc=%s type=%d",
+                  i,
+                  ggml_backend_dev_name(dev),
+                  ggml_backend_dev_description(dev),
+                  static_cast<int>(ggml_backend_dev_type(dev)));
+        }
+    }
 
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = (jUseGpu == JNI_TRUE);

@@ -47,7 +47,13 @@ class SonicUltraS24QualificationTest {
 
         val report = StringBuilder()
         report.appendLine("SONIC_S24_ASR_BENCHMARK_START")
-        report.appendLine("thermalBefore=${pwr.currentThermalStatus} battPct=${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} pssBaseMb=${"%.2f".format(Locale.US, samplePssMb())}")
+        val thermalBefore = pwr.currentThermalStatus
+        val battBefore = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        report.appendLine("thermalBefore=$thermalBefore battPct=$battBefore pssBaseMb=${"%.2f".format(Locale.US, samplePssMb())}")
+        assertTrue(
+            "Device thermally constrained ($thermalBefore) or battery too low ($battBefore%) before benchmark",
+            thermalBefore < PowerManager.THERMAL_STATUS_SEVERE && battBefore >= 10
+        )
         report.appendLine("durationsMs en=${enPcm.size * 1000L / 16000L} ta=${taPcm.size * 1000L / 16000L} mix=${mixPcm.size * 1000L / 16000L} tl=${tlPcm.size * 1000L / 16000L} wake=${enWakePcm.size * 1000L / 16000L}")
 
         val installed = SpeechModelId.entries.filter {
@@ -55,40 +61,47 @@ class SonicUltraS24QualificationTest {
         }
         report.appendLine("installedModels=${installed.joinToString { it.id }}")
 
-        // 1. Benchmark Whisper Large-v3 Turbo Q5 (CPU NEON vs Vulkan GPU if staged)
-        if (SpeechModelId.WHISPER_LARGE_V3_TURBO_Q5 in installed) {
+        // 1. Benchmark Whisper.cpp GGML models (CPU NEON vs Vulkan GPU if staged)
+        for (ggmlId in listOf(SpeechModelId.WHISPER_LARGE_V3_TURBO_Q5, SpeechModelId.WHISPER_SMALL_Q5_1)) {
+            if (ggmlId !in installed) continue
             for (useGpu in listOf(false, true)) {
                 val cpp = WhisperCppDecoder(modelManager, preferGpu = useGpu, flashAttn = true, idleUnloadMs = 0L)
-                val loadRes = cpp.ensureLoaded(SpeechModelId.WHISPER_LARGE_V3_TURBO_Q5, "", numThreads = 4)
+                val loadRes = cpp.ensureLoaded(ggmlId, "", numThreads = 4)
                 if (loadRes.isSuccess) {
                     val pssLoaded = samplePssMb()
+                    // First pass captures cold decode + shader/graph warmup; second pass captures warm EN latency.
+                    val rEnCold = cpp.decode(enPcm, "en").getOrNull()?.also {
+                        Log.i(TAG, "GGML_CLIP id=${ggmlId.id} gpu=$useGpu clip=en_cold ms=${it.inferenceMs} backend='${cpp.activeBackendDetail}' text='${it.text}'")
+                    }
                     val rEn = cpp.decode(enPcm, "en").getOrNull()?.also {
-                        Log.i(TAG, "TURBO_CLIP gpu=$useGpu clip=en ms=${it.inferenceMs} text='${it.text}'")
+                        Log.i(TAG, "GGML_CLIP id=${ggmlId.id} gpu=$useGpu clip=en_warm ms=${it.inferenceMs} backend='${cpp.activeBackendDetail}' text='${it.text}'")
                     }
                     val rTa = cpp.decode(taPcm, "ta").getOrNull()?.also {
-                        Log.i(TAG, "TURBO_CLIP gpu=$useGpu clip=ta ms=${it.inferenceMs} text='${it.text}'")
+                        Log.i(TAG, "GGML_CLIP id=${ggmlId.id} gpu=$useGpu clip=ta ms=${it.inferenceMs} text='${it.text}'")
                     }
                     val rMix = cpp.decode(mixPcm, "").getOrNull()?.also {
-                        Log.i(TAG, "TURBO_CLIP gpu=$useGpu clip=mix ms=${it.inferenceMs} text='${it.text}'")
+                        Log.i(TAG, "GGML_CLIP id=${ggmlId.id} gpu=$useGpu clip=mix ms=${it.inferenceMs} text='${it.text}'")
                     }
                     val rTl = cpp.decode(tlPcm, "").getOrNull()?.also {
-                        Log.i(TAG, "TURBO_CLIP gpu=$useGpu clip=tl ms=${it.inferenceMs} text='${it.text}'")
+                        Log.i(TAG, "GGML_CLIP id=${ggmlId.id} gpu=$useGpu clip=tl ms=${it.inferenceMs} text='${it.text}'")
                     }
                     val rWake = cpp.decode(enWakePcm, "en", "Hey Ameila, open WhatsApp.").getOrNull()?.also {
-                        Log.i(TAG, "TURBO_CLIP gpu=$useGpu clip=wake ms=${it.inferenceMs} text='${it.text}'")
+                        Log.i(TAG, "GGML_CLIP id=${ggmlId.id} gpu=$useGpu clip=wake ms=${it.inferenceMs} text='${it.text}'")
                     }
+                    val rtfEnCold = if (rEnCold != null && rEnCold.audioDurationMs > 0) rEnCold.inferenceMs.toDouble() / rEnCold.audioDurationMs else -1.0
                     val rtfEn = if (rEn != null && rEn.audioDurationMs > 0) rEn.inferenceMs.toDouble() / rEn.audioDurationMs else -1.0
                     val rtfTa = if (rTa != null && rTa.audioDurationMs > 0) rTa.inferenceMs.toDouble() / rTa.audioDurationMs else -1.0
-                    val line = "MODEL=whisper-large-v3-turbo-q5 reqGpu=$useGpu backend='${cpp.activeBackendDetail}' " +
+                    val line = "MODEL=${ggmlId.id} reqGpu=$useGpu backend='${cpp.activeBackendDetail}' " +
                         "loadMs=${cpp.lastLoadDurationMs} pssMb=${"%.1f".format(Locale.US, pssLoaded)} thermal=${pwr.currentThermalStatus} " +
-                        "enMs=${rEn?.inferenceMs}(rtf=${"%.2f".format(Locale.US, rtfEn)}) " +
+                        "enColdMs=${rEnCold?.inferenceMs}(rtf=${"%.2f".format(Locale.US, rtfEnCold)}) " +
+                        "enWarmMs=${rEn?.inferenceMs}(rtf=${"%.2f".format(Locale.US, rtfEn)}) " +
                         "taMs=${rTa?.inferenceMs}(rtf=${"%.2f".format(Locale.US, rtfTa)}) " +
                         "mixMs=${rMix?.inferenceMs} tlMs=${rTl?.inferenceMs} wakeMs=${rWake?.inferenceMs} " +
                         "en='${rEn?.text}' ta='${rTa?.text}' mix='${rMix?.text}' tl='${rTl?.text}' wake='${rWake?.text}'"
                     report.appendLine(line)
                     Log.i(TAG, line)
                 } else {
-                    val line = "MODEL=whisper-large-v3-turbo-q5 reqGpu=$useGpu LOAD_ERR=${loadRes.exceptionOrNull()?.message}"
+                    val line = "MODEL=${ggmlId.id} reqGpu=$useGpu LOAD_ERR=${loadRes.exceptionOrNull()?.message}"
                     report.appendLine(line)
                     Log.w(TAG, line)
                 }
