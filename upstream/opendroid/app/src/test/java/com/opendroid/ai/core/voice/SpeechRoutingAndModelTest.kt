@@ -504,4 +504,63 @@ class SpeechRoutingAndModelTest {
         )
         assertTrue("Expected Amelia -> Ameila in assistant context, got '$normalizedAmeila'", normalizedAmeila.contains("Ameila"))
     }
+
+    @Test
+    fun `hear5 balanced English skips redundant sequential Whisper pass when streaming Zipformer is clean`() {
+        val whisperId = SpeechModelId.WHISPER_BASE_INT8
+        val capture = FakeCaptureSource()
+        val vad = FakeVadPort()
+        val decoder = FakeWhisperDecoder()
+        val streamingStub = object : StreamingPartialAsrPort {
+            override val isModelInstalled: Boolean = true
+            override val isLoaded: Boolean = true
+            override fun ensureLoaded(numThreads: Int) = Result.success(Unit)
+            override fun startStream() = true
+            override fun acceptAudio(pcm16k: FloatArray) = "Hey Zarro check tomorrow notes"
+            override fun finishStream() = "Hey Zarro check tomorrow notes"
+            override fun resetStream() {}
+            override fun unload() {}
+        }
+        val mgr = object : SpeechModelManager(tempDir, client) {
+            override fun validateInstalledModel(modelId: SpeechModelId): SpeechModelAvailability =
+                SpeechModelAvailability.Installed(tempDir, modelId.totalBytes)
+        }
+
+        val provider = LocalWhisperSpeechProvider(
+            audioSource = capture,
+            vadPort = vad,
+            whisperDecoder = decoder,
+            modelManager = mgr,
+            hasMicPermission = { true },
+            streamingAsr = streamingStub
+        )
+        val latch = CountDownLatch(1)
+        var result: SpeechTranscriptResult? = null
+        provider.startCapture(
+            options = SpeechRecognitionOptions(
+                mode = SpeechProviderMode.LOCAL,
+                languageCode = "en",
+                qualityProfile = SpeechRecognitionQualityProfile.BALANCED,
+                selectedModelId = whisperId,
+                enableIntelligentSpeechRouting = true
+            ),
+            preBufferedPcm = null,
+            onPartialResult = {},
+            onEndOfSpeech = {},
+            onResult = {
+                result = it
+                latch.countDown()
+            },
+            onError = { latch.countDown() }
+        )
+        vad.speechDetected = true
+        capture.push(FloatArray(3200) { 0.25f })
+        provider.stopCapture()
+
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        assertNotNull(result)
+        assertEquals("Hey Zarro check tomorrow notes", result!!.text)
+        assertEquals(0, decoder.lastDecodedSize) // Zero redundant sequential Whisper decode!
+        assertEquals(SpeechModelId.ZIPFORMER_STREAMING_EN.id, result.inputDiagnostics?.modelIdUsed)
+    }
 }

@@ -142,15 +142,15 @@ class SpokenClauseSegmenter(
                     // Keep short single-word emotional interjections ("Oh!", "Hey!", "Yes!", "Haha!") grouped
                     // with the immediately following linked clause when concise, preserving natural rhythm.
                     val sliceWordCount = text.substring(0, endPos).trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
-                    if (sliceWordCount >= 2 || endPos >= 24) {
+                    if (sliceWordCount >= 2 || endPos >= 16) {
                         return endPos
                     }
                 }
             } else if (allowCommaPause && (ch == ',' || ch == ';' || ch == ':' || ch == '—')) {
                 val next = text.getOrNull(i + 1)
-                if (next != null && next.isWhitespace() && endPos >= minChars + 10) {
+                if (next != null && next.isWhitespace() && endPos >= minChars + 4) {
                     val sliceWordCount = text.substring(0, endPos).trim().split(WHITESPACE_REGEX).count { it.isNotEmpty() }
-                    if (sliceWordCount >= 3 || endPos >= 28) {
+                    if (sliceWordCount >= 2 || endPos >= 18) {
                         lastSoftBoundary = endPos
                         if (!hasEmittedClause) return endPos
                     }

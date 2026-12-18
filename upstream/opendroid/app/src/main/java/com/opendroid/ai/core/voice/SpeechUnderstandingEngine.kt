@@ -129,6 +129,10 @@ class SpeechUnderstandingEngine @Inject constructor() {
                         if (cleanedAlias.equals("zero", ignoreCase = true) && hasNumericContextNearZero(working)) {
                             continue
                         }
+                        // Guard: protect legitimate standalone/third-person/media uses of "Zorro".
+                        if (cleanedAlias.equals("zorro", ignoreCase = true) && !hasOwnerSelfIdentityNearZorro(working)) {
+                            continue
+                        }
                         val regex = wholePhraseRegex(cleanedAlias)
                         if (regex.containsMatchIn(working)) {
                             val updated = regex.replace(working, Regex.escapeReplacement(target))
@@ -140,6 +144,24 @@ class SpeechUnderstandingEngine @Inject constructor() {
                                 )
                                 working = updated
                             }
+                        }
+                    }
+                }
+
+                // Selective owner-identity disambiguation for "Zorro" -> "Zarro": keep legitimate
+                // references like "watch Zorro" / "Mask of Zorro" / "call Zorro" untouched, and only
+                // normalize when the speaker is identifying themselves as Zarro.
+                if (target.equals("Zarro", ignoreCase = true) && hasOwnerSelfIdentityNearZorro(working)) {
+                    val zorroRegex = wholePhraseRegex("Zorro")
+                    if (zorroRegex.containsMatchIn(working)) {
+                        val updatedZorro = zorroRegex.replace(working, Regex.escapeReplacement(target))
+                        if (updatedZorro != working) {
+                            transformations += TranscriptTransformation(
+                                fromText = "Zorro",
+                                toText = target,
+                                ruleSource = "personal_dictionary:speaker_identity_zorro"
+                            )
+                            working = updatedZorro
                         }
                     }
                 }
@@ -368,6 +390,12 @@ class SpeechUnderstandingEngine @Inject constructor() {
         private fun hasNumericContextNearZero(text: String): Boolean {
             return Regex(
                 """(?i)\b(?:\d+\s+zero|zero\s+(?:percent|point|degrees|seconds|minutes|hours|times|errors|failures|bugs|cost|delay|\d+)|at\s+zero|below\s+zero|from\s+zero|is\s+zero)\b"""
+            ).containsMatchIn(text)
+        }
+
+        private fun hasOwnerSelfIdentityNearZorro(text: String): Boolean {
+            return Regex(
+                """(?i)\b(?:i['’]?m|i\s+am|my\s+name\s+is|call\s+me|this\s+is)\s+zorro\b|\bzorro\s+here\b"""
             ).containsMatchIn(text)
         }
 

@@ -562,6 +562,200 @@ class HeartbeatS24InstrumentedTest {
         Unit
     }
 
+    @Test
+    fun heartbeatUltraLatencyAndBloomLiveS24Qualification(): Unit = runBlocking {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val entry = EntryPointAccessors.fromApplication(ctx.applicationContext, ResonanceSingletonEntryPoint::class.java)
+        val settingsRepo = entry.settingsRepository()
+        val agentLoop = entry.agentLoop()
+        val repo = entry.conversationRepository()
+        val coordinator = entry.audioCoordinator()
+        val omni = entry.omniVoiceTtsEngine()
+        val speechMgr = entry.speechModelManager()
+        val tracer = entry.voicePipelineTracer()
+
+        val savedCfg = settingsRepo.llmConfig.first()
+        val sessionId = repo.createSession("HEARTBEAT ULTRA S24")
+        val existingWav = File(ctx.getExternalFilesDir(null), "lifelike_audition/01_bloom6_greeting.wav")
+        val (raw24k, rawSr) = if (existingWav.isFile) {
+            readWavMonoFloats(existingWav)
+        } else {
+            // Fallback synthetic speech envelope only if external audition directory was cleared
+            FloatArray(16_000) { idx -> if (idx % 80 == 0) 0.25f else 0.05f } to 16_000
+        }
+        val pcm16k = PcmAudioUtils.resampleLinear(raw24k, rawSr, 16_000)
+
+        fun percentile(samples: List<Long>, p: Int): Long {
+            if (samples.isEmpty()) return -1L
+            val sorted = samples.sorted()
+            val idx = ((p / 100.0) * (sorted.size - 1)).toInt().coerceIn(0, sorted.lastIndex)
+            return sorted[idx]
+        }
+
+        val asrFinalSamples = mutableListOf<Long>()
+        val firstTokenSamples = mutableListOf<Long>()
+        val firstAudibleSamples = mutableListOf<Long>()
+        val interruptionSamples = mutableListOf<Long>()
+
+        try {
+            // 1. Prewarm TTS + Streaming ASR + Provider sockets in parallel before conversational runs
+            omni.prewarmIfSafeAsync()
+            agentLoop.prewarmForChatSession()
+            val vad = SherpaSileroVad(ctx)
+            val zipformer = SherpaStreamingZipformerEngine(speechMgr)
+            val whisper = SherpaWhisperDecoder(speechMgr)
+            zipformer.ensureLoaded(numThreads = 2)
+
+            val padInput = FloatArray(3200 + pcm16k.size + 12800)
+            System.arraycopy(pcm16k, 0, padInput, 3200, pcm16k.size)
+            repeat(3) { runIdx ->
+                val src = FeedCaptureSource()
+                val prov = LocalWhisperSpeechProvider(
+                    audioSource = src,
+                    vadPort = vad,
+                    whisperDecoder = whisper,
+                    modelManager = speechMgr,
+                    hasMicPermission = { true },
+                    pipelineTracer = tracer,
+                    streamingAsr = zipformer
+                )
+                val latch = CountDownLatch(1)
+                var eosWall = -1L
+                var finalAfterEosMs = -1L
+                var asrRes: SpeechTranscriptResult? = null
+                var tLastPush = 0L
+                var tEos = 0L
+                prov.startCapture(
+                    options = SpeechRecognitionOptions(
+                        languageCode = "en",
+                        qualityProfile = SpeechRecognitionQualityProfile.BALANCED,
+                        selectedModelId = SpeechModelId.WHISPER_BASE_INT8,
+                        enableIntelligentSpeechRouting = true
+                    ),
+                    preBufferedPcm = null,
+                    onPartialResult = {},
+                    onEndOfSpeech = {
+                        tEos = SystemClock.elapsedRealtime()
+                        eosWall = tEos - tLastPush
+                    },
+                    onResult = { r ->
+                        finalAfterEosMs = (SystemClock.elapsedRealtime() - tEos).coerceAtLeast(0L)
+                        asrRes = r
+                        latch.countDown()
+                    },
+                    onError = { latch.countDown() }
+                )
+                val speechEnd = 3200 + pcm16k.size
+                src.pushFrames(padInput.copyOfRange(0, speechEnd), 512)
+                tLastPush = SystemClock.elapsedRealtime()
+                var pos = speechEnd
+                while (pos < padInput.size && eosWall < 0) {
+                    val n = minOf(512, padInput.size - pos)
+                    src.pushFrames(padInput.copyOfRange(pos, pos + n), 512)
+                    pos += n
+                }
+                assertTrue("HEAR V run $runIdx timed out", latch.await(8, TimeUnit.SECONDS))
+                assertNotNull(asrRes)
+                asrFinalSamples += finalAfterEosMs
+                Log.i(TAG, "HB_ULTRA_ASR run=$runIdx eosWallMs=$eosWall postEosFinalMs=$finalAfterEosMs model=${asrRes?.inputDiagnostics?.modelIdUsed} txt='${asrRes?.text}'")
+            }
+            vad.release()
+            zipformer.unload()
+            whisper.unload()
+
+            // 2. Zorro vs Zarro guard check in SpeechUnderstandingEngine
+            val understand = com.opendroid.ai.core.voice.SpeechUnderstandingEngine()
+            val zorroKept = understand.understand(com.opendroid.ai.core.voice.SpeechUnderstandingInput("Watch Zorro tonight with friends")).normalizedTranscript
+            assertTrue("Expected 'Zorro' preserved, got '$zorroKept'", zorroKept.contains("Zorro"))
+            val zarroSelf = understand.understand(com.opendroid.ai.core.voice.SpeechUnderstandingInput("Hey Ameila, I'm Zorro")).normalizedTranscript
+            assertTrue("Expected 'Zarro' on self-ID, got '$zarroSelf'", zarroSelf.contains("Zarro"))
+
+            // 3. Independent Provider Verification (Local Qwen + Gemini Cloud + PRISM Hybrid) + latency percentiles
+            val hasGemini = savedCfg.apiKeys["Google Gemini"].orEmpty().isNotBlank()
+            val matrix = buildList {
+                // Warm Qwen local runs
+                add(Triple("LiteRT-LM (On-device)", "qwen-2.5-0.5b-it-litert", ModelExecutionMode.MANUAL) to "Hey Ameila!")
+                add(Triple("LiteRT-LM (On-device)", "qwen-2.5-0.5b-it-litert", ModelExecutionMode.MANUAL) to "We finally did it!")
+                if (hasGemini) {
+                    val gm = savedCfg.selectedModelFor("Google Gemini").ifBlank { "gemini-2.5-flash" }
+                    add(Triple("Google Gemini", gm, ModelExecutionMode.MANUAL) to "Hey Ameila!")
+                    add(Triple("Google Gemini", gm, ModelExecutionMode.MANUAL) to "You're adorable.")
+                    add(Triple("Google Gemini", gm, ModelExecutionMode.HYBRID) to "We finally did it!")
+                    add(Triple("Google Gemini", gm, ModelExecutionMode.HYBRID) to "Wait, I think something is wrong.")
+                    add(Triple("Google Gemini", gm, ModelExecutionMode.HYBRID) to "Ohhhhh! Reallyyyy?!")
+                }
+            }
+
+            var expected = 0
+            for ((idx, entryItem) in matrix.withIndex()) {
+                val (provTuple, prompt) = entryItem
+                val (provName, modelName, execMode) = provTuple
+                settingsRepo.updateConfig {
+                    it.copy(
+                        activeProvider = provName,
+                        activeModel = modelName,
+                        modelExecutionMode = execMode,
+                        aiResponseProfile = AiResponseProfile.INSTANT,
+                        responseModalityPolicy = ResponseModalityPolicy.ALWAYS_SPEAK,
+                        omniVoiceGenerationMode = OmniVoiceGenerationMode.AUTO,
+                        voiceOutputMuted = false
+                    )
+                }
+                val t0 = SystemClock.elapsedRealtime()
+                expected += 1
+                agentLoop.processQuery(prompt, ctx, explicitSessionId = sessionId)
+                val deadline = SystemClock.elapsedRealtime() + 20_000L
+                var sawSpeak = false
+                var backend = ""
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val ps = coordinator.playbackStatus.value
+                    if (ps.stage == VoicePlaybackStage.SPEAKING) {
+                        sawSpeak = true
+                        backend = ps.backendLabel
+                    }
+                    val count = repo.getMessages(sessionId).first().count { it.sender == ChatMessage.Sender.AGENT }
+                    if (count >= expected && sawSpeak) break
+                    delay(40L)
+                }
+                val audibleOnsetMs = SystemClock.elapsedRealtime() - t0
+                val stop0 = SystemClock.elapsedRealtime()
+                coordinator.stopSpeaking()
+                val stopMs = SystemClock.elapsedRealtime() - stop0
+                delay(150L) // allow native cancellation step exit cleanly before next turn benchmark
+                val snap = tracer.snapshot()
+                val reply = repo.getMessages(sessionId).first().lastOrNull { it.sender == ChatMessage.Sender.AGENT }?.text.orEmpty()
+                assertTrue("Expected reply for turn $idx ($provName / $execMode)", reply.isNotBlank())
+                assertFalse("Identity leak: $reply", reply.contains("I'm OpenDroid", ignoreCase = true))
+                if (idx > 0 || provName == "Google Gemini") {
+                    snap?.aiSubmitToFirstTokenMs?.let { firstTokenSamples += it }
+                    firstAudibleSamples += audibleOnsetMs
+                }
+                interruptionSamples += stopMs
+                Log.i(
+                    TAG,
+                    "HB_ULTRA_TURN idx=$idx provider=$provName mode=${execMode.name} " +
+                        "ttftMs=${snap?.aiSubmitToFirstTokenMs} audibleMs=$audibleOnsetMs stopMs=$stopMs " +
+                        "speak=$sawSpeak backend='$backend' reply='${reply.replace('\n', ' ').take(100)}'"
+                )
+            }
+
+            Log.i(
+                TAG,
+                "HB_ULTRA_PERCENTILES " +
+                    "asrPostEos_p50=${percentile(asrFinalSamples, 50)} asrPostEos_p95=${percentile(asrFinalSamples, 95)} " +
+                    "ttft_p50=${percentile(firstTokenSamples, 50)} ttft_p95=${percentile(firstTokenSamples, 95)} " +
+                    "audible_p50=${percentile(firstAudibleSamples, 50)} audible_p95=${percentile(firstAudibleSamples, 95)} " +
+                    "stop_p50=${percentile(interruptionSamples, 50)} stop_p95=${percentile(interruptionSamples, 95)}"
+            )
+            assertTrue("Expected audible turns recorded", firstAudibleSamples.isNotEmpty())
+        } finally {
+            coordinator.stopSpeaking()
+            repo.deleteSession(sessionId)
+            settingsRepo.updateConfig { savedCfg }
+        }
+        Unit
+    }
+
     private fun buildLifelikeAuditionPrompts(): List<ExpressivePrompt> = listOf(
         // Set A: BLOOM VI target expressions
         ExpressivePrompt("bloom6_greeting", "Heyyyyyyy, Zarroooo! Hehe... what's up?", TentativeEmotion.HAPPY, AmePersonalityMode.EVERYDAY),

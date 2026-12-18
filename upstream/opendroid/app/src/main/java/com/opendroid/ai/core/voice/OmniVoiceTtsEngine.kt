@@ -248,6 +248,7 @@ class OmniVoiceTtsEngine(
         identityId: String,
         speed: Float,
         explicitAuditionMode: OmniVoiceGenerationMode? = null,
+        preferLowLatency: Boolean = false,
         onPlaybackStarted: (() -> Unit)? = null,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? {
@@ -276,6 +277,7 @@ class OmniVoiceTtsEngine(
             speakingRate = speed.coerceIn(0.75f, 1.30f),
             requestedMode = effectiveMode,
             explicitAudition = explicitAuditionMode != null,
+            preferLowLatency = preferLowLatency && explicitAuditionMode == null,
             onPlaybackStarted = onPlaybackStarted,
             onCompleted = onCompleted
         )
@@ -472,6 +474,7 @@ class OmniVoiceTtsEngine(
         pace: Float,
         seedOverride: Long?,
         explicitAudition: Boolean,
+        preferLowLatency: Boolean = false,
         cancelCheck: () -> Boolean
     ): OmniVoiceSynthesisResult {
         val telemetry = telemetryProvider()
@@ -480,7 +483,8 @@ class OmniVoiceTtsEngine(
             requestedMode = requestedMode,
             telemetry = telemetry,
             autoAdaptEnabled = thermalAutoAdaptEnabled,
-            explicitAudition = explicitAudition
+            explicitAudition = explicitAudition,
+            preferLowLatency = preferLowLatency && !explicitAudition
         )
         lastThermalZone = decision.thermalZone
         lastFallbackReason = decision.fallbackReason
@@ -808,6 +812,7 @@ class OmniVoiceTtsEngine(
         private val speakingRate: Float,
         private val requestedMode: OmniVoiceGenerationMode,
         private val explicitAudition: Boolean,
+        private val preferLowLatency: Boolean,
         private val onPlaybackStarted: (() -> Unit)?,
         private val onCompleted: (completedNaturally: Boolean) -> Unit
     ) : KokoroStreamSession {
@@ -902,6 +907,7 @@ class OmniVoiceTtsEngine(
                                 pace = combinedPace,
                                 seedOverride = null,
                                 explicitAudition = explicitAudition,
+                                preferLowLatency = preferLowLatency,
                                 cancelCheck = { stopped.get() || playbackGeneration.get() != sessionGen }
                             )
                             if (res.samples.isNotEmpty() && !stopped.get() && playbackGeneration.get() == sessionGen) {
@@ -955,7 +961,7 @@ class OmniVoiceTtsEngine(
                 // Monitor real AudioTrack hardware playbackHeadPosition so meaningfulPlaybackMs
                 // captures true audible HAL start rather than premature API play() return.
                 if (audioTrackFactory == null) {
-                    val halDeadline = elapsedMsClock() + 48L
+                    val halDeadline = elapsedMsClock() + 20L
                     while (!stopped.get() &&
                         playbackGeneration.get() == sessionGen &&
                         elapsedMsClock() < halDeadline
@@ -1187,7 +1193,7 @@ class OmniVoiceTtsEngine(
         private const val SPEECH_SILENCE_THRESHOLD = 0.008f
         private const val MAX_CLAUSE_QUEUE = 32
         private const val MAX_PCM_QUEUE = 12
-        private const val MIN_PREWARM_RAM_MB = 1_200L
+        private const val MIN_PREWARM_RAM_MB = 950L
         private const val LOW_RAM_PREFER_Q4_MB = 950L
         private const val FOREGROUND_IDLE_UNLOAD_MS = 180_000L
         private const val BACKGROUND_IDLE_UNLOAD_MS = 15_000L

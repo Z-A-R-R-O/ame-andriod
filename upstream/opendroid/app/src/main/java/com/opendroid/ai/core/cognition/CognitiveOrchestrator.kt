@@ -275,10 +275,11 @@ class NexusCognitiveOrchestrator private constructor(
         val memStartNs = System.nanoTime()
         val mnemosyneEngine = mnemosyneUltraEngine
         var memCacheHit = false
+        val ingestJoinMs = if (decision.selectedProfile == AiResponseProfile.INSTANT) 20L else 150L
         val mnemosyneHits = if (mnemosyneEngine != null) {
             runCatching {
                 pendingIngestJob?.let { inFlight ->
-                    if (inFlight.isActive) withTimeoutOrNull(150L) { inFlight.join() }
+                    if (inFlight.isActive) withTimeoutOrNull(ingestJoinMs) { inFlight.join() }
                 }
                 val hRes = mnemosyneEngine.queryHybrid(
                     queryText = understanding.normalizedTranscript,

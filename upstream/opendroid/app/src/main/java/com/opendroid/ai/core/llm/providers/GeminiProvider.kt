@@ -254,4 +254,17 @@ class GeminiProvider @Inject constructor(
         if (config.activeModel == "gemini-nano") return true // always available locally
         return !config.apiKeys[name].isNullOrBlank()
     }
+
+    /** Warms the HTTP/2 TLS socket pool quietly before the user's speech finishes. */
+    fun prewarmConnection() {
+        cacheScope.launch {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/")
+                    .head()
+                    .build()
+                client.newCall(req).execute().close()
+            }
+        }
+    }
 }

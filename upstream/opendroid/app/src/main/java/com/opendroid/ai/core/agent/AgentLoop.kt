@@ -1191,10 +1191,10 @@ class AgentLoop @Inject constructor(
                 val histDeferred = async(Dispatchers.IO) {
                     conversationRepository.getLastMessages(sessionId, responseProfile.historyLimit)
                 }
-                val warmMemDeferred = async(Dispatchers.IO) {
+                // Overlap memory index warmup cleanly rather than gating DB reads on it.
+                launch(Dispatchers.IO) {
                     cognitiveOrchestrator.prewarmMemoryIndex()
                 }
-                warmMemDeferred.await()
                 ctxDeferred.await() to histDeferred.await()
             }
 

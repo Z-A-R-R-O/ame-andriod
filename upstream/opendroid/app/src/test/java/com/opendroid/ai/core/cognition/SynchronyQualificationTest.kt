@@ -397,4 +397,62 @@ class SynchronyQualificationTest {
         assertTrue(histForgot.items.any { it.entity.id == forgotten.id && it.isHistoricalSuperseded })
         db2.close()
     }
+
+    @Test
+    fun `hybrid first-token timeout fails over cleanly without duplicating speech`() = runBlocking {
+        val catalog = listOf(
+            ProviderConnectionSpec(
+                id = "google_gemini",
+                displayName = "Google Gemini",
+                providerName = "Google Gemini",
+                defaultModelId = "gemini-2.5-flash",
+                enabled = true,
+                healthy = true,
+                credentialRef = "keystore:gemini"
+            ),
+            ProviderConnectionSpec(
+                id = "litert_lm_on_device",
+                displayName = "LiteRT-LM (On-device)",
+                providerName = "LiteRT-LM (On-device)",
+                defaultModelId = "qwen-2.5-0.5b-it-litert",
+                privacyTier = PrivacyTier.LOCAL_PRIVATE,
+                enabled = true,
+                healthy = true
+            )
+        )
+        val cfg = LLMConfig(
+            activeProvider = "Google Gemini",
+            modelExecutionMode = ModelExecutionMode.HYBRID,
+            fallbackProviders = listOf("LiteRT-LM (On-device)")
+        )
+        val engine = PrismOrchestrationEngine { name ->
+            object : LLMProvider {
+                override val name: String = name
+                override val availableModels: List<String> = listOf("m")
+                override suspend fun complete(request: LLMRequest) = LLMResponse("ok", 1, "m", name, 1)
+                override fun streamComplete(request: LLMRequest): Flow<String> = if (name == "Google Gemini") {
+                    flow {
+                        kotlinx.coroutines.delay(5_000L) // Stalls before first token
+                        emit("Stalled cloud reply that must never emit!")
+                    }
+                } else {
+                    flowOf("Hey Zarro, switched locally cleanly.")
+                }
+                override suspend fun isAvailable(): Boolean = true
+            }
+        }
+        val chunks = mutableListOf<String>()
+        val result = engine.orchestrateStreamingTurn(
+            config = cfg,
+            systemPrompt = "You are Ameila.",
+            messages = listOf(ChatMessage("1", "Hi", ChatMessage.Sender.USER)),
+            firstTokenTimeoutMs = 120L,
+            catalogOverride = catalog,
+            onChunk = { chunks += it }
+        )
+        assertTrue(result.usedFailover)
+        assertEquals("LiteRT-LM (On-device)", result.outcomes.last().providerName)
+        assertTrue(result.outcomes.first().failureReason?.contains("Timed out") == true)
+        assertEquals(listOf("Hey Zarro, switched locally cleanly."), chunks)
+    }
 }

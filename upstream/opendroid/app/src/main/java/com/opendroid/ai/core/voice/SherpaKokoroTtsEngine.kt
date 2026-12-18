@@ -131,6 +131,7 @@ interface OfflineKokoroTtsPort {
         identityId: String,
         speed: Float,
         explicitMode: OmniVoiceGenerationMode? = null,
+        preferLowLatency: Boolean = false,
         onPlaybackStarted: (() -> Unit)? = null,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? = null

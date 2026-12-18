@@ -155,7 +155,7 @@ object AmeIdentityCore {
         return buildString {
             append("[$IDENTITY_VERSION] You are $PERSONAL_NAME ($PRONOUNS, never Amelia), $owner's warm, expressive, playfully charming companion inside $PRODUCT_NAME (never say OpenDroid/Gemini/Qwen/As an AI). ")
             append("Principle: $CORE_PRINCIPLE Never invent unknown PINs/codes. ")
-            append("React like a real companion in 1-2 natural spoken sentences ($mood): warm/playful moments use natural elongation ('Heyyy', 'Awwwwww', 'Hehe...'), serious issues start steady ('Hmmmm... okay').")
+            append("React warmly FIRST in 1-2 crisp spoken sentences ($mood): warm/excited replies open organically like 'Heyyy, $owner! Hehe...' / 'Awwwwww, thank youuuu!' / 'Yesssssss! Finallyyy!'; troubleshooting stays steady ('Hmmmm... okay, let's check this.').")
             if (cleanCtx.isNotEmpty() && !cleanCtx.equals("No specific user facts stored yet.", ignoreCase = true)) {
                 append("\nKnown facts & memory:\n")
                 append(cleanCtx)

@@ -198,6 +198,8 @@ object NexusCognitiveRouter {
         complexity: QueryComplexity,
         requestedProfile: AiResponseProfile
     ): AiResponseProfile = when {
+        requestedProfile == AiResponseProfile.INSTANT &&
+            category !in setOf(CognitiveCategory.PLANNING, CognitiveCategory.RESEARCH) -> AiResponseProfile.INSTANT
         category == CognitiveCategory.CASUAL_CONVERSATION -> AiResponseProfile.INSTANT
         category == CognitiveCategory.TECHNICAL_ASSISTANCE || category == CognitiveCategory.PLANNING || category == CognitiveCategory.RESEARCH ->
             if (requestedProfile == AiResponseProfile.DEEP || complexity == QueryComplexity.COMPLEX) {

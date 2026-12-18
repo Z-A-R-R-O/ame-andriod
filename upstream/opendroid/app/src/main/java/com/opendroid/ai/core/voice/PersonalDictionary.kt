@@ -81,7 +81,7 @@ object PersonalDictionaryDefaults {
         PersonalDictionaryEntry(
             id = "builtin-zarro",
             canonicalTerm = "Zarro",
-            aliases = listOf("Zara", "Zaro", "Zarow", "Zorro", "Sarro", "Zaaroo", "Zaarro", "Zero", "Hazaro", "Hezaro", "Heyzaro", "Jaaro"),
+            aliases = listOf("Zara", "Zaro", "Zarow", "Sarro", "Zaaroo", "Zaarro", "Zero", "Hazaro", "Hezaro", "Heyzaro", "Jaaro"),
             category = PersonalDictionaryCategory.NAME,
             phoneticHint = "Zaa - Roo",
             scope = AliasNormalizationScope.ALWAYS

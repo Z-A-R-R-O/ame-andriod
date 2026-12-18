@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -98,6 +99,7 @@ class PrismOrchestrationEngine private constructor(
         temperature: Float = 0.7f,
         maxTokens: Int = 512,
         thinkingBudget: Int? = null,
+        firstTokenTimeoutMs: Long = 6_500L,
         catalogOverride: List<ProviderConnectionSpec>? = null,
         onChunk: suspend (String) -> Unit
     ): PrismOrchestrationResult {
@@ -146,6 +148,7 @@ class PrismOrchestrationEngine private constructor(
                 temperature = temperature,
                 maxTokens = maxTokens,
                 thinkingBudget = thinkingBudget,
+                firstTokenTimeoutMs = firstTokenTimeoutMs,
                 tStart = tStart,
                 onChunk = onChunk
             )
@@ -161,6 +164,7 @@ class PrismOrchestrationEngine private constructor(
                 temperature = temperature,
                 maxTokens = maxTokens,
                 thinkingBudget = thinkingBudget,
+                firstTokenTimeoutMs = firstTokenTimeoutMs,
                 tStart = tStart,
                 onChunk = onChunk
             )
@@ -171,19 +175,22 @@ class PrismOrchestrationEngine private constructor(
         for ((idx, spec) in targets.withIndex()) {
             val t0 = System.nanoTime()
             val buf = StringBuilder()
+            val hasRemainingBackup = idx + 1 < targets.size
             val attempt = runCatching {
-                val provider = providerLookup.resolveProvider(spec.providerName)
-                provider.streamComplete(
-                    LLMRequest(
-                        systemPrompt = systemPrompt,
-                        messages = messages,
-                        model = spec.defaultModelId.ifBlank { null },
-                        temperature = temperature,
-                        maxTokens = maxTokens,
-                        responseFormat = ResponseFormat.TEXT,
-                        thinkingBudget = thinkingBudget
-                    )
-                ).collect { rawChunk ->
+                collectWithFirstTokenTimeout(
+                    stream = providerLookup.resolveProvider(spec.providerName).streamComplete(
+                        LLMRequest(
+                            systemPrompt = systemPrompt,
+                            messages = messages,
+                            model = spec.defaultModelId.ifBlank { null },
+                            temperature = temperature,
+                            maxTokens = maxTokens,
+                            responseFormat = ResponseFormat.TEXT,
+                            thinkingBudget = thinkingBudget
+                        )
+                    ),
+                    firstTokenTimeoutMs = if (hasRemainingBackup) firstTokenTimeoutMs else 0L
+                ) { rawChunk ->
                     val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
                     if (chunk.isNotEmpty()) {
                         buf.append(chunk)
@@ -257,6 +264,7 @@ class PrismOrchestrationEngine private constructor(
         temperature: Float,
         maxTokens: Int,
         thinkingBudget: Int?,
+        firstTokenTimeoutMs: Long,
         tStart: Long,
         onChunk: suspend (String) -> Unit
     ): PrismOrchestrationResult = coroutineScope {
@@ -272,19 +280,22 @@ class PrismOrchestrationEngine private constructor(
                 val buf = StringBuilder()
                 val attempt = runCatching {
                     val provider = providerLookup.resolveProvider(spec.providerName)
-                    provider.streamComplete(
-                        LLMRequest(
-                            systemPrompt = systemPrompt,
-                            messages = messages,
-                            model = spec.defaultModelId.ifBlank { null },
-                            temperature = temperature,
-                            maxTokens = maxTokens,
-                            responseFormat = ResponseFormat.TEXT,
-                            thinkingBudget = thinkingBudget
-                        )
-                    ).collect { rawChunk ->
+                    collectWithFirstTokenTimeout(
+                        stream = provider.streamComplete(
+                            LLMRequest(
+                                systemPrompt = systemPrompt,
+                                messages = messages,
+                                model = spec.defaultModelId.ifBlank { null },
+                                temperature = temperature,
+                                maxTokens = maxTokens,
+                                responseFormat = ResponseFormat.TEXT,
+                                thinkingBudget = thinkingBudget
+                            )
+                        ),
+                        firstTokenTimeoutMs = firstTokenTimeoutMs
+                    ) { rawChunk ->
                         val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
-                        if (chunk.isEmpty()) return@collect
+                        if (chunk.isEmpty()) return@collectWithFirstTokenTimeout
                         val owner = claimedWinner.get()
                         if (owner != null && owner != spec.id) {
                             throw CancellationException("Race stream already won by $owner")
@@ -396,6 +407,7 @@ class PrismOrchestrationEngine private constructor(
         temperature: Float,
         maxTokens: Int,
         thinkingBudget: Int?,
+        firstTokenTimeoutMs: Long,
         tStart: Long,
         onChunk: suspend (String) -> Unit
     ): PrismOrchestrationResult = coroutineScope {
@@ -407,20 +419,24 @@ class PrismOrchestrationEngine private constructor(
         var emittedPrimary = false
         val leadBuf = StringBuilder()
         val tLead0 = System.nanoTime()
+        val hasBackup = prioritized.size > 1
 
         val leadAttempt = runCatching {
             val provider = providerLookup.resolveProvider(lead.providerName)
-            provider.streamComplete(
-                LLMRequest(
-                    systemPrompt = systemPrompt,
-                    messages = messages,
-                    model = lead.defaultModelId.ifBlank { null },
-                    temperature = temperature,
-                    maxTokens = maxTokens,
-                    responseFormat = ResponseFormat.TEXT,
-                    thinkingBudget = thinkingBudget
-                )
-            ).collect { rawChunk ->
+            collectWithFirstTokenTimeout(
+                stream = provider.streamComplete(
+                    LLMRequest(
+                        systemPrompt = systemPrompt,
+                        messages = messages,
+                        model = lead.defaultModelId.ifBlank { null },
+                        temperature = temperature,
+                        maxTokens = maxTokens,
+                        responseFormat = ResponseFormat.TEXT,
+                        thinkingBudget = thinkingBudget
+                    )
+                ),
+                firstTokenTimeoutMs = if (hasBackup) firstTokenTimeoutMs else 0L
+            ) { rawChunk ->
                 val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
                 if (chunk.isNotEmpty()) {
                     emittedPrimary = true
@@ -476,20 +492,26 @@ class PrismOrchestrationEngine private constructor(
         for ((idx, backup) in prioritized.drop(1).withIndex()) {
             val tB0 = System.nanoTime()
             val bBuf = StringBuilder()
+            var emittedBackup = false
+            val backupHasNext = idx + 1 < prioritized.drop(1).size
             val bAttempt = runCatching {
-                providerLookup.resolveProvider(backup.providerName).streamComplete(
-                    LLMRequest(
-                        systemPrompt = systemPrompt,
-                        messages = messages,
-                        model = backup.defaultModelId.ifBlank { null },
-                        temperature = temperature,
-                        maxTokens = maxTokens,
-                        responseFormat = ResponseFormat.TEXT,
-                        thinkingBudget = thinkingBudget
-                    )
-                ).collect { rawChunk ->
+                collectWithFirstTokenTimeout(
+                    stream = providerLookup.resolveProvider(backup.providerName).streamComplete(
+                        LLMRequest(
+                            systemPrompt = systemPrompt,
+                            messages = messages,
+                            model = backup.defaultModelId.ifBlank { null },
+                            temperature = temperature,
+                            maxTokens = maxTokens,
+                            responseFormat = ResponseFormat.TEXT,
+                            thinkingBudget = thinkingBudget
+                        )
+                    ),
+                    firstTokenTimeoutMs = if (backupHasNext) firstTokenTimeoutMs else 0L
+                ) { rawChunk ->
                     val chunk = CognitiveTextSanitizer.stripHiddenReasoning(rawChunk)
                     if (chunk.isNotEmpty()) {
+                        emittedBackup = true
                         bBuf.append(chunk)
                         onChunk(chunk)
                     }
@@ -497,6 +519,9 @@ class PrismOrchestrationEngine private constructor(
             }
             val bErr = bAttempt.exceptionOrNull()
             if (bErr is CancellationException) throw bErr
+            if (!bOkOrNull(bErr, bBuf) && emittedBackup) {
+                throw IllegalStateException("PRISM streaming ${mode.label} backup halted mid-stream after partial output: ${bErr?.localizedMessage}")
+            }
             val bMs = ((System.nanoTime() - tB0) / 1_000_000L).coerceAtLeast(1L)
             val bClean = bBuf.toString().trim()
             val bOk = bErr == null && isAcceptableResponse(bClean)
@@ -539,6 +564,56 @@ class PrismOrchestrationEngine private constructor(
         }
         val errs = outcomes.joinToString("; ") { "${it.providerName}: ${it.failureReason ?: "failed"}" }
         throw IllegalStateException("PRISM streaming ${mode.label} failed: $errs")
+    }
+
+    private fun bOkOrNull(err: Throwable?, buf: StringBuilder): Boolean =
+        err == null && isAcceptableResponse(buf.toString().trim())
+
+    /**
+     * Collects [stream] while bounding ONLY the wait for the first non-empty visible delta
+     * when [firstTokenTimeoutMs] > 0. Once any token is emitted, streaming completes naturally
+     * without aborting partial spoken speech or restarting from another model.
+     */
+    private suspend fun collectWithFirstTokenTimeout(
+        stream: kotlinx.coroutines.flow.Flow<String>,
+        firstTokenTimeoutMs: Long,
+        onRawChunk: suspend (String) -> Unit
+    ) {
+        if (firstTokenTimeoutMs <= 0L) {
+            stream.collect { onRawChunk(it) }
+            return
+        }
+        coroutineScope {
+            val gotFirstToken = java.util.concurrent.atomic.AtomicBoolean(false)
+            val upstreamJob = kotlinx.coroutines.Job(coroutineContext[kotlinx.coroutines.Job])
+            val watchdog = launch {
+                kotlinx.coroutines.delay(firstTokenTimeoutMs)
+                if (!gotFirstToken.get()) {
+                    upstreamJob.cancel(
+                        CancellationException("Timed out awaiting first token after ${firstTokenTimeoutMs}ms")
+                    )
+                }
+            }
+            try {
+                withContext(upstreamJob) {
+                    stream.collect { chunk ->
+                        if (CognitiveTextSanitizer.stripHiddenReasoning(chunk).isNotEmpty()) {
+                            gotFirstToken.set(true)
+                            watchdog.cancel()
+                        }
+                        onRawChunk(chunk)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                if (!gotFirstToken.get() && ce.message?.startsWith("Timed out awaiting first token") == true) {
+                    throw IllegalStateException(ce.message)
+                }
+                throw ce
+            } finally {
+                watchdog.cancel()
+                upstreamJob.cancel()
+            }
+        }
     }
 
     private fun ProviderConnectionSpec.modelIdOrDefault(): String = defaultModelId

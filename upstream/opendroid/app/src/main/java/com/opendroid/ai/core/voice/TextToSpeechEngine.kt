@@ -375,6 +375,8 @@ class TextToSpeechEngine(
                                     identityId = config.omniVoiceIdentityId,
                                     speed = config.ttsSpeechRate,
                                     explicitMode = null,
+                                    preferLowLatency = config.aiResponseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT &&
+                                        config.omniVoiceGenerationMode == OmniVoiceGenerationMode.AUTO,
                                     onPlaybackStarted = {
                                         turn.playbackStartedNotified = true
                                         notifyPlaybackStarted(turn.utteranceId, "ANGELIC (OmniVoice)")
@@ -806,6 +808,8 @@ class TextToSpeechEngine(
                     identityId = config.omniVoiceIdentityId,
                     speed = config.ttsSpeechRate,
                     explicitMode = null,
+                    preferLowLatency = config.aiResponseProfile == com.opendroid.ai.data.models.AiResponseProfile.INSTANT &&
+                        config.omniVoiceGenerationMode == OmniVoiceGenerationMode.AUTO,
                     onPlaybackStarted = {
                         omniStarted = true
                         notifyPlaybackStarted(utteranceId, "ANGELIC (OmniVoice)")
@@ -1114,7 +1118,7 @@ class TextToSpeechEngine(
     }
 
     override fun supportsFocusPauseResume(): Boolean = synchronized(streamLock) {
-        activeStream?.useOmniVoice == true
+        activeStream?.useOmniVoice == true || activeStream?.useKokoro == true || activeStream?.kokoroSession != null
     }
 
     override fun pauseForTransientFocus(): Boolean =

@@ -66,8 +66,8 @@ object FlashSpeechPlanner {
 
         // First clause stays tight so voice onset starts immediately (~0.3-0.7s earlier) while
         // subsequent clauses group into natural 45-95 char prosodic units so MaskGIT runs at peak efficiency.
-        val firstMin = if (useOmniVoice) 11 else 10
-        val followMin = if (useOmniVoice) 56 else 40
+        val firstMin = 8
+        val followMin = if (useOmniVoice) 52 else 40
         val maxTags = when {
             !useOmniVoice -> EmotionalAudioComposer.MAX_EXPRESSIONS_PER_TURN
             personalityConfig.professionalMode -> 0

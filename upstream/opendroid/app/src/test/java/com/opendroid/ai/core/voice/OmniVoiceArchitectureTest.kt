@@ -323,6 +323,16 @@ class OmniVoiceArchitectureTest {
         assertEquals(CfgScheduleMode.FULL, expressiveAudition.cfgScheduleMode)
         assertFalse(expressiveAudition.preferCompactAnchor)
 
+        val lowLatencyExpressive = controller.evaluateForTurn(
+            "Awwww, thank youuuu, Zarro!",
+            OmniVoiceGenerationMode.AUTO,
+            cool,
+            preferLowLatency = true
+        )
+        assertEquals(5, lowLatencyExpressive.steps)
+        assertEquals(CfgScheduleMode.EVEN_ODD, lowLatencyExpressive.cfgScheduleMode)
+        assertTrue(lowLatencyExpressive.preferCompactAnchor)
+
         // S24-calibrated thermal policy keeps C06_EO compact baseline (~1.21x) cool, escalating once rolling mean >= 1.65x
         val s24Policy = VoiceThermalPolicy(clockMs = { now })
         s24Policy.recordSynthesisTurn(1.21f)

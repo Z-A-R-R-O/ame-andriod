@@ -136,6 +136,7 @@ class RoutedNeuralTtsEngine(
         identityId: String,
         speed: Float,
         explicitMode: OmniVoiceGenerationMode?,
+        preferLowLatency: Boolean,
         onPlaybackStarted: (() -> Unit)?,
         onCompleted: (completedNaturally: Boolean) -> Unit
     ): KokoroStreamSession? {
@@ -151,6 +152,7 @@ class RoutedNeuralTtsEngine(
             identityId = identityId,
             speed = speed,
             explicitAuditionMode = explicitMode,
+            preferLowLatency = preferLowLatency,
             onPlaybackStarted = onPlaybackStarted,
             onCompleted = onCompleted
         )

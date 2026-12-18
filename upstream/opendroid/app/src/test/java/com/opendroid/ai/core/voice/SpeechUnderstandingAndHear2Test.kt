@@ -293,4 +293,29 @@ class SpeechUnderstandingAndHear2Test {
         override fun reset() { segments.clear() }
         override fun release() {}
     }
+
+    @Test
+    fun legitimateZorroReferencesAreProtectedWhileSpeakerIdentityNormalizesSafely() {
+        val protectedCases = listOf(
+            "Watch Zorro tonight",
+            "Mask of Zorro is on TV",
+            "Call Zorro at 5 pm",
+            "Tell Zorro about the meeting",
+            "Zorro texted me earlier"
+        )
+        for (text in protectedCases) {
+            val out = engine.understand(SpeechUnderstandingInput(rawTranscript = text))
+            assertTrue("Expected 'Zorro' preserved in '$text', got '${out.normalizedTranscript}'", out.normalizedTranscript.contains("Zorro"))
+        }
+
+        val ownerCases = listOf(
+            "My name is Zorro" to "My name is Zarro",
+            "Hey Ameila, I'm Zorro" to "Hey Ameila, I'm Zarro",
+            "Call me Zorro" to "Call me Zarro"
+        )
+        for ((raw, expected) in ownerCases) {
+            val out = engine.understand(SpeechUnderstandingInput(rawTranscript = raw))
+            assertEquals(expected, out.normalizedTranscript)
+        }
+    }
 }

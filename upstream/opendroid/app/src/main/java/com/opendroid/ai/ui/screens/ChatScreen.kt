@@ -121,7 +121,8 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     var inputQuery by remember { mutableStateOf("") }
     var voiceError by remember { mutableStateOf<String?>(null) }
-    val isListening = audioSnapshot.logicalOwner == LogicalAudioOwner.USER_DICTATION &&
+    val isListening = (audioSnapshot.logicalOwner == LogicalAudioOwner.USER_DICTATION ||
+        audioSnapshot.logicalOwner == LogicalAudioOwner.VOICE_QUERY) &&
         (audioSnapshot.state == AudioSessionState.LISTENING ||
             audioSnapshot.state == AudioSessionState.TRANSCRIBING)
     val transcriptionText = if (isListening) audioSnapshot.partialTranscript else ""
@@ -192,15 +193,22 @@ fun ChatScreen(
 
     fun beginCoordinatorDictation() {
         voiceError = null
-        viewModel.startVoiceDictation(
-            onResult = { text ->
-                mergeDictatedText(text)
-            },
-            onError = { err, recoveredPartial ->
-                mergeDictatedText(recoveredPartial)
-                voiceError = err
-            }
-        )
+        if (llmConfig.continuousConversationEnabled) {
+            viewModel.startLiveVoiceConversation(
+                context = context,
+                onError = { err -> voiceError = err }
+            )
+        } else {
+            viewModel.startVoiceDictation(
+                onResult = { text ->
+                    mergeDictatedText(text)
+                },
+                onError = { err, recoveredPartial ->
+                    mergeDictatedText(recoveredPartial)
+                    voiceError = err
+                }
+            )
+        }
     }
 
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
@@ -256,6 +264,27 @@ fun ChatScreen(
                             contentDescription = if (voiceMuted) "Unmute voice replies" else "Mute voice replies",
                             tint = if (voiceMuted) TextSecondary else TextPrimary,
                             modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.toggleContinuousConversation(!llmConfig.continuousConversationEnabled) },
+                        border = BorderStroke(
+                            1.dp,
+                            (if (llmConfig.continuousConversationEnabled) AccentCyan else TextSecondary).copy(alpha = 0.55f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (llmConfig.continuousConversationEnabled) AccentCyan else TextSecondary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(26.dp)
+                            .padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = if (llmConfig.continuousConversationEnabled) "LIVE" else "PTT",
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     OutlinedButton(
@@ -709,10 +738,14 @@ fun ChatScreen(
                             size = 44.dp,
                             onClick = {
                                 if (isListening) {
-                                    // True cancel: no final result will be delivered for this
-                                    // session, so whatever partial transcript we already have is
-                                    // handed back to the input field instead of being lost.
-                                    mergeDictatedText(viewModel.cancelVoiceDictation())
+                                    if (audioSnapshot.logicalOwner == LogicalAudioOwner.VOICE_QUERY) {
+                                        viewModel.emergencyStopAudio()
+                                    } else {
+                                        // True cancel: no final result will be delivered for this
+                                        // session, so whatever partial transcript we already have is
+                                        // handed back to the input field instead of being lost.
+                                        mergeDictatedText(viewModel.cancelVoiceDictation())
+                                    }
                                 } else {
                                     val audioPerm = ContextCompat.checkSelfPermission(
                                         context,

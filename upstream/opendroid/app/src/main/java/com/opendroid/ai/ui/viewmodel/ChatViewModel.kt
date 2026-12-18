@@ -381,6 +381,44 @@ class ChatViewModel private constructor(
     }
 
     /**
+     * Starts hands-free Live Conversation turn (immediate barge-in if speaking + auto-send +
+     * automatic continuous follow-up listening after Ameila finishes speaking when enabled).
+     */
+    fun startLiveVoiceConversation(
+        context: Context,
+        onError: (String) -> Unit = {}
+    ) {
+        val coordinator = audioSessionCoordinator
+        if (coordinator == null) {
+            onError("Voice coordinator unavailable")
+            return
+        }
+        val targetSessionId = sessions.value.firstOrNull { it.isCurrent }?.id
+        ownedDictationSessionId = coordinator.startVoiceQuery(
+            onPartialResult = {},
+            onResult = { spokenQuery ->
+                ownedDictationSessionId = null
+                val clean = spokenQuery.trim()
+                if (clean.isNotEmpty()) {
+                    val currentSid = sessions.value.firstOrNull { it.isCurrent }?.id ?: targetSessionId
+                    agentLoop.processQuery(clean, context, currentSid)
+                }
+            },
+            onError = { err ->
+                ownedDictationSessionId = null
+                onError(err)
+            }
+        )
+    }
+
+    fun toggleContinuousConversation(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateConfig { it.copy(continuousConversationEnabled = enabled) }
+            audioSessionCoordinator?.setContinuousConversationEnabled(enabled)
+        }
+    }
+
+    /**
      * Cancels active UI dictation through [AudioSessionCoordinator] and returns any partial transcript.
      */
     fun cancelVoiceDictation(): String {

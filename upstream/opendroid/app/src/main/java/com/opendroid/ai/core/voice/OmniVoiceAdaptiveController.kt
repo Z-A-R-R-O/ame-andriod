@@ -66,7 +66,8 @@ class OmniVoiceAdaptiveController(
         requestedMode: OmniVoiceGenerationMode,
         telemetry: ThermalTelemetrySnapshot,
         autoAdaptEnabled: Boolean = true,
-        explicitAudition: Boolean = false
+        explicitAudition: Boolean = false,
+        preferLowLatency: Boolean = false
     ): AdaptiveInferenceDecision {
         // Hard thermal/RAM safety is NEVER bypassed by explicitAudition, explicitMode, or disabled autoAdapt.
         val hardSafety = thermalPolicy.isHardThermalOrMemoryEmergency(telemetry)
@@ -115,18 +116,26 @@ class OmniVoiceAdaptiveController(
             else -> OmniVoiceGenerationMode.NATURAL
         }
 
-        // ANGELIC II:
-        // - Emotionally important NATURAL speech when COOL -> Full RVQ + FULL CFG (6 steps, D_FULL_FULL_6)
-        //   or 8 steps with explicit cues (G_FULL_FULL_8), preserving high speaker similarity & nuance.
+        // ANGELIC II + HEARTBEAT ULTRA:
+        // - Emotionally important NATURAL speech when COOL (non-INSTANT or deep emotional/audition) ->
+        //   Full RVQ + FULL CFG (6 steps, D_FULL_FULL_6, or 8 steps with explicit cues, G_FULL_FULL_8).
         //   Never pair Full RVQ + EVEN_ODD 6 steps (verified collapse on S24 ablation).
-        // - Ordinary everyday / INSTANT / WARM -> Compact RVQ + EVEN_ODD (5-6 steps) for <0.75 RTF.
-        val useEmotionalFullProfile = zone == ThermalZone.COOL &&
+        // - Interactive INSTANT live conversation (`preferLowLatency = true`, non-audition) or WARM/casual ->
+        //   Compact RVQ + EVEN_ODD (5-6 steps) so first meaningful speech onset stays ~1-2s while keeping
+        //   verified soft-angelic identity consistency.
+        val useEmotionalFullProfile = !preferLowLatency &&
+            zone == ThermalZone.COOL &&
             resolvedMode == OmniVoiceGenerationMode.NATURAL &&
             hasRichEmotion
 
         val steps = when (resolvedMode) {
             OmniVoiceGenerationMode.INSTANT, OmniVoiceGenerationMode.PROTECTION -> 5
-            OmniVoiceGenerationMode.NATURAL -> if (hasExpressiveTags && zone == ThermalZone.COOL) 8 else 6
+            OmniVoiceGenerationMode.NATURAL -> when {
+                preferLowLatency && (zone != ThermalZone.COOL || !hasExpressiveTags) -> 5
+                preferLowLatency -> 6
+                hasExpressiveTags && zone == ThermalZone.COOL -> 8
+                else -> 6
+            }
             OmniVoiceGenerationMode.EXPRESSIVE -> if (zone == ThermalZone.WARM) 6 else 8
             OmniVoiceGenerationMode.ULTRA -> 16
             OmniVoiceGenerationMode.AUTO -> 6

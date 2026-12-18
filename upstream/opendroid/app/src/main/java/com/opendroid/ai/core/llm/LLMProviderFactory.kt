@@ -233,6 +233,14 @@ class LLMProviderFactory private constructor(
      */
     suspend fun prewarmLocalModelIfSafe(config: LLMConfig, isNetworkAvailable: Boolean): Boolean {
         val canonical = ProviderCatalog.canonicalName(config.activeProvider)
+        if (isNetworkAvailable &&
+            canonical == "Google Gemini" &&
+            !config.apiKeys["Google Gemini"].isNullOrBlank()
+        ) {
+            runCatching {
+                (getProviderByName("Google Gemini") as? com.opendroid.ai.core.llm.providers.GeminiProvider)?.prewarmConnection()
+            }
+        }
         val usesLocalDirectly = canonical == "LiteRT-LM (On-device)"
         val multiModelUsesLocal = config.modelExecutionMode in setOf(
             com.opendroid.ai.core.cognition.ModelExecutionMode.HYBRID,
@@ -243,6 +251,11 @@ class LLMProviderFactory private constructor(
         val offlineFallbackNeedsLocal = !isNetworkAvailable &&
             config.modelExecutionMode != com.opendroid.ai.core.cognition.ModelExecutionMode.MANUAL
         if (!usesLocalDirectly && !multiModelUsesLocal && !offlineFallbackNeedsLocal) return false
+        // Avoid saturating RAM alongside Vulkan OmniVoice unless local model is primary or offline.
+        if (!usesLocalDirectly && isNetworkAvailable) {
+            val freeHeapMb = (Runtime.getRuntime().maxMemory() - (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())) / (1024L * 1024L)
+            if (freeHeapMb < 192L) return false
+        }
         return runCatching { liteRTLMProvider.get().prewarmIfConfigured() }.getOrDefault(false)
     }
 

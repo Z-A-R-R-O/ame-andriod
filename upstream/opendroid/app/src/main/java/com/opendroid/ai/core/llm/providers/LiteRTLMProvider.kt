@@ -213,7 +213,7 @@ class LiteRTLMProvider @Inject constructor(
             throw e
         } catch (e: Throwable) {
             val spec = resolveModelSpec(modelId)
-            emit("Error (LiteRT-LM): ${handleThrowable(e, spec).localizedMessage}")
+            throw handleThrowable(e, spec)
         }
     }
 

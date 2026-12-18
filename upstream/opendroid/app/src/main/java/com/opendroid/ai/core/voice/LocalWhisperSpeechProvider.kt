@@ -43,6 +43,7 @@ class LocalWhisperSpeechProvider(
     private var denoiserActive = false
     private var streamingActive = false
     private var lastEmittedPartial = ""
+    private val measuredDecodeMsByModel = java.util.concurrent.ConcurrentHashMap<SpeechModelId, Long>()
 
     private var onPartialCb: ((String) -> Unit)? = null
     private var onEndOfSpeechCb: (() -> Unit)? = null
@@ -476,12 +477,21 @@ class LocalWhisperSpeechProvider(
                 val selectedOfflineWhisperReady =
                     optionsSnapshot.selectedModelId != SpeechModelId.ZIPFORMER_STREAMING_EN &&
                         modelManager.validateInstalledModel(optionsSnapshot.selectedModelId) is SpeechModelAvailability.Installed
+                val isEnglishOrAuto =
+                    optionsSnapshot.languageCode.isBlank() || optionsSnapshot.languageCode.equals("en", ignoreCase = true)
                 val preferStreamingFinal =
                     optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN ||
                         (hadStreamingSession &&
+                            isEnglishOrAuto &&
                             (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST ||
-                                (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.BALANCED && !selectedOfflineWhisperReady)) &&
-                            (optionsSnapshot.languageCode.isBlank() || optionsSnapshot.languageCode.equals("en", ignoreCase = true)))
+                                (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.BALANCED &&
+                                    (!selectedOfflineWhisperReady ||
+                                        shouldSkipSequentialWhisperInBalanced(
+                                            rawStreamText = streamTranscript,
+                                            pcmSamples = pcmToDecode.size,
+                                            captureStats = captureStats,
+                                            options = optionsSnapshot
+                                        )))))
 
                 var streamFormattedCandidate = ""
                 var streamingFailureReason: String? = null
@@ -571,6 +581,7 @@ class LocalWhisperSpeechProvider(
                 }
                 if (sessionId != activeSessionId) return@execute
 
+                val primaryDecodeStartMs = android.os.SystemClock.elapsedRealtime()
                 val primaryDecode = whisperDecoder.decode(pcmToDecode, optionsSnapshot.languageCode)
                 if (sessionId != activeSessionId) return@execute
 
@@ -578,6 +589,8 @@ class LocalWhisperSpeechProvider(
                     errCb?.invoke(primaryDecode.exceptionOrNull()?.message ?: "Offline transcription failed")
                     return@execute
                 }
+                measuredDecodeMsByModel[optionsSnapshot.selectedModelId] =
+                    (android.os.SystemClock.elapsedRealtime() - primaryDecodeStartMs).coerceAtLeast(1L)
 
                 var primaryResult = primaryDecode.getOrThrow()
                 var usedModelId = optionsSnapshot.selectedModelId
@@ -736,14 +749,17 @@ class LocalWhisperSpeechProvider(
         }
 
         val lang = options.languageCode.trim().lowercase()
+        val lastWhisperMs = measuredDecodeMsByModel[SpeechModelId.WHISPER_BASE_INT8] ?: 0L
         val candidateOrder: List<SpeechModelId> = when {
-            lang == "en" && options.qualityProfile == SpeechRecognitionQualityProfile.FAST -> listOf(
+            (lang.isEmpty() || lang == "en") &&
+                (options.qualityProfile == SpeechRecognitionQualityProfile.FAST ||
+                    (options.qualityProfile == SpeechRecognitionQualityProfile.BALANCED && lastWhisperMs > 1_250L)) -> listOf(
                 SpeechModelId.ZIPFORMER_STREAMING_EN,
                 options.selectedModelId,
                 SpeechModelId.WHISPER_BASE_INT8,
                 SpeechModelId.WHISPER_TINY_INT8
             )
-            lang in setOf("ta", "hi", "tl") && options.qualityProfile != SpeechRecognitionQualityProfile.ACCURATE -> listOf(
+            lang in setOf("ta", "hi", "tl") -> listOf(
                 SpeechModelId.OMNILINGUAL_300M_INT8,
                 options.selectedModelId,
                 SpeechModelId.WHISPER_SMALL_INT8,
@@ -763,6 +779,33 @@ class LocalWhisperSpeechProvider(
             )
         }
         return candidateOrder.distinct().firstOrNull(::isInstalled)
+    }
+
+    private fun shouldSkipSequentialWhisperInBalanced(
+        rawStreamText: String,
+        pcmSamples: Int,
+        captureStats: AudioCaptureStats,
+        options: SpeechRecognitionOptions
+    ): Boolean {
+        if (!options.enableIntelligentSpeechRouting) return false
+        val trimmed = rawStreamText.trim()
+        if (trimmed.isBlank()) return false
+        val audioDurMs = (pcmSamples.toLong() * 1000L) / BundledVadSpec.SAMPLE_RATE_HZ
+        // Escalate low-SNR captures to Whisper for noise robustness.
+        if (captureStats.estimatedSnrDb > 0f && captureStats.estimatedSnrDb < 8.5f) return false
+        val formatted = PersonalVocabularyPostProcessor.formatStreamingTranscript(
+            rawText = trimmed,
+            customVocabulary = options.customVocabulary,
+            personalDictionary = options.personalDictionary,
+            learnedCorrections = options.learnedCorrections
+        )
+        if (formatted.length < 4) return false
+        val words = formatted.split(Regex("""\s+""")).count { it.isNotBlank() }
+        if (words <= 1 && audioDurMs >= 1100L) return false
+        // Escalate non-Latin script or romanized multilingual words to Whisper/Omnilingual.
+        val tokens = formatted.lowercase().split(Regex("""[^\p{L}]+""")).filter { it.isNotEmpty() }.toSet()
+        if (tokens.any { it in MULTILINGUAL_ESCALATION_MARKERS }) return false
+        return true
     }
 
     private fun adaptiveHangoverSamples(
@@ -989,6 +1032,11 @@ class LocalWhisperSpeechProvider(
         private val CONTINUATION_TRAILING_WORDS = setOf(
             "and", "but", "or", "so", "because", "if", "when", "while", "wait",
             "um", "uh", "hmm", "hmmm", "the", "my", "to", "for", "about", "with", "like", "actually"
+        )
+        private val MULTILINGUAL_ESCALATION_MARKERS = setOf(
+            "vanakkam", "nandri", "enna", "eppadi", "machan", "nanba", "sollu", "pannu",
+            "namaste", "kya", "kaise", "haan", "nahi", "bhai", "yaar", "kal", "aaj", "subah",
+            "kamusta", "kumusta", "salamat", "paki", "magandang"
         )
     }
 }

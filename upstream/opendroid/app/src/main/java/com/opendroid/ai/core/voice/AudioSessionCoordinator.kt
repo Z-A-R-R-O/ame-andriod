@@ -431,6 +431,10 @@ class AudioSessionCoordinator(
         onResult: (String) -> Unit,
         onError: (String) -> Unit
     ): Long? {
+        val preCutSpeaking = _state.value == AudioSessionState.SPEAKING
+        if (preCutSpeaking) {
+            runCatching { ttsEngine.stop() }
+        }
         prewarmTtsIfSafe()
         var startedSessionId: Long? = null
         runSerialized {
@@ -441,6 +445,7 @@ class AudioSessionCoordinator(
                 clearEmergencyStop = true,
                 approvalPlanId = null,
                 approvalDeadlineMs = 0L,
+                ttsAlreadyPreStopped = preCutSpeaking,
                 onPartialResult = onPartialResult,
                 onResult = { transcript ->
                     settleAfterSpeechSessionLocked("dictation_result", moveToThinking = false)
@@ -487,6 +492,10 @@ class AudioSessionCoordinator(
         onResult: (String) -> Unit,
         onError: (String) -> Unit = {}
     ): Long? {
+        val preCutSpeaking = _state.value == AudioSessionState.SPEAKING
+        if (preCutSpeaking) {
+            runCatching { ttsEngine.stop() }
+        }
         var startedSessionId: Long? = null
         runSerialized {
             continuousTurnToken += 1L
@@ -501,6 +510,7 @@ class AudioSessionCoordinator(
                 clearEmergencyStop = true,
                 approvalPlanId = null,
                 approvalDeadlineMs = 0L,
+                ttsAlreadyPreStopped = preCutSpeaking,
                 onPartialResult = onPartialResult,
                 onResult = { query ->
                     settleAfterSpeechSessionLocked("voice_query_result", moveToThinking = true)
@@ -739,6 +749,7 @@ class AudioSessionCoordinator(
             is AgentState.Idle -> {
                 if (_state.value == AudioSessionState.THINKING) {
                     settleIdleOrStandbyLocked("agent_idle")
+                    scheduleContinuousFollowUpLocked()
                 }
             }
             is AgentState.Error -> {
@@ -1004,7 +1015,8 @@ class AudioSessionCoordinator(
         approvalDeadlineMs: Long,
         onPartialResult: (String) -> Unit,
         onResult: (String) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        ttsAlreadyPreStopped: Boolean = false
     ): Long? {
         if (clearEmergencyStop) {
             emergencyStopped = false
@@ -1046,7 +1058,7 @@ class AudioSessionCoordinator(
             )
         ) {
             stopWakeEngineLocked()
-            stopTtsInternalLocked()
+            stopTtsInternalLocked(skipEngineStop = ttsAlreadyPreStopped)
             speechSessionToken += 1L
             speechEngine.cancel()
             transitionToLocked(
@@ -1059,7 +1071,7 @@ class AudioSessionCoordinator(
             )
         } else {
             stopWakeEngineLocked()
-            stopTtsInternalLocked()
+            stopTtsInternalLocked(skipEngineStop = ttsAlreadyPreStopped)
         }
 
         clearLastErrorLocked()
@@ -1708,7 +1720,7 @@ class AudioSessionCoordinator(
         wakeWordEngine.stopListening()
     }
 
-    private fun stopTtsInternalLocked(abandonFocus: Boolean = true) {
+    private fun stopTtsInternalLocked(abandonFocus: Boolean = true, skipEngineStop: Boolean = false) {
         ttsPausedForFocus = false
         ttsPausedUtteranceId = null
         ttsEngine.setTransientDucking(false)
@@ -1716,7 +1728,9 @@ class AudioSessionCoordinator(
         ttsPlaybackActive = false
         ttsResourcesReleased = true
         postSpeechAction = null
-        ttsEngine.stop()
+        if (!skipEngineStop) {
+            ttsEngine.stop()
+        }
         if (abandonFocus) {
             audioFocusController.abandonFocus()
         }
