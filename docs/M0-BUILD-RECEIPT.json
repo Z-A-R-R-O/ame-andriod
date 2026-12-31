@@ -1,0 +1,90 @@
+{
+  "receiptVersion": 1,
+  "milestone": "M0",
+  "recordedAt": "2026-12-31T13:43:07+05:30",
+  "source": {
+    "branch": "refactor/ame-daily-use-m0",
+    "commit": "c1e4c7180ececc1ab14a6efee731e1d10bec4d37",
+    "upstreamCommit": "d2e5f32c82243b371c0cd6aafdb3a860b50e8f67",
+    "upstreamTree": "4a3c91e0d9770c28036a52c192c97f72fd11d8ab",
+    "headSubtree": "cfc59a7c8db77e0efb058334301cb43057d156dc",
+    "provenanceCheck": "PASS (DOWNSTREAM_AME_DEVELOPMENT)",
+    "workingTreeStatus": "dirty (untracked docs/DAILY-USE-M0-BASELINE.md, .github/workflows/ame-active-ci.yml, docs/M0-BUILD-RECEIPT.json, .serena/; upstream/opendroid clean)"
+  },
+  "toolchain": {
+    "java": "Microsoft JDK 21.0.13 (C:\\Program Files\\Microsoft\\jdk-21.0.13.103-hotspot\\)",
+    "gradle": "9.7.0 (cached wrapper dist d4tj7w02tcgubx9zk9hbippn6)",
+    "androidSdk": "C:\\Users\\SUNDAR\\AppData\\Local\\Android\\Sdk",
+    "compileSdk": 36,
+    "targetSdk": 36,
+    "minSdk": 26,
+    "buildTools": "36.0.0",
+    "cmake": "3.31.6",
+    "ndk": "28.2.13676358",
+    "gradleUserHome": "e:\\A.M.E\\.m0-build\\gradle",
+    "androidUserHome": "e:\\A.M.E\\.m0-build\\android",
+    "gradleRoDepCache": "C:\\Users\\SUNDAR\\.gradle\\caches"
+  },
+  "build": {
+    "workingDirectory": "upstream/opendroid",
+    "command": "gradle.bat --offline --no-daemon --stacktrace :app:assembleDebug",
+    "envNotes": "ANDROID_PREFS_ROOT unset to avoid AndroidLocationsBuildService conflict with ANDROID_USER_HOME",
+    "exitCode": 0,
+    "duration": "19m 27s",
+    "logPath": "e:\\A.M.E\\.m0-build\\assemble-arm64-resume2.log",
+    "tasksSummary": "46 actionable tasks: 19 executed, 27 up-to-date"
+  },
+  "apk": {
+    "path": "upstream/opendroid/app/build/outputs/apk/debug/app-debug.apk",
+    "packageId": "com.zarro.ame",
+    "appLabel": "AME",
+    "versionName": "0.1.0",
+    "versionCode": 1,
+    "abis": ["arm64-v8a", "x86_64"],
+    "sizeBytes": 337914742,
+    "sha256": "a3513256038bef9f080faaf3a37b2fb6b62165755af0e7b69e7710202f05660b",
+    "signature": {
+      "verified": true,
+      "v1": false,
+      "v2": true,
+      "v3": false,
+      "signerDn": "C=US, O=Android, CN=Android Debug",
+      "certSha256": "e5533a86424b2a5a52ca667e43154799ad1d4256ef894dc54d44077e164ccddb",
+      "keyAlgorithm": "RSA-2048"
+    },
+    "nativeLibraries": [
+      "libame_omnivoice_jni.so",
+      "libame_origin_train_jni.so",
+      "libame_whisper_jni.so",
+      "libandroidx.graphics.path.so",
+      "libdatastore_shared_counter.so",
+      "liblitertlm_jni.so",
+      "libllm_inference_engine_jni.so",
+      "libmediapipe_tasks_audio_jni.so",
+      "libsherpa-onnx-jni.so"
+    ]
+  },
+  "verification": {
+    "unitTests": {
+      "command": "gradle.bat --offline --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=\"-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC\" :app:testDebugUnitTest",
+      "exitCode": 1,
+      "duration": "5m 9s",
+      "tests": 1691,
+      "failures": 1,
+      "errors": 0,
+      "skipped": 1,
+      "failureDetail": "com.opendroid.ai.core.storage.StorageWorkspaceProviderTest.an absolute path inside the workspace still works (StorageWorkspaceProviderTest.kt:563): AssertionError: Only paths inside the workspace are allowed: /Users/SUNDAR/AppData/Local/Temp/robolectric-.../workspace/notes/todo.txt",
+      "logPath": "e:\\A.M.E\\.m0-build\\test-and-lint-lowmem.log"
+    },
+    "lintDebug": {
+      "command": "gradle.bat --offline --no-daemon --max-workers=1 -Dorg.gradle.jvmargs=\"-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC\" :app:lintDebug",
+      "exitCode": 0,
+      "duration": "18m 11s",
+      "summary": "Lint found no new issues (11 errors filtered by lint-baseline.xml; 4 stale baseline entries)",
+      "logPath": "e:\\A.M.E\\.m0-build\\lint-lowmem.log"
+    },
+    "activeCiWorkflow": ".github/workflows/ame-active-ci.yml (added locally; script tests 5/5 passed; not yet pushed/run on GitHub)",
+    "genesisCiUntouched": true,
+    "s24PhysicalDevice": "pending (adb devices returned empty list)"
+  }
+}
