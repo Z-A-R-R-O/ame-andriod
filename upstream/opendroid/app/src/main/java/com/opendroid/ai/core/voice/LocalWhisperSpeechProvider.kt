@@ -43,9 +43,12 @@ class LocalWhisperSpeechProvider(
     private var isCapturing: Boolean = false
     private var currentOptions: SpeechRecognitionOptions = SpeechRecognitionOptions()
 
-    // Bounded utterance buffer in volatile RAM (capped at MAX_UTTERANCE_SAMPLES = 25s @ 16kHz).
+    // Bounded utterance buffer in volatile RAM (25s NATURAL / 180s FLOW & PRECISION @ 16kHz).
     private var pcmBuffer = FloatArray(INITIAL_BUFFER_CAPACITY)
     private var pcmSize = 0
+    @Volatile
+    var lastStopReason: String = "none"
+        private set
     private var sawSpeech = false
     private var silentSamplesBeforeSpeech = 0
     private var firstSpeechOffset = -1
@@ -146,7 +149,8 @@ class LocalWhisperSpeechProvider(
         }
 
         val supportsEnglishStreaming =
-            effectiveOptions.languageCode.isBlank() || effectiveOptions.languageCode.equals("en", ignoreCase = true)
+            effectiveOptions.languageCode.equals("en", ignoreCase = true) ||
+                effectiveOptions.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN
         val wantStreamingCompanion = streamingAsr != null &&
             supportsEnglishStreaming &&
             (effectiveOptions.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN || streamingAsr.isModelInstalled)
@@ -189,7 +193,11 @@ class LocalWhisperSpeechProvider(
             onEndOfSpeechCb = onEndOfSpeech
             onResultCb = onResult
             onErrorCb = onError
-            if (initialNoSpeechTimeoutMs > 0L) {
+            val userControlledPolicy =
+                effectiveOptions.listeningPolicy == ListeningPolicy.FLOW ||
+                    effectiveOptions.listeningPolicy == ListeningPolicy.PRECISION
+            lastStopReason = "active"
+            if (!userControlledPolicy && initialNoSpeechTimeoutMs > 0L) {
                 noSpeechWatchdogFuture = watchdogExecutor.schedule({
                     onInitialNoSpeechWatchdog(sessionId)
                 }, initialNoSpeechTimeoutMs, TimeUnit.MILLISECONDS)
@@ -356,49 +364,63 @@ class LocalWhisperSpeechProvider(
                     }
                 }
 
-                val requiredHangover = adaptiveHangoverSamples(
-                    speechSamplesAccumulated = speechSamplesAccumulated,
-                    partialText = lastEmittedPartial,
-                    profile = currentOptions.qualityProfile
-                )
-                val acousticCeiling = acousticCeilingSamples(
-                    speechSamplesAccumulated = speechSamplesAccumulated,
-                    partialText = lastEmittedPartial,
-                    profile = currentOptions.qualityProfile
-                )
-                if (syntheticExternalSegment != null) {
-                    capturedCopyForVadSegment = syntheticExternalSegment
-                    finalizeReason = "vad_segment_direct"
-                    shouldFinalize = true
-                } else if (sawSpeech && !speechNow && trailingSilenceSamples >= requiredHangover) {
-                    capturedCopyForVadSegment = extractUtteranceWindowLocked()
-                    finalizeReason = "adaptive_vad_hangover"
-                    shouldFinalize = true
-                } else if (sawSpeech && continuousAcousticSilenceSamples >= acousticCeiling) {
-                    capturedCopyForVadSegment = extractUtteranceWindowLocked()
-                    finalizeReason = "acoustic_silence_ceiling"
-                    shouldFinalize = true
-                } else if (!sawSpeech && silentSamplesBeforeSpeech >= MAX_INITIAL_SILENCE_SAMPLES) {
-                    // Timeout waiting for speech start
-                    isCapturing = false
-                    noSpeechWatchdogFuture?.cancel(false)
-                    noSpeechWatchdogFuture = null
-                    val errCb = onErrorCb
-                    clearCallbacksLocked()
-                    clearBufferLocked()
-                    activeSessionId += 1L
-                    lock.unlock()
-                    try {
-                        audioSource.stop()
-                        errCb?.invoke("Speech input timeout")
-                    } finally {
-                        lock.lock()
+                val userControlledPolicy =
+                    currentOptions.listeningPolicy == ListeningPolicy.FLOW ||
+                        currentOptions.listeningPolicy == ListeningPolicy.PRECISION
+                val maxSamples = activeMaxBufferSamplesLocked()
+                if (userControlledPolicy) {
+                    // FLOW / PRECISION: VAD tracks speech regions ONLY; never closes capture on pauses or segments.
+                    if (pcmSize >= maxSamples) {
+                        capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                        finalizeReason = "max_session_cap"
+                        shouldFinalize = true
                     }
-                    return
-                } else if (pcmSize >= MAX_UTTERANCE_SAMPLES) {
-                    capturedCopyForVadSegment = extractUtteranceWindowLocked()
-                    finalizeReason = "max_utterance_cap"
-                    shouldFinalize = true
+                } else {
+                    val requiredHangover = adaptiveHangoverSamples(
+                        speechSamplesAccumulated = speechSamplesAccumulated,
+                        partialText = lastEmittedPartial,
+                        profile = currentOptions.qualityProfile
+                    )
+                    val acousticCeiling = acousticCeilingSamples(
+                        speechSamplesAccumulated = speechSamplesAccumulated,
+                        partialText = lastEmittedPartial,
+                        profile = currentOptions.qualityProfile
+                    )
+                    if (syntheticExternalSegment != null) {
+                        capturedCopyForVadSegment = syntheticExternalSegment
+                        finalizeReason = "vad_segment_direct"
+                        shouldFinalize = true
+                    } else if (sawSpeech && !speechNow && trailingSilenceSamples >= requiredHangover) {
+                        capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                        finalizeReason = "adaptive_vad_hangover"
+                        shouldFinalize = true
+                    } else if (sawSpeech && continuousAcousticSilenceSamples >= acousticCeiling) {
+                        capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                        finalizeReason = "acoustic_silence_ceiling"
+                        shouldFinalize = true
+                    } else if (!sawSpeech && silentSamplesBeforeSpeech >= MAX_INITIAL_SILENCE_SAMPLES) {
+                        // Timeout waiting for speech start
+                        isCapturing = false
+                        lastStopReason = "initial_no_speech_timeout"
+                        noSpeechWatchdogFuture?.cancel(false)
+                        noSpeechWatchdogFuture = null
+                        val errCb = onErrorCb
+                        clearCallbacksLocked()
+                        clearBufferLocked()
+                        activeSessionId += 1L
+                        lock.unlock()
+                        try {
+                            audioSource.stop()
+                            errCb?.invoke("Speech input timeout")
+                        } finally {
+                            lock.lock()
+                        }
+                        return
+                    } else if (pcmSize >= maxSamples) {
+                        capturedCopyForVadSegment = extractUtteranceWindowLocked()
+                        finalizeReason = "max_utterance_cap"
+                        shouldFinalize = true
+                    }
                 }
             }
         } finally {
@@ -406,6 +428,7 @@ class LocalWhisperSpeechProvider(
         }
 
         if (permissionMissing) {
+            lastStopReason = "permission_revoked"
             failSession(sessionId, "Insufficient permissions")
             return
         }
@@ -440,6 +463,7 @@ class LocalWhisperSpeechProvider(
         lock.lock()
         try {
             activeSessionId += 1L
+            lastStopReason = "explicit_cancel"
             stopInternalLocked(clearAudio = true)
         } finally {
             lock.unlock()
@@ -476,6 +500,7 @@ class LocalWhisperSpeechProvider(
         try {
             if (!isCapturing || sessionId != activeSessionId) return
             isCapturing = false
+            lastStopReason = endpointReason
             noSpeechWatchdogFuture?.cancel(false)
             noSpeechWatchdogFuture = null
             endCb = onEndOfSpeechCb
@@ -568,12 +593,12 @@ class LocalWhisperSpeechProvider(
                 val selectedOfflineWhisperReady =
                     optionsSnapshot.selectedModelId != SpeechModelId.ZIPFORMER_STREAMING_EN &&
                         modelManager.validateInstalledModel(optionsSnapshot.selectedModelId) is SpeechModelAvailability.Installed
-                val isEnglishOrAuto =
-                    optionsSnapshot.languageCode.isBlank() || optionsSnapshot.languageCode.equals("en", ignoreCase = true)
+                val isExplicitEnglish =
+                    optionsSnapshot.languageCode.equals("en", ignoreCase = true)
                 val preferStreamingFinal =
                     optionsSnapshot.selectedModelId == SpeechModelId.ZIPFORMER_STREAMING_EN ||
                         (hadStreamingSession &&
-                            isEnglishOrAuto &&
+                            isExplicitEnglish &&
                             (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.FAST ||
                                 (optionsSnapshot.qualityProfile == SpeechRecognitionQualityProfile.BALANCED &&
                                     (!selectedOfflineWhisperReady ||
@@ -839,15 +864,25 @@ class LocalWhisperSpeechProvider(
         return out
     }
 
+    private fun activeMaxBufferSamplesLocked(): Int =
+        if (currentOptions.listeningPolicy == ListeningPolicy.FLOW ||
+            currentOptions.listeningPolicy == ListeningPolicy.PRECISION
+        ) {
+            FLOW_MAX_SESSION_SAMPLES
+        } else {
+            MAX_UTTERANCE_SAMPLES
+        }
+
     private fun appendBoundedPcmLocked(samples: FloatArray, sampleCount: Int) {
         val n = sampleCount.coerceIn(0, samples.size)
         if (n == 0) return
-        val remaining = MAX_UTTERANCE_SAMPLES - pcmSize
+        val cap = activeMaxBufferSamplesLocked()
+        val remaining = cap - pcmSize
         val toCopy = minOf(n, remaining)
         if (toCopy <= 0) return
         val needed = pcmSize + toCopy
         if (needed > pcmBuffer.size) {
-            val grown = minOf(MAX_UTTERANCE_SAMPLES, maxOf(pcmBuffer.size * 2, needed))
+            val grown = minOf(cap, maxOf(pcmBuffer.size * 2, needed))
             pcmBuffer = pcmBuffer.copyOf(grown)
         }
         System.arraycopy(samples, 0, pcmBuffer, pcmSize, toCopy)
@@ -935,15 +970,13 @@ class LocalWhisperSpeechProvider(
         return true
     }
 
-    private fun adaptiveTargetSeconds(
+    internal fun adaptiveTargetSeconds(
         speechSamplesAccumulated: Int,
         partialText: String,
         profile: SpeechRecognitionQualityProfile
     ): Float {
-        // Target end-of-speech windows:
-        // - Short complete command: 350-500 ms (420 ms BALANCED)
-        // - Normal utterance: 500-750 ms (600 ms BALANCED)
-        // - Incomplete sentence / hesitation pause: 800-1,200 ms (960 ms BALANCED)
+        // M2 accuracy-first endpointing: respect natural English/Tamil/Tanglish pauses
+        // and never prematurely terminate based on unstable partial token counts.
         val trimmed = partialText.trim()
         val lastToken = trimmed.lowercase()
             .substringAfterLast(' ')
@@ -951,33 +984,22 @@ class LocalWhisperSpeechProvider(
         val endsWithContinuationWord = lastToken in CONTINUATION_TRAILING_WORDS ||
             trimmed.endsWith("...") ||
             trimmed.endsWith(",")
-        val tokensCount = trimmed.split(Regex("""\s+""")).count { it.isNotBlank() }
-        val isShortCompleteCommand = tokensCount >= 2 &&
-            !endsWithContinuationWord &&
-            speechSamplesAccumulated in SHORT_COMMAND_MIN_SAMPLES..SHORT_COMMAND_MAX_SAMPLES
 
         val baseNormalSec = when (profile) {
-            SpeechRecognitionQualityProfile.FAST -> 0.50f
-            SpeechRecognitionQualityProfile.BALANCED -> 0.60f
-            SpeechRecognitionQualityProfile.ACCURATE -> 0.74f
-        }
-        val shortCommandSec = when (profile) {
-            SpeechRecognitionQualityProfile.FAST -> 0.36f
-            SpeechRecognitionQualityProfile.BALANCED -> 0.42f
-            SpeechRecognitionQualityProfile.ACCURATE -> 0.50f
+            SpeechRecognitionQualityProfile.FAST -> 0.75f
+            SpeechRecognitionQualityProfile.BALANCED -> 0.95f
+            SpeechRecognitionQualityProfile.ACCURATE -> 1.20f
         }
         val incompletePauseSec = when (profile) {
-            SpeechRecognitionQualityProfile.FAST -> 0.84f
-            SpeechRecognitionQualityProfile.BALANCED -> 0.96f
-            SpeechRecognitionQualityProfile.ACCURATE -> 1.15f
+            SpeechRecognitionQualityProfile.FAST -> 1.20f
+            SpeechRecognitionQualityProfile.BALANCED -> 1.50f
+            SpeechRecognitionQualityProfile.ACCURATE -> 1.80f
         }
         return when {
             speechSamplesAccumulated < EARLY_SPEECH_GRACE_THRESHOLD_SAMPLES ->
                 incompletePauseSec
             endsWithContinuationWord ->
                 incompletePauseSec
-            isShortCompleteCommand ->
-                shortCommandSec
             else ->
                 baseNormalSec
         }
@@ -999,8 +1021,8 @@ class LocalWhisperSpeechProvider(
         partialText: String,
         profile: SpeechRecognitionQualityProfile
     ): Int {
-        val targetSec = adaptiveTargetSeconds(speechSamplesAccumulated, partialText, profile) + 0.25f
-        return (targetSec.coerceIn(0.65f, 1.45f) * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
+        val targetSec = adaptiveTargetSeconds(speechSamplesAccumulated, partialText, profile) + 0.35f
+        return (targetSec.coerceIn(0.95f, 2.20f) * BundledVadSpec.SAMPLE_RATE_HZ).toInt()
     }
 
     private fun buildInitialPromptHint(options: SpeechRecognitionOptions): String {
@@ -1075,9 +1097,14 @@ class LocalWhisperSpeechProvider(
         if (Regex("""\b(\w{2,})\s+\1\s+\1\b""", RegexOption.IGNORE_CASE).containsMatchIn(normalizedText)) {
             return true
         }
-        // Known empty/noise Whisper Base hallucinations that justify secondary Whisper Small check.
-        val cleanedLower = normalizedText.trim().lowercase().trimEnd('.', '!', '?')
-        if (cleanedLower in setOf("you", "bye", "mbc", "subtitles", "subtitle", "amara", "thanks for watching")) {
+        // Known empty/noise Whisper hallucinations that justify secondary/rejection check.
+        val cleanedLower = normalizedText.trim().lowercase().trimEnd('.', '!', '?', '…', ',')
+        if (cleanedLower.isBlank() ||
+            cleanedLower in KNOWN_NOISE_HALLUCINATIONS ||
+            cleanedLower.startsWith("www.") ||
+            cleanedLower.startsWith("[") && cleanedLower.endsWith("]") ||
+            cleanedLower.startsWith("(") && cleanedLower.endsWith(")")
+        ) {
             return true
         }
         val lang = detectedLanguage.trim().lowercase()
@@ -1110,7 +1137,7 @@ class LocalWhisperSpeechProvider(
         return candidates.firstOrNull { it != primaryModelId && installed(it) }
     }
 
-    private fun deriveAcousticClarityConfidence(
+    internal fun deriveAcousticClarityConfidence(
         captureStats: AudioCaptureStats,
         transcript: String
     ): AsrConfidenceSignal {
@@ -1121,15 +1148,12 @@ class LocalWhisperSpeechProvider(
                 details = "Acoustic telemetry unavailable (fixture/mock source)"
             )
         }
-        val level = when {
-            captureStats.estimatedSnrDb >= 14f && transcript.length >= 6 -> AsrConfidenceLevel.HIGH
-            captureStats.estimatedSnrDb >= 7f -> AsrConfidenceLevel.MEDIUM
-            else -> AsrConfidenceLevel.LOW
-        }
+        // M2 invariant: never treat acoustic SNR as calibrated recognition confidence.
+        // Preserve SNR solely as diagnostic telemetry with UNKNOWN confidence level.
         return AsrConfidenceSignal(
-            level = level,
-            source = "acoustic_snr",
-            details = "SNR=${"%.1f".format(java.util.Locale.US, captureStats.estimatedSnrDb)}dB"
+            level = AsrConfidenceLevel.UNKNOWN,
+            source = "uncalibrated_acoustic_snr",
+            details = "SNR=${"%.1f".format(java.util.Locale.US, captureStats.estimatedSnrDb)}dB; len=${transcript.length}"
         )
     }
 
@@ -1225,7 +1249,8 @@ class LocalWhisperSpeechProvider(
     }
 
     companion object {
-        const val MAX_UTTERANCE_SAMPLES = 16000 * 25 // 25s volatile cap (~1.6 MB)
+        const val MAX_UTTERANCE_SAMPLES = 16000 * 25 // 25s NATURAL volatile cap (~1.6 MB)
+        const val FLOW_MAX_SESSION_SAMPLES = 16000 * 180 // 180s FLOW/PRECISION volatile cap (~11.5 MB)
         const val INITIAL_NO_SPEECH_TIMEOUT_MS = 5_000L
         const val FINALIZATION_WATCHDOG_MS = 12_000L
         private const val INITIAL_BUFFER_CAPACITY = 16000 * 4
@@ -1239,6 +1264,12 @@ class LocalWhisperSpeechProvider(
         private const val MIN_NOISE_FLOOR_RMS = 0.0005f
         private const val MAX_NOISE_FLOOR_RMS = 0.025f
         private const val MIN_ACOUSTIC_SILENCE_RMS = 0.0075f
+        private val KNOWN_NOISE_HALLUCINATIONS = setOf(
+            "you", "bye", "mbc", "subtitles", "subtitle", "amara", "thanks for watching",
+            "thank you", "thanks", "thank you for watching", "please subscribe", "subscribe",
+            "blank_audio", "music", "silence", "applause", "laughter"
+        )
+
         private val CONTINUATION_TRAILING_WORDS = setOf(
             "and", "but", "or", "so", "because", "if", "when", "while", "wait", "actually",
             "illa", "illai", "um", "uh", "hmm", "hmmm", "the", "my", "to", "for", "about",

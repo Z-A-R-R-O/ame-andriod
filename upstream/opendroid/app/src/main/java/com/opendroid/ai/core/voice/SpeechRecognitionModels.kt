@@ -9,6 +9,19 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
+ * Listening lifecycle policy controlling when microphone capture ends.
+ * - [FLOW]: User-controlled continuous listening (pause 1-10s+; only Done/Cancel stops).
+ * - [NATURAL]: Adaptive conversational end-of-turn detection respecting natural pauses.
+ * - [PRECISION]: Push-to-talk hold-to-record (release finalizes; cancel discards).
+ */
+@Serializable
+enum class ListeningPolicy(val label: String) {
+    FLOW("Flow (Continuous)"),
+    NATURAL("Natural (Adaptive)"),
+    PRECISION("Precision (Hold)")
+}
+
+/**
  * User-configurable speech recognition routing policy.
  */
 @Serializable
@@ -448,7 +461,8 @@ data class SpeechRecognitionOptions(
     val unloadModelAfterResult: Boolean = false,
     val enableNoiseSuppressor: Boolean = true,
     val enableNeuralNoiseSuppression: Boolean = true,
-    val enableIntelligentSpeechRouting: Boolean = true
+    val enableIntelligentSpeechRouting: Boolean = true,
+    val listeningPolicy: ListeningPolicy = ListeningPolicy.NATURAL
 ) {
     companion object {
         const val DEFAULT_CLOUD_ENDPOINT = "https://api.openai.com/v1/audio/transcriptions"

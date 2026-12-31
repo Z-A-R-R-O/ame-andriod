@@ -355,6 +355,7 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/test/java/com/opendroid/ai/core/voice/MicSafetyM1Test.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/SpeechSafetyM1Test.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/TurnLifecycleM1Test.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/SonicRebuildM2Test.kt",
     }
 )
 
