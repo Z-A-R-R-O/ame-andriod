@@ -80,6 +80,7 @@ class TextToSpeechEngine(
 
     private val streamLock = Any()
     private var activeStream: ActiveStreamTurn? = null
+    private val androidUtteranceGenerations = mutableMapOf<String, Long>()
     @Volatile
     private var playbackStartedListener: ((utteranceId: String, backendLabel: String) -> Unit)? = null
     @Volatile
@@ -99,23 +100,41 @@ class TextToSpeechEngine(
         failureListener = listener
     }
 
-    private fun notifyPlaybackStarted(utteranceId: String, backendLabel: String) {
+    private fun notifyPlaybackStarted(
+        utteranceId: String,
+        backendLabel: String,
+        expectedGeneration: Long = generation.get()
+    ) {
         mainHandler.post {
-            playbackStartedListener?.invoke(utteranceId, backendLabel)
+            if (generation.get() == expectedGeneration) {
+                playbackStartedListener?.invoke(utteranceId, backendLabel)
+            }
         }
     }
 
-    private fun notifyClausePlaybackStarted(utteranceId: String, clauseText: String) {
+    private fun notifyClausePlaybackStarted(
+        utteranceId: String,
+        clauseText: String,
+        expectedGeneration: Long = generation.get()
+    ) {
         val clean = clauseText.trim()
         if (clean.isEmpty()) return
         mainHandler.post {
-            clausePlaybackListener?.invoke(utteranceId, clean)
+            if (generation.get() == expectedGeneration) {
+                clausePlaybackListener?.invoke(utteranceId, clean)
+            }
         }
     }
 
-    private fun notifyFailure(utteranceId: String, reason: String) {
+    private fun notifyFailure(
+        utteranceId: String,
+        reason: String,
+        expectedGeneration: Long = generation.get()
+    ) {
         mainHandler.post {
-            failureListener?.invoke(utteranceId, reason)
+            if (generation.get() == expectedGeneration) {
+                failureListener?.invoke(utteranceId, reason)
+            }
         }
     }
     @Volatile
@@ -175,30 +194,43 @@ class TextToSpeechEngine(
                         override fun onStart(utteranceId: String?) {
                             val startedId = utteranceId.orEmpty()
                             if (startedId.isNotBlank()) {
-                                val (resolvedId, clauseText) = synchronized(streamLock) {
+                                val (resolvedId, clauseText, expectedGen) = synchronized(streamLock) {
+                                    val gen = androidUtteranceGenerations[startedId]
                                     val t = activeStream?.takeIf { startedId in it.pendingAndroidClauseIds }
                                     if (t != null) {
-                                        t.utteranceId to t.clauseTextByAndroidClauseId[startedId]
+                                        Triple(t.utteranceId, t.clauseTextByAndroidClauseId[startedId], gen ?: t.speechGeneration)
                                     } else {
-                                        startedId to null
+                                        Triple(startedId, null, gen)
                                     }
                                 }
-                                mainHandler.post {
-                                    notifyPlaybackStarted(resolvedId, "Android TTS")
-                                    clauseText?.let { notifyClausePlaybackStarted(resolvedId, it) }
-                                }
+                                if (expectedGen == null || generation.get() != expectedGen) return
+                                notifyPlaybackStarted(resolvedId, "Android TTS", expectedGen)
+                                clauseText?.let { notifyClausePlaybackStarted(resolvedId, it, expectedGen) }
                             }
                         }
                         override fun onDone(utteranceId: String?) {
+                            val doneId = utteranceId.orEmpty()
+                            val expectedGen = synchronized(streamLock) { androidUtteranceGenerations[doneId] }
                             mainHandler.post {
-                                handleAndroidUtteranceDone(utteranceId.orEmpty())
+                                handleAndroidUtteranceDone(doneId, expectedGen)
+                            }
+                        }
+
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            val stoppedId = utteranceId.orEmpty()
+                            if (stoppedId.isNotBlank()) {
+                                synchronized(streamLock) {
+                                    androidUtteranceGenerations.remove(stoppedId)
+                                }
                             }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
+                            val errId = utteranceId.orEmpty()
+                            val expectedGen = synchronized(streamLock) { androidUtteranceGenerations[errId] }
                             mainHandler.post {
-                                handleAndroidUtteranceDone(utteranceId.orEmpty())
+                                handleAndroidUtteranceDone(errId, expectedGen)
                             }
                         }
                     })
@@ -301,8 +333,13 @@ class TextToSpeechEngine(
         )
 
     override fun beginSpeechStream(utteranceId: String): Boolean {
-        val gen = generation.get()
+        val gen = generation.incrementAndGet()
+        inFlightCall?.cancel()
+        kokoroTts?.stop()
+        tts?.stop()
+        synchronized(playerLock) { releasePlayerLocked() }
         synchronized(streamLock) {
+            androidUtteranceGenerations.clear()
             activeStream?.kokoroSession?.abort()
             activeStream = ActiveStreamTurn(
                 utteranceId = utteranceId,
@@ -605,7 +642,6 @@ class TextToSpeechEngine(
             }
         }
         if (turn == null) {
-            mainHandler.post { onCompletionListener?.invoke(utteranceId) }
             return
         }
 
@@ -720,29 +756,46 @@ class TextToSpeechEngine(
                     engine.setSpeechRate(config.ttsSpeechRate.coerceIn(0.6f, 1.8f))
                     engine.setPitch(config.ttsSpeechPitch.coerceIn(0.6f, 1.6f))
                 }
-                val result = tts?.speak(clause, TextToSpeech.QUEUE_ADD, null, clauseUtteranceId)
-                if (result != TextToSpeech.SUCCESS && generation.get() == speechGeneration) {
-                    handleAndroidUtteranceDone(clauseUtteranceId)
+                val result = synchronized(streamLock) {
+                    if (generation.get() != speechGeneration) return@synchronized TextToSpeech.ERROR
+                    androidUtteranceGenerations[clauseUtteranceId] = speechGeneration
+                    tts?.speak(clause, TextToSpeech.QUEUE_ADD, null, clauseUtteranceId)
+                }
+                if (result != TextToSpeech.SUCCESS) {
+                    synchronized(streamLock) { androidUtteranceGenerations.remove(clauseUtteranceId) }
+                    if (generation.get() == speechGeneration) {
+                        handleAndroidUtteranceDone(clauseUtteranceId, speechGeneration)
+                    }
                     false
                 } else {
-                    result == TextToSpeech.SUCCESS
+                    true
                 }
             }
         }
         return false
     }
 
-    private fun handleAndroidUtteranceDone(completedId: String) {
+    private fun handleAndroidUtteranceDone(completedId: String, expectedGeneration: Long? = null) {
         if (completedId.isBlank()) return
         var streamCompleteId: String? = null
         synchronized(streamLock) {
+            val recordedGen = androidUtteranceGenerations.remove(completedId)
+            val callbackGen = expectedGeneration ?: recordedGen
+            if (callbackGen != null && generation.get() != callbackGen) {
+                return
+            }
             val turn = activeStream
             if (turn != null && turn.pendingAndroidClauseIds.remove(completedId)) {
+                if (generation.get() != turn.speechGeneration) {
+                    return
+                }
                 if (turn.finishedRequested && turn.pendingAndroidClauseIds.isEmpty() && !turn.useKokoro && !turn.useOmniVoice) {
                     streamCompleteId = turn.utteranceId
                     activeStream = null
                 }
                 if (streamCompleteId == null) return
+            } else if (callbackGen == null) {
+                return
             }
         }
         onCompletionListener?.invoke(streamCompleteId ?: completedId)
@@ -1002,12 +1055,19 @@ class TextToSpeechEngine(
                             }
                         }
                     }
-                    val result = tts?.speak(preparedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    val result = synchronized(streamLock) {
+                        if (generation.get() != speechGeneration) return@synchronized TextToSpeech.ERROR
+                        androidUtteranceGenerations[utteranceId] = speechGeneration
+                        tts?.speak(preparedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    }
                     if (result == TextToSpeech.SUCCESS) {
-                        notifyPlaybackStarted(utteranceId, "Android TTS Fallback")
-                    } else if (generation.get() == speechGeneration) {
-                        notifyFailure(utteranceId, "Android TTS failed (code=$result)")
-                        onCompletionListener?.invoke(utteranceId)
+                        notifyPlaybackStarted(utteranceId, "Android TTS Fallback", speechGeneration)
+                    } else {
+                        synchronized(streamLock) { androidUtteranceGenerations.remove(utteranceId) }
+                        if (generation.get() == speechGeneration) {
+                            notifyFailure(utteranceId, "Android TTS failed (code=$result)", speechGeneration)
+                            onCompletionListener?.invoke(utteranceId)
+                        }
                     }
                 }
             } else if (generation.get() == speechGeneration) {
@@ -1083,17 +1143,13 @@ class TextToSpeechEngine(
                     try {
                         player.setDataSource(clip.absolutePath)
                         player.prepare()
-                        player.setOnCompletionListener { finishClip(player, utteranceId) }
+                        player.setOnCompletionListener { finishClip(player, utteranceId, speechGeneration) }
                         player.setOnErrorListener { _, _, _ ->
-                            finishClip(player, utteranceId)
+                            finishClip(player, utteranceId, speechGeneration)
                             true
                         }
                         player.start()
-                        mainHandler.post {
-                            if (generation.get() == speechGeneration) {
-                                notifyPlaybackStarted(utteranceId, "ElevenLabs")
-                            }
-                        }
+                        notifyPlaybackStarted(utteranceId, "ElevenLabs", speechGeneration)
                     } catch (e: Exception) {
                         releasePlayerLocked()
                         throw e
@@ -1106,20 +1162,26 @@ class TextToSpeechEngine(
         }
     }
 
-    private fun finishClip(player: MediaPlayer, utteranceId: String) {
+    private fun finishClip(player: MediaPlayer, utteranceId: String, speechGeneration: Long) {
         synchronized(playerLock) {
             if (mediaPlayer === player) releasePlayerLocked()
         }
         mainHandler.post {
-            onCompletionListener?.invoke(utteranceId)
+            if (generation.get() == speechGeneration) {
+                onCompletionListener?.invoke(utteranceId)
+            }
         }
     }
 
     private fun releasePlayerLocked() {
-        mediaPlayer?.release()
+        val player = mediaPlayer
         mediaPlayer = null
-        currentClip?.delete()
+        val clip = currentClip
         currentClip = null
+        if (player != null) {
+            runCatching { player.release() }
+        }
+        clip?.delete()
     }
 
     private fun deleteCachedClips() {
@@ -1180,6 +1242,7 @@ class TextToSpeechEngine(
         inFlightCall?.cancel()
         scope.coroutineContext.cancelChildren()
         synchronized(streamLock) {
+            androidUtteranceGenerations.clear()
             activeStream?.kokoroSession?.abort()
             activeStream = null
         }
@@ -1193,6 +1256,7 @@ class TextToSpeechEngine(
         inFlightCall?.cancel()
         scope.cancel()
         synchronized(streamLock) {
+            androidUtteranceGenerations.clear()
             activeStream?.kokoroSession?.abort()
             activeStream = null
         }

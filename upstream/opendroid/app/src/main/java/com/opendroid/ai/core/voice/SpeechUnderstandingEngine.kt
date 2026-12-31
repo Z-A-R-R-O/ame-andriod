@@ -69,10 +69,11 @@ data class SpeechUnderstandingResult(
 class SpeechUnderstandingEngine @Inject constructor() {
 
     fun understand(input: SpeechUnderstandingInput): SpeechUnderstandingResult {
-        val original = input.rawTranscript.trim()
+        val rawOriginal = input.rawTranscript
+        val original = rawOriginal.trim()
         if (original.isEmpty()) {
             return SpeechUnderstandingResult(
-                originalTranscript = "",
+                originalTranscript = rawOriginal,
                 normalizedTranscript = "",
                 inferredIntent = UtteranceIntent.UNCLEAR,
                 needsClarification = true,
@@ -220,7 +221,7 @@ class SpeechUnderstandingEngine @Inject constructor() {
         )
 
         return SpeechUnderstandingResult(
-            originalTranscript = original,
+            originalTranscript = rawOriginal,
             normalizedTranscript = working,
             inferredIntent = intent,
             ambiguousEntities = ambiguous,
@@ -492,6 +493,9 @@ class SpeechUnderstandingEngine @Inject constructor() {
                 confidence?.level == AsrConfidenceLevel.LOW
             ) {
                 return "Competing recognitions: \"$normalized\" vs \"$alternative\""
+            }
+            if (confidence?.level == AsrConfidenceLevel.LOW && intent == UtteranceIntent.DEVICE_ACTION) {
+                return "Low acoustic/ASR agreement for device action (${confidence.details})"
             }
             if (ambiguousEntities.isNotEmpty() && normalized.split(Regex("""\s+""")).size <= 3) {
                 return "Potentially ambiguous name: ${ambiguousEntities.joinToString(", ")}"

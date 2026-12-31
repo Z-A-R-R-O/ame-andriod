@@ -45,6 +45,12 @@ class IntentClassifier @Inject constructor(
             return false
         }
 
+        // Negated single-command utterances and dictation/quoted prefixes must never
+        // force the device action route.
+        if (isDictationOrQuotedUtterance(lower) || isNegatedCommand(lower)) {
+            return false
+        }
+
         val forcedActionPatterns = listOf(
             "weather", "search", "search for", "google", "look up", "find",
             "call", "dial", "ring",
@@ -310,5 +316,43 @@ class IntentClassifier @Inject constructor(
         private val CONVERSATIONAL_MEMORY_REGEX = Regex(
             """^\s*(?:(?:hey|hi|ameila|ame|amy)[,\s]+)*(?:please\s+)?remember\s+(?:that\s+|my\s+|i\s+|we\s+|our\s+|this\s*:\s*|[a-z0-9_'"]+\s+(?:is|are|was|will)\b)"""
         )
+
+        private val NEGATED_LEADING_COMMAND_REGEX = Regex(
+            """^\s*(?:(?:no|nope|nah|wait|actually|please|hey|hi|ameila|ame|amy)[,.\s]+)*(?:don['’]?t|do\s+not|dont|never|cancel(?:\s+opening|\s+launching|\s+sending|\s+calling)?|stop(?:\s+opening|\s+launching|\s+sending|\s+calling)?|i\s+didn['’]?t\s+(?:say|mean(?:\s+to)?))\b"""
+        )
+
+        private val NEGATED_TANGLISH_SUFFIX_REGEX = Regex(
+            """\b(?:panna\s+vendaa?m|pannaa?dha|vendaa?m|vendam)[.!?]*$"""
+        )
+
+        private val DICTATION_OR_QUOTE_PREFIX_REGEX = Regex(
+            """^\s*(?:dictate|quote|transcribe|note\s*:|text\s*:|say\s*:)\b"""
+        )
+
+        /**
+         * Returns true when the utterance is a negated single command (e.g. "don't open WhatsApp",
+         * "never call Rahul", "WhatsApp open panna vendam") so it does not force device execution.
+         */
+        fun isNegatedCommand(lowercaseQuery: String): Boolean {
+            val q = lowercaseQuery.trim()
+            if (q.isEmpty()) return false
+            val hasLeadingNegation = NEGATED_LEADING_COMMAND_REGEX.containsMatchIn(q)
+            val hasTrailingTanglishNegation = NEGATED_TANGLISH_SUFFIX_REGEX.containsMatchIn(q)
+            if (!hasLeadingNegation && !hasTrailingTanglishNegation) return false
+            // Preserve compound instructions that contain a later non-negated action clause.
+            if (q.contains(" and then ") || q.contains(" then ")) return false
+            return true
+        }
+
+        /**
+         * Returns true for explicit dictation or quoted utterances that may embed action keywords.
+         */
+        fun isDictationOrQuotedUtterance(lowercaseQuery: String): Boolean {
+            val q = lowercaseQuery.trim()
+            if (q.isEmpty()) return false
+            return DICTATION_OR_QUOTE_PREFIX_REGEX.containsMatchIn(q) ||
+                (q.startsWith("\"") && q.endsWith("\"")) ||
+                (q.startsWith("“") && q.endsWith("”"))
+        }
     }
 }

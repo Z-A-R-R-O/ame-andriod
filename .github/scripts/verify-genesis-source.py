@@ -351,6 +351,10 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         "app/src/main/java/com/opendroid/ai/core/voice/WhisperCppDecoder.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/SonicUltraEndpointAndModelTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/SonicUltraS24QualificationTest.kt",
+        # AME M1 daily-use reliability & safety tests
+        "app/src/test/java/com/opendroid/ai/core/voice/MicSafetyM1Test.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/SpeechSafetyM1Test.kt",
+        "app/src/test/java/com/opendroid/ai/core/voice/TurnLifecycleM1Test.kt",
     }
 )
 

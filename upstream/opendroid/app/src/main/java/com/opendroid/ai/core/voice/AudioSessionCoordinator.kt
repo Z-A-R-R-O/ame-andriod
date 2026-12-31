@@ -51,7 +51,9 @@ class AudioSessionCoordinator(
                 action()
             }, "AmeContinuousDelay").apply { isDaemon = true }.start()
         }
-    }
+    },
+    private val speechTurnTimeoutMs: Long = DEFAULT_SPEECH_TURN_TIMEOUT_MS,
+    private val ttsTurnTimeoutMs: Long = DEFAULT_TTS_TURN_TIMEOUT_MS
 ) {
 
     private sealed class PostSpeechAction {
@@ -136,8 +138,12 @@ class AudioSessionCoordinator(
     private var aoraExternalMetrics: AoraEnergyMetrics? = null
 
     private var currentPriority = AudioPriority.IDLE
+    private var sessionEpoch = 0L
+    private var activeTurnId: String? = null
+    private var activeDeadlineToken = 0L
     private var speechSessionToken = 0L
     private var wakeSessionToken = 0L
+    private var wakeSessionEpoch = 0L
     private var activeSpeechCallbacksSessionId = 0L
     private var pendingVoiceQueryResult: ((String) -> Unit)? = null
     private var pendingVoiceQueryError: ((String) -> Unit)? = null
@@ -146,6 +152,8 @@ class AudioSessionCoordinator(
     private var activeApprovalResult: ((String, String) -> Unit)? = null
 
     private var activeTtsUtteranceId: String? = null
+    private var activeTtsEpoch: Long = 0L
+    private var activeTtsTurnId: String? = null
     private var activePlaybackMessageId: String? = null
     private var audioRouteMonitorStarted = false
     private var ttsPlaybackActive = false
@@ -178,10 +186,12 @@ class AudioSessionCoordinator(
         }
         ttsEngine.setPlaybackStartedListener { utteranceId, backendLabel ->
             runSerialized {
-                if (utteranceId == activeTtsUtteranceId && ttsPlaybackActive) {
-                    val liveVoiceId = lovqController?.beginLiveVoice(activeLovqSpeechEmotion)
-                    activeLovqVoiceSessionId = liveVoiceId
-                    LovqOutputEnvelopeBridge.listener = { posMs, rms ->
+                if (!isActiveTtsCallbackLocked(utteranceId)) return@runSerialized
+                val liveVoiceId = lovqController?.beginLiveVoice(activeLovqSpeechEmotion)
+                activeLovqVoiceSessionId = liveVoiceId
+                val callbackEpoch = activeTtsEpoch
+                LovqOutputEnvelopeBridge.listener = { posMs, rms ->
+                    if (sessionEpoch == callbackEpoch) {
                         _playbackRmsLevel.value = rms
                         if (liveVoiceId != null) {
                             lovqController?.updateLiveVoice(
@@ -192,41 +202,43 @@ class AudioSessionCoordinator(
                             )
                         }
                     }
-                    _playbackStatus.value = VoicePlaybackStatus(
-                        stage = VoicePlaybackStage.SPEAKING,
-                        activeUtteranceId = utteranceId,
-                        activeMessageId = activePlaybackMessageId,
-                        backendLabel = backendLabel,
-                        failureReason = null,
-                        lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId,
-                        activeClauseText = _playbackStatus.value.activeClauseText,
-                        completedSpokenCharCount = _playbackStatus.value.completedSpokenCharCount
-                    )
                 }
+                _playbackStatus.value = VoicePlaybackStatus(
+                    stage = VoicePlaybackStage.SPEAKING,
+                    activeUtteranceId = utteranceId,
+                    activeMessageId = activePlaybackMessageId,
+                    backendLabel = backendLabel,
+                    failureReason = null,
+                    lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId,
+                    activeClauseText = _playbackStatus.value.activeClauseText,
+                    completedSpokenCharCount = _playbackStatus.value.completedSpokenCharCount,
+                    turnId = activeTtsTurnId,
+                    sessionEpoch = activeTtsEpoch
+                )
             }
         }
         ttsEngine.setClausePlaybackListener { utteranceId, clauseText ->
             runSerialized {
-                if (utteranceId == activeTtsUtteranceId && ttsPlaybackActive) {
-                    val prev = _playbackStatus.value
-                    _playbackStatus.value = prev.copy(
-                        activeClauseText = clauseText,
-                        completedSpokenCharCount = prev.completedSpokenCharCount + clauseText.length + 1
-                    )
-                }
+                if (!isActiveTtsCallbackLocked(utteranceId)) return@runSerialized
+                val prev = _playbackStatus.value
+                _playbackStatus.value = prev.copy(
+                    activeClauseText = clauseText,
+                    completedSpokenCharCount = prev.completedSpokenCharCount + clauseText.length + 1
+                )
             }
         }
         ttsEngine.setFailureListener { utteranceId, reason ->
             runSerialized {
-                if (utteranceId == activeTtsUtteranceId) {
-                    _playbackStatus.value = VoicePlaybackStatus(
-                        stage = VoicePlaybackStage.FAILED,
-                        activeUtteranceId = utteranceId,
-                        activeMessageId = activePlaybackMessageId,
-                        backendLabel = "",
-                        failureReason = reason
-                    )
-                }
+                if (!isActiveTtsCallbackLocked(utteranceId)) return@runSerialized
+                _playbackStatus.value = VoicePlaybackStatus(
+                    stage = VoicePlaybackStage.FAILED,
+                    activeUtteranceId = utteranceId,
+                    activeMessageId = activePlaybackMessageId,
+                    backendLabel = "",
+                    failureReason = reason,
+                    turnId = activeTtsTurnId,
+                    sessionEpoch = activeTtsEpoch
+                )
             }
         }
     }
@@ -853,7 +865,7 @@ class AudioSessionCoordinator(
     }
 
     fun enqueueSpeechClause(utteranceId: String, clauseText: String) = runSerialized {
-        if (emergencyStopped || utteranceId.isBlank() || utteranceId != activeTtsUtteranceId || !ttsPlaybackActive) {
+        if (emergencyStopped || !isActiveTtsCallbackLocked(utteranceId)) {
             return@runSerialized
         }
         activeLovqTextHint = clauseText
@@ -861,7 +873,7 @@ class AudioSessionCoordinator(
     }
 
     fun finishSpeechStream(utteranceId: String) = runSerialized {
-        if (utteranceId.isBlank() || utteranceId != activeTtsUtteranceId) {
+        if (!isActiveTtsCallbackLocked(utteranceId)) {
             return@runSerialized
         }
         ttsEngine.finishSpeechStream(utteranceId)
@@ -921,36 +933,46 @@ class AudioSessionCoordinator(
         runCatching { ttsEngine.stop() }
         runSerialized {
             val stopT0 = System.nanoTime()
-        approvalListenGate.disarm()
-        postSpeechAction = null
-        continuousConversationArmed = false
-        continuousTurnToken += 1L
-        if (!ttsPlaybackActive && _state.value != AudioSessionState.SPEAKING) {
-            ttsEngine.stop()
-            ttsResourcesReleased = true
+            approvalListenGate.disarm()
+            postSpeechAction = null
+            continuousConversationArmed = false
+            continuousTurnToken += 1L
+            activeDeadlineToken += 1L
+            if (!ttsPlaybackActive && _state.value != AudioSessionState.SPEAKING) {
+                sessionEpoch += 1L
+                activeTtsUtteranceId = null
+                activeTtsEpoch = 0L
+                activeTtsTurnId = null
+                activeTurnId = null
+                ttsEngine.stop()
+                ttsResourcesReleased = true
+                publishSnapshotLocked()
+                pipelineTracer?.recordCancellationMs(((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L))
+                return@runSerialized
+            }
+            val stoppedMsgId = activePlaybackMessageId
+            sessionEpoch += 1L
+            activeTurnId = null
+            stopTtsInternalLocked()
+            if (_playbackStatus.value.stage != VoicePlaybackStage.FAILED) {
+                _playbackStatus.value = VoicePlaybackStatus(
+                    lastSpokenMessageId = stoppedMsgId ?: _playbackStatus.value.lastSpokenMessageId,
+                    sessionEpoch = sessionEpoch
+                )
+            }
+            activePlaybackMessageId = null
+            if (_state.value == AudioSessionState.SPEAKING) {
+                transitionToLocked(
+                    target = AudioSessionState.INTERRUPTED,
+                    reason = "tts_stopped",
+                    logicalOwner = LogicalAudioOwner.NONE,
+                    micOwner = MicOwner.NONE,
+                    listeningMode = null,
+                    priority = AudioPriority.IDLE
+                )
+            }
+            settleIdleOrStandbyLocked("tts_stopped_settled")
             pipelineTracer?.recordCancellationMs(((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L))
-            return@runSerialized
-        }
-        stopTtsInternalLocked()
-        val stoppedMsgId = activePlaybackMessageId
-        if (_playbackStatus.value.stage != VoicePlaybackStage.FAILED) {
-            _playbackStatus.value = VoicePlaybackStatus(
-                lastSpokenMessageId = stoppedMsgId ?: _playbackStatus.value.lastSpokenMessageId
-            )
-        }
-        activePlaybackMessageId = null
-        if (_state.value == AudioSessionState.SPEAKING) {
-            transitionToLocked(
-                target = AudioSessionState.INTERRUPTED,
-                reason = "tts_stopped",
-                logicalOwner = LogicalAudioOwner.NONE,
-                micOwner = MicOwner.NONE,
-                listeningMode = null,
-                priority = AudioPriority.IDLE
-            )
-        }
-        settleIdleOrStandbyLocked("tts_stopped_settled")
-        pipelineTracer?.recordCancellationMs(((System.nanoTime() - stopT0) / 1_000_000L).coerceAtLeast(0L))
         }
     }
 
@@ -1082,8 +1104,16 @@ class AudioSessionCoordinator(
      * audio resources are already released ([resourcesReleased]). Wake standby never resumes
      * until both playback finishes and resource release is confirmed.
      */
-    fun onTtsPlaybackFinished(utteranceId: String, resourcesReleased: Boolean = true) = runSerialized {
-        if (utteranceId.isBlank() || utteranceId != activeTtsUtteranceId) {
+    fun onTtsPlaybackFinished(
+        utteranceId: String,
+        resourcesReleased: Boolean = true,
+        expectedEpoch: Long? = null
+    ) = runSerialized {
+        if (utteranceId.isBlank() ||
+            utteranceId != activeTtsUtteranceId ||
+            activeTtsEpoch != sessionEpoch ||
+            (expectedEpoch != null && expectedEpoch != activeTtsEpoch)
+        ) {
             // Stale or stopped utterance completion must be dropped cleanly.
             return@runSerialized
         }
@@ -1100,8 +1130,17 @@ class AudioSessionCoordinator(
      * Confirms audio sink/player resources from [utteranceId] have been released so standby
      * wake listening or post-speech capture may proceed safely.
      */
-    fun confirmTtsResourcesReleased(utteranceId: String) = runSerialized {
-        if (utteranceId.isBlank() || utteranceId != activeTtsUtteranceId) return@runSerialized
+    fun confirmTtsResourcesReleased(
+        utteranceId: String,
+        expectedEpoch: Long? = null
+    ) = runSerialized {
+        if (utteranceId.isBlank() ||
+            utteranceId != activeTtsUtteranceId ||
+            activeTtsEpoch != sessionEpoch ||
+            (expectedEpoch != null && expectedEpoch != activeTtsEpoch)
+        ) {
+            return@runSerialized
+        }
         ttsResourcesReleased = true
         if (!ttsPlaybackActive) {
             completeSpeechTurnLocked(utteranceId)
@@ -1332,7 +1371,7 @@ class AudioSessionCoordinator(
             )
         ) {
             stopWakeEngineLocked()
-            stopTtsInternalLocked(skipEngineStop = ttsAlreadyPreStopped)
+            stopTtsInternalLocked(abandonFocus = false, skipEngineStop = ttsAlreadyPreStopped)
             speechSessionToken += 1L
             speechEngine.cancel()
             transitionToLocked(
@@ -1345,7 +1384,7 @@ class AudioSessionCoordinator(
             )
         } else {
             stopWakeEngineLocked()
-            stopTtsInternalLocked(skipEngineStop = ttsAlreadyPreStopped)
+            stopTtsInternalLocked(abandonFocus = false, skipEngineStop = ttsAlreadyPreStopped)
         }
 
         clearLastErrorLocked()
@@ -1356,11 +1395,37 @@ class AudioSessionCoordinator(
         }
         speechSessionToken += 1L
         val sessionId = speechSessionToken
+        val turnEpoch = mintTurnLocked("speech_${mode.name.lowercase()}")
+        val turnId = activeTurnId
         activeSpeechCallbacksSessionId = sessionId
         pendingVoiceQueryResult = onResult
         pendingVoiceQueryError = onError
         activeApprovalPlanId = approvalPlanId
         activeApprovalDeadlineMs = approvalDeadlineMs
+
+        val effectiveTimeoutMs = when {
+            mode == ListeningMode.APPROVAL_LISTEN && approvalDeadlineMs > 0L ->
+                (approvalDeadlineMs - clockMs()).coerceAtLeast(1L)
+            speechTurnTimeoutMs > 0L -> speechTurnTimeoutMs
+            else -> 0L
+        }
+        if (effectiveTimeoutMs > 0L) {
+            scheduleTurnDeadlineLocked(
+                expectedEpoch = turnEpoch,
+                timeoutMs = effectiveTimeoutMs,
+                reason = "speech_turn_deadline_${mode.name.lowercase()}",
+                onTimeout = {
+                    val timeoutMessage = if (mode == ListeningMode.APPROVAL_LISTEN) {
+                        "Approval listening timed out"
+                    } else {
+                        "Speech session timed out"
+                    }
+                    cancelActiveSpeechSessionLocked(reason = "speech_deadline_expired", keepPartial = false)
+                    recordErrorTransitionLocked("speech_deadline_expired", timeoutMessage)
+                    onError(timeoutMessage)
+                }
+            )
+        }
 
         transitionToLocked(
             target = AudioSessionState.LISTENING,
@@ -1376,7 +1441,7 @@ class AudioSessionCoordinator(
         speechEngine.startListening(
             onPartialResult = { partial ->
                 runSerialized {
-                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (sessionId != speechSessionToken || turnEpoch != sessionEpoch) return@runSerialized
                     if (_state.value != AudioSessionState.LISTENING &&
                         _state.value != AudioSessionState.TRANSCRIBING
                     ) {
@@ -1388,7 +1453,7 @@ class AudioSessionCoordinator(
             },
             onEndOfSpeech = {
                 runSerialized {
-                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (sessionId != speechSessionToken || turnEpoch != sessionEpoch) return@runSerialized
                     if (_state.value == AudioSessionState.LISTENING) {
                         pipelineTracer?.markSpeechEndpoint()
                         transitionToLocked(
@@ -1405,11 +1470,18 @@ class AudioSessionCoordinator(
             },
             onResult = { transcript ->
                 runSerialized {
-                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (sessionId != speechSessionToken || turnEpoch != sessionEpoch) return@runSerialized
                     if (_state.value !in setOf(AudioSessionState.LISTENING, AudioSessionState.TRANSCRIBING)) {
                         return@runSerialized
                     }
+                    if (mode == ListeningMode.APPROVAL_LISTEN && approvalDeadlineMs > 0L && clockMs() > approvalDeadlineMs) {
+                        cancelActiveSpeechSessionLocked(reason = "approval_deadline_expired_on_result", keepPartial = false)
+                        settleIdleOrStandbyLocked("approval_deadline_expired_settled")
+                        onError("Approval listening timed out")
+                        return@runSerialized
+                    }
                     pipelineTracer?.markFinalTranscript()
+                    activeDeadlineToken += 1L
                     speechSessionToken += 1L
                     audioFocusController.abandonFocus()
                     lastAudioFocusStatus = AudioFocusStatus.NONE
@@ -1418,7 +1490,8 @@ class AudioSessionCoordinator(
             },
             onError = { err ->
                 runSerialized {
-                    if (sessionId != speechSessionToken) return@runSerialized
+                    if (sessionId != speechSessionToken || turnEpoch != sessionEpoch) return@runSerialized
+                    activeDeadlineToken += 1L
                     speechSessionToken += 1L
                     audioFocusController.abandonFocus()
                     lastAudioFocusStatus = AudioFocusStatus.NONE
@@ -1492,7 +1565,10 @@ class AudioSessionCoordinator(
                 lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
             )
         }
+        val ttsEpoch = mintTurnLocked("tts")
         activeTtsUtteranceId = utteranceId
+        activeTtsEpoch = ttsEpoch
+        activeTtsTurnId = activeTurnId
         activePlaybackMessageId = messageId
         activeLovqTextHint = text
         ttsPlaybackActive = true
@@ -1503,8 +1579,41 @@ class AudioSessionCoordinator(
             activeUtteranceId = utteranceId,
             activeMessageId = messageId,
             backendLabel = "",
-            failureReason = null
+            failureReason = null,
+            turnId = activeTtsTurnId,
+            sessionEpoch = ttsEpoch
         )
+        if (ttsTurnTimeoutMs > 0L) {
+            scheduleTurnDeadlineLocked(
+                expectedEpoch = ttsEpoch,
+                timeoutMs = ttsTurnTimeoutMs,
+                reason = "tts_turn_deadline",
+                onTimeout = {
+                    val timedOutMsgId = activePlaybackMessageId
+                    stopTtsInternalLocked()
+                    activePlaybackMessageId = null
+                    _playbackStatus.value = VoicePlaybackStatus(
+                        stage = VoicePlaybackStage.FAILED,
+                        activeMessageId = timedOutMsgId,
+                        failureReason = "Speech playback timed out",
+                        lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId,
+                        turnId = activeTurnId,
+                        sessionEpoch = sessionEpoch
+                    )
+                    if (_state.value == AudioSessionState.SPEAKING) {
+                        transitionToLocked(
+                            target = AudioSessionState.INTERRUPTED,
+                            reason = "tts_deadline_expired",
+                            logicalOwner = LogicalAudioOwner.NONE,
+                            micOwner = MicOwner.NONE,
+                            listeningMode = null,
+                            priority = AudioPriority.IDLE
+                        )
+                    }
+                    settleIdleOrStandbyLocked("tts_deadline_settled")
+                }
+            )
+        }
 
         wakeWordEngine.setSelfOutputPlaybackActive(true)
         transitionToLocked(
@@ -1562,7 +1671,10 @@ class AudioSessionCoordinator(
                 lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId
             )
         }
+        val ttsEpoch = mintTurnLocked("tts_stream")
         activeTtsUtteranceId = utteranceId
+        activeTtsEpoch = ttsEpoch
+        activeTtsTurnId = activeTurnId
         activePlaybackMessageId = messageId
         activeLovqTextHint = ""
         ttsPlaybackActive = true
@@ -1573,8 +1685,41 @@ class AudioSessionCoordinator(
             activeUtteranceId = utteranceId,
             activeMessageId = messageId,
             backendLabel = "",
-            failureReason = null
+            failureReason = null,
+            turnId = activeTtsTurnId,
+            sessionEpoch = ttsEpoch
         )
+        if (ttsTurnTimeoutMs > 0L) {
+            scheduleTurnDeadlineLocked(
+                expectedEpoch = ttsEpoch,
+                timeoutMs = ttsTurnTimeoutMs,
+                reason = "tts_stream_deadline",
+                onTimeout = {
+                    val timedOutMsgId = activePlaybackMessageId
+                    stopTtsInternalLocked()
+                    activePlaybackMessageId = null
+                    _playbackStatus.value = VoicePlaybackStatus(
+                        stage = VoicePlaybackStage.FAILED,
+                        activeMessageId = timedOutMsgId,
+                        failureReason = "Speech playback timed out",
+                        lastSpokenMessageId = _playbackStatus.value.lastSpokenMessageId,
+                        turnId = activeTurnId,
+                        sessionEpoch = sessionEpoch
+                    )
+                    if (_state.value == AudioSessionState.SPEAKING) {
+                        transitionToLocked(
+                            target = AudioSessionState.INTERRUPTED,
+                            reason = "tts_deadline_expired",
+                            logicalOwner = LogicalAudioOwner.NONE,
+                            micOwner = MicOwner.NONE,
+                            listeningMode = null,
+                            priority = AudioPriority.IDLE
+                        )
+                    }
+                    settleIdleOrStandbyLocked("tts_deadline_settled")
+                }
+            )
+        }
         wakeWordEngine.setSelfOutputPlaybackActive(true)
         transitionToLocked(
             target = AudioSessionState.SPEAKING,
@@ -1588,14 +1733,21 @@ class AudioSessionCoordinator(
     }
 
     private fun completeSpeechTurnLocked(utteranceId: String) {
+        activeDeadlineToken += 1L
         val next = postSpeechAction
         postSpeechAction = null
         val finishedMessageId = activePlaybackMessageId
+        val finishedTurnId = activeTtsTurnId
+        val finishedEpoch = activeTtsEpoch
         activeTtsUtteranceId = null
+        activeTtsEpoch = 0L
+        activeTtsTurnId = null
         activePlaybackMessageId = null
         if (_playbackStatus.value.stage != VoicePlaybackStage.FAILED) {
             _playbackStatus.value = VoicePlaybackStatus(
-                lastSpokenMessageId = finishedMessageId ?: _playbackStatus.value.lastSpokenMessageId
+                lastSpokenMessageId = finishedMessageId ?: _playbackStatus.value.lastSpokenMessageId,
+                turnId = finishedTurnId,
+                sessionEpoch = finishedEpoch
             )
         }
         audioFocusController.abandonFocus()
@@ -1753,8 +1905,8 @@ class AudioSessionCoordinator(
         }
     }
 
-    private fun handleWakeDetected(token: Long) = runSerialized {
-        if (token != wakeSessionToken) return@runSerialized
+    private fun handleWakeDetected(token: Long, expectedEpoch: Long) = runSerialized {
+        if (token != wakeSessionToken || expectedEpoch != wakeSessionEpoch) return@runSerialized
         if (_state.value != AudioSessionState.STANDBY ||
             _snapshot.value.micOwner != MicOwner.WAKE_WORD ||
             !micPermissionChecker.hasRecordAudioPermission() ||
@@ -1832,8 +1984,8 @@ class AudioSessionCoordinator(
         publishSnapshotLocked()
     }
 
-    private fun handleWakeFailure(token: Long, message: String) = runSerialized {
-        if (token != wakeSessionToken) return@runSerialized
+    private fun handleWakeFailure(token: Long, expectedEpoch: Long, message: String) = runSerialized {
+        if (token != wakeSessionToken || expectedEpoch != wakeSessionEpoch) return@runSerialized
         stopWakeEngineLocked()
         refreshMicPermissionLocked()
         recordErrorTransitionLocked("wake_provider_failure", message)
@@ -1867,6 +2019,8 @@ class AudioSessionCoordinator(
             }
             wakeSessionToken += 1L
             val token = wakeSessionToken
+            wakeSessionEpoch = sessionEpoch
+            val expectedWakeEpoch = wakeSessionEpoch
             transitionToLocked(
                 target = AudioSessionState.STANDBY,
                 reason = reason,
@@ -1877,8 +2031,8 @@ class AudioSessionCoordinator(
                 partialTranscript = ""
             )
             wakeWordEngine.startListening(
-                onWakeDetected = { handleWakeDetected(token) },
-                onFailure = { err -> handleWakeFailure(token, err) }
+                onWakeDetected = { handleWakeDetected(token, expectedWakeEpoch) },
+                onFailure = { err -> handleWakeFailure(token, expectedWakeEpoch, err) }
             )
         } else {
             stopWakeEngineLocked()
@@ -1970,11 +2124,16 @@ class AudioSessionCoordinator(
         abandonFocus: Boolean = true
     ) {
         emergencyStopped = preserveEmergencyStop
+        sessionEpoch += 1L
+        activeTurnId = null
+        activeDeadlineToken += 1L
         continuousConversationArmed = false
         continuousTurnToken += 1L
+        aoraEchoToken += 1L
         stopWakeEngineLocked()
         cancelActiveSpeechSessionLocked(reason = reason, keepPartial = false, abandonFocus = abandonFocus)
         stopTtsInternalLocked(abandonFocus = abandonFocus)
+        activePlaybackMessageId = null
         approvalListenGate.disarm()
         postSpeechAction = null
         if (abandonFocus) {
@@ -2019,6 +2178,9 @@ class AudioSessionCoordinator(
             AudioSessionState.LISTENING,
             AudioSessionState.TRANSCRIBING
         )
+        sessionEpoch += 1L
+        activeTurnId = null
+        activeDeadlineToken += 1L
         speechSessionToken += 1L
         activeSpeechCallbacksSessionId = 0L
         pendingVoiceQueryResult = null
@@ -2026,7 +2188,7 @@ class AudioSessionCoordinator(
         activeApprovalPlanId = null
         activeApprovalDeadlineMs = 0L
         activeApprovalResult = null
-        speechEngine.cancel()
+        runCatching { speechEngine.cancel() }
         if (abandonFocus) {
             audioFocusController.abandonFocus()
             lastAudioFocusStatus = AudioFocusStatus.NONE
@@ -2046,10 +2208,12 @@ class AudioSessionCoordinator(
 
     private fun stopWakeEngineLocked() {
         wakeSessionToken += 1L
-        wakeWordEngine.stopListening()
+        wakeSessionEpoch = -1L
+        runCatching { wakeWordEngine.stopListening() }
     }
 
     private fun stopTtsInternalLocked(abandonFocus: Boolean = true, skipEngineStop: Boolean = false) {
+        activeDeadlineToken += 1L
         ttsPausedForFocus = false
         ttsPausedUtteranceId = null
         ttsEngine.setTransientDucking(false)
@@ -2059,15 +2223,50 @@ class AudioSessionCoordinator(
         activeLovqVoiceSessionId = null
         activeLovqTextHint = ""
         activeTtsUtteranceId = null
+        activeTtsEpoch = 0L
+        activeTtsTurnId = null
         ttsPlaybackActive = false
         ttsResourcesReleased = true
         postSpeechAction = null
         wakeWordEngine.setSelfOutputPlaybackActive(false)
         if (!skipEngineStop) {
-            ttsEngine.stop()
+            runCatching { ttsEngine.stop() }
         }
         if (abandonFocus) {
             audioFocusController.abandonFocus()
+        }
+    }
+
+    private fun mintTurnLocked(prefix: String): Long {
+        sessionEpoch += 1L
+        activeDeadlineToken += 1L
+        activeTurnId = "${prefix}-${sessionEpoch}-${UUID.randomUUID().toString().take(8)}"
+        return sessionEpoch
+    }
+
+    private fun isActiveTtsCallbackLocked(utteranceId: String): Boolean =
+        utteranceId.isNotBlank() &&
+            utteranceId == activeTtsUtteranceId &&
+            ttsPlaybackActive &&
+            activeTtsEpoch == sessionEpoch
+
+    private fun scheduleTurnDeadlineLocked(
+        expectedEpoch: Long,
+        timeoutMs: Long,
+        reason: String,
+        onTimeout: () -> Unit
+    ) {
+        if (timeoutMs <= 0L) return
+        activeDeadlineToken += 1L
+        val token = activeDeadlineToken
+        val deadlineMs = clockMs() + timeoutMs
+        delayedTurnScheduler(timeoutMs) {
+            runSerialized {
+                if (token != activeDeadlineToken || expectedEpoch != sessionEpoch) return@runSerialized
+                if (clockMs() < deadlineMs) return@runSerialized
+                activeDeadlineToken += 1L
+                onTimeout()
+            }
         }
     }
 
@@ -2110,7 +2309,9 @@ class AudioSessionCoordinator(
                 to = target,
                 reason = reason,
                 sessionId = speechSessionToken,
-                timestampMs = clockMs()
+                timestampMs = clockMs(),
+                turnId = activeTurnId,
+                sessionEpoch = sessionEpoch
             )
             _transitionHistory.value = (_transitionHistory.value + edge).takeLast(MAX_TRANSITION_HISTORY)
         }
@@ -2134,6 +2335,8 @@ class AudioSessionCoordinator(
             micOwner = micOwner,
             listeningMode = listeningMode,
             activeSessionId = speechSessionToken,
+            activeTurnId = activeTurnId,
+            sessionEpoch = sessionEpoch,
             partialTranscript = partialTranscript,
             wakeOptInEnabled = wakeOptInEnabled,
             hasMicPermission = micPermissionChecker.hasRecordAudioPermission(),
@@ -2151,6 +2354,8 @@ class AudioSessionCoordinator(
     private fun publishSnapshotLocked() {
         val micGranted = runCatching { micPermissionChecker.hasRecordAudioPermission() }.getOrDefault(false)
         _snapshot.value = _snapshot.value.copy(
+            activeTurnId = activeTurnId,
+            sessionEpoch = sessionEpoch,
             wakeOptInEnabled = wakeOptInEnabled,
             hasMicPermission = micGranted,
             hasAudioFocus = lastAudioFocusStatus == AudioFocusStatus.GRANTED,
@@ -2291,6 +2496,8 @@ class AudioSessionCoordinator(
 
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
+        const val DEFAULT_SPEECH_TURN_TIMEOUT_MS = 45_000L
+        const val DEFAULT_TTS_TURN_TIMEOUT_MS = 120_000L
         const val DEFAULT_WAKE_GREETING = ""
         const val POST_TTS_ECHO_GUARD_MS = 240L
         private const val TRANSIENT_FOCUS_RESUME_WINDOW_MS = 15_000L

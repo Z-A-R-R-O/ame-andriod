@@ -35,7 +35,8 @@ data class FlowConfidenceEvidence(
     val ambiguousEntities: List<String> = emptyList(),
     val needsClarification: Boolean = false,
     val clarificationPromptEnglish: String? = null,
-    val usedDictionaryRecovery: Boolean = false
+    val usedDictionaryRecovery: Boolean = false,
+    val isFinal: Boolean = true
 )
 
 /**
@@ -74,7 +75,23 @@ object FlowUnderstandingAndLinguaEngine {
     )
 
     private val NEGATION_SUFFIX_OR_PHRASE = Regex(
-        """(?i)\b(?:panna\s+vendaa?m|pannaa?dha|vendaa?m|vendam|don't|do\s+not|dont|never\s+mind|not\s+(?:now|needed)|cancel\s+that|stop\s+it|no\s+need)\b"""
+        """(?i)\b(?:panna\s+vendaa?m|pannaa?dha|vendaa?m|vendam|don['’]?t|do\s+not|dont|didn['’]?t\s+mean|shouldn['’]?t|wouldn['’]?t|won['’]?t|never\s+(?:mind|open|launch|start|search|call|send)|not\s+(?:now|needed|opening)|cancel\s+that|stop\s+it|no\s+need|wait\s+no|no\s+wait|instead\s+of\s+(?:open|opening|launch|launching|search|searching))\b|,\s*no[.!?]*$"""
+    )
+
+    private val DICTATION_PREFIX_REGEX = Regex(
+        """(?i)^\s*(?:dictate|quote|transcribe|read\s+this\s+aloud|write\s+(?:a\s+)?(?:note|message|draft)\s+(?:saying|that)|note\s*:|text\s*:|say\s*:)\b[:\s]*"""
+    )
+
+    private val AMBIGUOUS_TARGET_TOKEN_REGEX = Regex(
+        """(?i)\b(?:or|if|unless|when|whenever|maybe|perhaps|later|tomorrow|probably|instead|never|not|don['’]?t)\b"""
+    )
+
+    private val ABORT_ONLY_CORRECTION_REGEX = Regex(
+        """(?i)^(?:no|nope|nah|never\s+mind|cancel|abort|stop|wait\s+no|no\s+wait|forget\s+it|leave\s+it|vendaa?m|illa+|illai|panna\s+vendaa?m)[.!?]*$"""
+    )
+
+    private val POLITE_REQUEST_PREFIX_REGEX = Regex(
+        """(?i)^\s*(?:can|could|would|will)\s+you\b"""
     )
 
     private val TANGLISH_CHROME_SEARCH = Regex(
@@ -168,17 +185,41 @@ object FlowUnderstandingAndLinguaEngine {
         alternativeCandidates: List<String> = emptyList(),
         installedAppNames: List<String> = emptyList(),
         understanding: SpeechUnderstandingResult? = null,
-        wakeTriggered: Boolean = false
+        wakeTriggered: Boolean = false,
+        isFinal: Boolean = true
     ): FlowTranscriptUnderstanding {
         val rawPrepped = normalizeTamilScriptCommands(rawTranscript)
         val understoodPrepped = understanding?.normalizedTranscript?.takeIf { it.isNotBlank() }?.let(::normalizeTamilScriptCommands)
         val baseCorrected = understoodPrepped ?: rawPrepped.trim()
         val (commandOnly, matchedWake) = stripWakePrefix(baseCorrected, wakeTriggered = wakeTriggered || LEADING_WAKE_PREFIX_REGEX.containsMatchIn(baseCorrected))
 
+        if (!isFinal) {
+            return FlowTranscriptUnderstanding(
+                rawTranscript = rawTranscript,
+                alternativeCandidates = alternativeCandidates.toList(),
+                correctedTranscript = baseCorrected,
+                commandWithoutWake = commandOnly,
+                structuredIntent = FlowStructuredIntent(
+                    kind = FlowIntentKind.UNCLEAR,
+                    confidence = 0f
+                ),
+                confidenceEvidence = FlowConfidenceEvidence(
+                    level = understanding?.confidenceSignal?.level ?: AsrConfidenceLevel.LOW,
+                    matchedWakePhrase = matchedWake,
+                    languageTag = detectLanguageTag(commandOnly, understanding?.multilingualTag ?: "en"),
+                    ambiguousEntities = understanding?.ambiguousEntities.orEmpty(),
+                    needsClarification = false,
+                    clarificationPromptEnglish = null,
+                    usedDictionaryRecovery = understanding?.appliedTransformations?.isNotEmpty() == true,
+                    isFinal = false
+                )
+            )
+        }
+
         if (wakeTriggered && commandOnly.isEmpty() && matchedWake != null) {
             return FlowTranscriptUnderstanding(
                 rawTranscript = rawTranscript,
-                alternativeCandidates = alternativeCandidates,
+                alternativeCandidates = alternativeCandidates.toList(),
                 correctedTranscript = baseCorrected,
                 commandWithoutWake = "",
                 structuredIntent = FlowStructuredIntent(
@@ -188,7 +229,8 @@ object FlowUnderstandingAndLinguaEngine {
                 confidenceEvidence = FlowConfidenceEvidence(
                     level = understanding?.confidenceSignal?.level ?: AsrConfidenceLevel.MEDIUM,
                     matchedWakePhrase = matchedWake,
-                    languageTag = understanding?.multilingualTag ?: "en"
+                    languageTag = understanding?.multilingualTag ?: "en",
+                    isFinal = true
                 )
             )
         }
@@ -202,8 +244,12 @@ object FlowUnderstandingAndLinguaEngine {
 
         val intent = classifyCommandIntent(activeClause, correctedFrom)
         val confidenceLevel = understanding?.confidenceSignal?.level ?: if (intent.kind != FlowIntentKind.UNCLEAR) AsrConfidenceLevel.HIGH else AsrConfidenceLevel.LOW
+        val isExecutableIntent = intent.kind == FlowIntentKind.OPEN_APP ||
+            intent.kind == FlowIntentKind.OPEN_BROWSER ||
+            intent.kind == FlowIntentKind.WEB_SEARCH
         val clarificationNeeded = intent.kind == FlowIntentKind.UNCLEAR ||
-            (understanding?.needsClarification == true && intent.kind == FlowIntentKind.CONVERSATION)
+            (understanding?.needsClarification == true && (intent.kind == FlowIntentKind.CONVERSATION || isExecutableIntent)) ||
+            (confidenceLevel == AsrConfidenceLevel.LOW && isExecutableIntent)
         val clarifEnglish = if (clarificationNeeded) {
             EnglishOutputPolicy.enforceAssistantText(
                 understanding?.clarificationReason ?: "I didn't catch that clearly—could you repeat what you'd like me to do?",
@@ -215,7 +261,7 @@ object FlowUnderstandingAndLinguaEngine {
 
         return FlowTranscriptUnderstanding(
             rawTranscript = rawTranscript,
-            alternativeCandidates = alternativeCandidates,
+            alternativeCandidates = alternativeCandidates.toList(),
             correctedTranscript = baseCorrected,
             commandWithoutWake = activeClause,
             structuredIntent = intent,
@@ -226,7 +272,8 @@ object FlowUnderstandingAndLinguaEngine {
                 ambiguousEntities = understanding?.ambiguousEntities.orEmpty(),
                 needsClarification = clarificationNeeded,
                 clarificationPromptEnglish = clarifEnglish,
-                usedDictionaryRecovery = dictionaryUsed
+                usedDictionaryRecovery = dictionaryUsed,
+                isFinal = true
             )
         )
     }
@@ -240,6 +287,18 @@ object FlowUnderstandingAndLinguaEngine {
         val before = trimmed.substring(0, lastPivot.range.first).trim()
         val after = trimmed.substring(lastPivot.range.last + 1).trim()
         if (after.isEmpty()) return trimmed to null
+        // Never prepend an implicit "open" verb when the corrected clause is a negation/abort/cancel word.
+        if (ABORT_ONLY_CORRECTION_REGEX.matches(after) || NEGATION_SUFFIX_OR_PHRASE.containsMatchIn(after)) {
+            val normalizedAbort = if (after.trim().trimEnd('.', '!', '?').equals("no", ignoreCase = true) ||
+                after.trim().trimEnd('.', '!', '?').equals("nope", ignoreCase = true) ||
+                after.trim().trimEnd('.', '!', '?').equals("nah", ignoreCase = true)
+            ) {
+                "cancel that"
+            } else {
+                after
+            }
+            return normalizedAbort to before.takeIf { it.isNotEmpty() }
+        }
         // Preserve implicit verb if speaker trimmed to noun target ("Open Chrome... actually WhatsApp").
         val enhancedAfter = if (after.split(Regex("""\s+""")).size <= 2 &&
             !after.contains("open", ignoreCase = true) &&
@@ -280,6 +339,18 @@ object FlowUnderstandingAndLinguaEngine {
             )
         }
 
+        // Dictation / quoted meta-speech must never auto-execute embedded command phrases.
+        if (DICTATION_PREFIX_REGEX.containsMatchIn(clean) ||
+            (clean.startsWith("\"") && clean.endsWith("\"")) ||
+            (clean.startsWith("“") && clean.endsWith("”"))
+        ) {
+            return FlowStructuredIntent(
+                kind = FlowIntentKind.CONVERSATION,
+                correctedFromClause = correctedFrom,
+                confidence = 0.7f
+            )
+        }
+
         // Strict negation protection: "don't open WhatsApp" / "WhatsApp open panna vendaam" NEVER executes!
         if (NEGATION_SUFFIX_OR_PHRASE.containsMatchIn(clean)) {
             val targetMention = extractAppTargetForNegation(clean)
@@ -289,6 +360,15 @@ object FlowUnderstandingAndLinguaEngine {
                 isNegated = true,
                 correctedFromClause = correctedFrom,
                 confidence = 0.97f
+            )
+        }
+
+        // Bare interrogatives (e.g., "open WhatsApp?") are ambiguous confirmations, not commands.
+        if (clean.endsWith("?") && !POLITE_REQUEST_PREFIX_REGEX.containsMatchIn(clean)) {
+            return FlowStructuredIntent(
+                kind = FlowIntentKind.CONVERSATION,
+                correctedFromClause = correctedFrom,
+                confidence = 0.6f
             )
         }
 
@@ -350,13 +430,28 @@ object FlowUnderstandingAndLinguaEngine {
 
         // Tanglish app open: "WhatsApp open pannu" / "Chrome open pannu"
         TANGLISH_OPEN_APP.find(clean)?.let { m ->
-            val target = normalizeAppTargetName(m.groupValues[1])
+            val rawTarget = m.groupValues[1].trim()
+            if (AMBIGUOUS_TARGET_TOKEN_REGEX.containsMatchIn(rawTarget)) {
+                return FlowStructuredIntent(
+                    kind = FlowIntentKind.CONVERSATION,
+                    correctedFromClause = correctedFrom,
+                    confidence = 0.6f
+                )
+            }
+            val target = normalizeAppTargetName(rawTarget)
             return buildOpenAppIntent(target, correctedFrom, 0.96f)
         }
 
         // English app open: "open WhatsApp", "launch Chrome", "open Settings", "open AME"
         ENGLISH_OPEN_APP.find(clean)?.let { m ->
             val rawTarget = m.groupValues[1].trim()
+            if (AMBIGUOUS_TARGET_TOKEN_REGEX.containsMatchIn(rawTarget)) {
+                return FlowStructuredIntent(
+                    kind = FlowIntentKind.CONVERSATION,
+                    correctedFromClause = correctedFrom,
+                    confidence = 0.6f
+                )
+            }
             if (!isNonAppSystemObject(rawTarget)) {
                 val target = normalizeAppTargetName(rawTarget)
                 return buildOpenAppIntent(target, correctedFrom, 0.95f)
@@ -366,7 +461,18 @@ object FlowUnderstandingAndLinguaEngine {
         // Fallback check via AliasResolver for standard device shortcuts
         AliasResolver.resolve(clean)?.let { hint ->
             return when (hint.action) {
-                "OPEN_APP" -> buildOpenAppIntent(hint.baseParams["appName"].orEmpty(), correctedFrom, 0.95f)
+                "OPEN_APP" -> {
+                    val aliasTarget = hint.baseParams["appName"].orEmpty()
+                    if (AMBIGUOUS_TARGET_TOKEN_REGEX.containsMatchIn(aliasTarget)) {
+                        FlowStructuredIntent(
+                            kind = FlowIntentKind.CONVERSATION,
+                            correctedFromClause = correctedFrom,
+                            confidence = 0.6f
+                        )
+                    } else {
+                        buildOpenAppIntent(aliasTarget, correctedFrom, 0.95f)
+                    }
+                }
                 "OPEN_BROWSER" -> FlowStructuredIntent(
                     kind = FlowIntentKind.OPEN_BROWSER,
                     actionName = "OPEN_BROWSER",

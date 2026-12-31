@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.opendroid.ai.core.aora.AlwaysAliveHealthStore
 import com.opendroid.ai.core.aora.AoraEnergyMetrics
 import com.opendroid.ai.core.aora.AoraEnergyVadGate
 import com.opendroid.ai.core.aora.AoraStrictSignalVerifier
@@ -25,6 +26,7 @@ class LocalWakeWordDetector(
     private val audioSource: WakeAudioCaptureSource,
     private val kwsEngine: KeywordSpotterEngine,
     private val hasMicPermission: () -> Boolean,
+    private val isMicOff: () -> Boolean = { false },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val clockNanos: () -> Long = { System.nanoTime() },
     initialConfig: WakeEngineConfig = WakeEngineConfig(),
@@ -50,10 +52,17 @@ class LocalWakeWordDetector(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
         },
+        isMicOff = { AlwaysAliveHealthStore.isMicOff(context) },
         initialConfig = initialConfig,
         vadGateEnabled = vadGateEnabled,
         signalVerificationEnabled = signalVerificationEnabled
     )
+
+    private fun isMicOffFailClosed(): Boolean =
+        runCatching { isMicOff() }.getOrDefault(true)
+
+    private fun hasMicPermissionFailClosed(): Boolean =
+        runCatching { hasMicPermission() }.getOrDefault(false)
 
     private val lock = ReentrantLock()
     private val boundedBuffer = BoundedPcmRingBuffer(WakeModelSpec.RING_BUFFER_CAPACITY_SAMPLES)
@@ -135,7 +144,16 @@ class LocalWakeWordDetector(
         var currentConfig = WakeEngineConfig()
         lock.lock()
         try {
-            if (!hasMicPermission()) {
+            if (isMicOffFailClosed()) {
+                stopListeningInternalLocked()
+                _diagnostics.value = _diagnostics.value.copy(
+                    modelReady = kwsEngine.isInitialized,
+                    lastError = "Microphone is turned off"
+                )
+                onFailure("Microphone is turned off")
+                return
+            }
+            if (!hasMicPermissionFailClosed()) {
                 stopListeningInternalLocked()
                 _diagnostics.value = _diagnostics.value.copy(
                     modelReady = kwsEngine.isInitialized,
@@ -221,14 +239,23 @@ class LocalWakeWordDetector(
             )
         } else {
             diagLog("STAGE=MIC_START_FAILED session=$sessionId")
+            var failureCb: ((String) -> Unit)? = null
             lock.lock()
             try {
                 if (sessionId == activeSessionId && isListening) {
+                    failureCb = onFailureCallback
                     stopListeningInternalLocked()
+                    _diagnostics.value = _diagnostics.value.copy(
+                        lastError = "Microphone capture failed to start",
+                        bufferedSamples = 0
+                    )
                 }
             } finally {
                 lock.unlock()
             }
+            audioSource.abortParkedHandoff()
+            audioSource.stop()
+            failureCb?.invoke("Microphone capture failed to start")
         }
     }
 
@@ -244,18 +271,25 @@ class LocalWakeWordDetector(
         var callbackToInvoke: (() -> Unit)? = null
         var failureCallbackToInvoke: ((String) -> Unit)? = null
         var failureMessage: String? = null
-        var shouldStopCapture = false
+        var shouldParkForHandoff = false
+        var shouldAbortAndStop = false
 
         lock.lock()
         try {
             if (!isListening || sessionId != activeSessionId) {
                 return
             }
-            if (!hasMicPermission()) {
+            if (isMicOffFailClosed()) {
+                failureCallbackToInvoke = onFailureCallback
+                failureMessage = "Microphone is turned off"
+                stopListeningInternalLocked()
+                shouldAbortAndStop = true
+                _diagnostics.value = _diagnostics.value.copy(lastError = failureMessage)
+            } else if (!hasMicPermissionFailClosed()) {
                 failureCallbackToInvoke = onFailureCallback
                 failureMessage = "Microphone permission revoked"
                 stopListeningInternalLocked()
-                shouldStopCapture = true
+                shouldAbortAndStop = true
                 _diagnostics.value = _diagnostics.value.copy(lastError = failureMessage)
             } else if (selfOutputPlaybackActive) {
                 // Hard self-echo suppression while AME output audio is playing.
@@ -356,7 +390,7 @@ class LocalWakeWordDetector(
                         failureCallbackToInvoke = onFailureCallback
                         failureMessage = "Wake inference failure: $err"
                         stopListeningInternalLocked()
-                        shouldStopCapture = true
+                        shouldAbortAndStop = true
                         _diagnostics.value = _diagnostics.value.copy(
                             lastError = failureMessage,
                             bufferedSamples = 0
@@ -462,7 +496,7 @@ class LocalWakeWordDetector(
                                 lastTriggerAudioTail?.fill(0f)
                                 lastTriggerAudioTail = boundedBuffer.snapshotTailAndClear(config.preRollSamples)
                                 stopListeningInternalLocked()
-                                shouldStopCapture = true
+                                shouldParkForHandoff = true
                                 val wakeRms = verification?.rms ?: maxOf(frameRms, recentPeakRms)
                                 val wakeSnr = verification?.snrRatio ?: 1f
                                 diagLog("STAGE=WAKE_TRIGGERED phrase=$matched rms=${"%.4f".format(wakeRms)} snr=${"%.2f".format(wakeSnr)} kwsMs=${"%.2f".format(elapsedMs)}")
@@ -526,7 +560,10 @@ class LocalWakeWordDetector(
             lock.unlock()
         }
 
-        if (shouldStopCapture) {
+        if (shouldAbortAndStop) {
+            audioSource.abortParkedHandoff()
+            audioSource.stop()
+        } else if (shouldParkForHandoff) {
             audioSource.parkForImmediateHandoff()
         }
         val msg = failureMessage
@@ -554,6 +591,7 @@ class LocalWakeWordDetector(
         } finally {
             lock.unlock()
         }
+        audioSource.abortParkedHandoff()
         audioSource.stop()
         failCb?.invoke(errorMessage)
     }

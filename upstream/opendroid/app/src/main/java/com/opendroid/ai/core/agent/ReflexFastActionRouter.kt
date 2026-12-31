@@ -3,6 +3,7 @@ package com.opendroid.ai.core.agent
 import com.opendroid.ai.core.actions.AppResolutionOutcome
 import com.opendroid.ai.core.actions.InstalledAppCandidate
 import com.opendroid.ai.core.actions.InstalledAppResolver
+import com.opendroid.ai.core.voice.AsrConfidenceLevel
 import com.opendroid.ai.core.voice.FlowIntentKind
 import com.opendroid.ai.core.voice.FlowTranscriptUnderstanding
 import com.opendroid.ai.core.voice.FlowUnderstandingAndLinguaEngine
@@ -53,15 +54,25 @@ object ReflexFastActionRouter {
         rawQuery: String,
         installedApps: List<InstalledAppCandidate>,
         speechUnderstanding: SpeechUnderstandingResult? = null,
-        wakeTriggered: Boolean = false
+        wakeTriggered: Boolean = false,
+        isFinal: Boolean = true
     ): ReflexRouteDecision {
+        // Partial transcripts must NEVER execute actions.
+        if (!isFinal) {
+            return ReflexRouteDecision.NotHandled
+        }
         val understanding = FlowUnderstandingAndLinguaEngine.analyze(
             rawTranscript = rawQuery,
             installedAppNames = installedApps.map { it.label },
             understanding = speechUnderstanding,
-            wakeTriggered = wakeTriggered
+            wakeTriggered = wakeTriggered,
+            isFinal = isFinal
         )
         val intent = understanding.structuredIntent
+        val blockExecutableForUncertainty = !understanding.confidenceEvidence.isFinal ||
+            understanding.confidenceEvidence.needsClarification ||
+            understanding.confidenceEvidence.level == AsrConfidenceLevel.LOW ||
+            speechUnderstanding?.needsClarification == true
         return when (intent.kind) {
             FlowIntentKind.WAKE_ONLY -> ReflexRouteDecision.WakeOnly
             FlowIntentKind.STOP_SPEAKING -> ReflexRouteDecision.StopSpeaking
@@ -70,11 +81,15 @@ object ReflexFastActionRouter {
                 val target = intent.targetAppName?.let { "opening $it" } ?: "that action"
                 ReflexRouteDecision.NegatedAbort("Okay, I won't proceed with $target.")
             }
-            FlowIntentKind.OPEN_BROWSER -> ReflexRouteDecision.OpenBrowser(
-                scopedLaunchKey = "OPEN_BROWSER",
-                understanding = understanding
-            )
+            FlowIntentKind.OPEN_BROWSER -> {
+                if (blockExecutableForUncertainty) return ReflexRouteDecision.NotHandled
+                ReflexRouteDecision.OpenBrowser(
+                    scopedLaunchKey = "OPEN_BROWSER",
+                    understanding = understanding
+                )
+            }
             FlowIntentKind.WEB_SEARCH -> {
+                if (blockExecutableForUncertainty) return ReflexRouteDecision.NotHandled
                 val q = intent.queryText?.trim().orEmpty()
                 if (q.isEmpty()) {
                     ReflexRouteDecision.OpenBrowser("OPEN_BROWSER", understanding)
@@ -87,6 +102,7 @@ object ReflexFastActionRouter {
                 }
             }
             FlowIntentKind.OPEN_APP -> {
+                if (blockExecutableForUncertainty) return ReflexRouteDecision.NotHandled
                 val requested = intent.targetAppName?.trim().orEmpty()
                 if (requested.isEmpty()) return ReflexRouteDecision.NotHandled
                 when (val resolved = InstalledAppResolver.resolve(requested, installedApps)) {
@@ -102,20 +118,8 @@ object ReflexFastActionRouter {
                         understanding = understanding
                     )
                     is AppResolutionOutcome.NotFound -> {
-                        if (installedApps.isEmpty()) {
-                            // Deterministic fallback when tested in isolated JVM without PackageManager list
-                            ReflexRouteDecision.LaunchApp(
-                                requestedName = requested,
-                                candidate = InstalledAppCandidate(
-                                    packageName = requested.lowercase().replace(" ", ""),
-                                    label = requested
-                                ),
-                                scopedLaunchKey = "OPEN_APP:${requested.lowercase()}",
-                                understanding = understanding
-                            )
-                        } else {
-                            ReflexRouteDecision.AppNotInstalled(requested, understanding)
-                        }
+                        // Fail closed: never fabricate a synthetic LaunchApp package when the app list is empty.
+                        ReflexRouteDecision.AppNotInstalled(requested, understanding)
                     }
                 }
             }

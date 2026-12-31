@@ -19,6 +19,8 @@ import com.opendroid.ai.MainActivity
 import com.opendroid.ai.R
 import com.opendroid.ai.core.aora.AlwaysAliveHealthStore
 import com.opendroid.ai.core.aora.AoraProcessBridge
+import com.opendroid.ai.core.aora.MicStartDecision
+import com.opendroid.ai.core.aora.SentinelMicStartPolicy
 import com.opendroid.ai.core.voice.AndroidWakeAudioSource
 import com.opendroid.ai.core.voice.LocalWakeWordDetector
 import com.opendroid.ai.core.voice.SherpaOnnxWakeEngine
@@ -90,6 +92,7 @@ class AoraSentinelService : Service() {
             ACTION_MIC_OFF_NOTIFICATION -> {
                 recoveryJob?.cancel()
                 stopSentinelStandby()
+                AlwaysAliveHealthStore.setMicOff(this, true, reason = "MIC_OFF_NOTIFICATION")
                 AlwaysAliveHealthStore.recordEvent(this, "MIC_OFF_BY_NOTIFICATION")
                 sendBroadcast(
                     Intent(AoraProcessBridge.ACTION_SENTINEL_MIC_OFF_REQUEST).setPackage(packageName)
@@ -108,20 +111,57 @@ class AoraSentinelService : Service() {
                 return if (standbyActive) START_STICKY else START_NOT_STICKY
             }
             else -> {
+                val micSafety = AlwaysAliveHealthStore.readMicSafetyState(this)
                 val persisted = AlwaysAliveHealthStore.read(this)
-                if (intent == null && !persisted.alwaysAliveEnabled) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                val micGranted = ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!micGranted) {
-                    AlwaysAliveHealthStore.recordEvent(this, "MIC_PERMISSION_MISSING", micError = "RECORD_AUDIO denied")
-                    pushTelemetry(running = false)
-                    stopSelf()
-                    return START_NOT_STICKY
+                val micGranted = runCatching {
+                    ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                }.getOrDefault(false)
+                val decision = SentinelMicStartPolicy.evaluate(
+                    micSafety = micSafety,
+                    permissionGranted = micGranted,
+                    alwaysAliveEnabled = if (intent == null) persisted.alwaysAliveEnabled else true
+                )
+                when (decision) {
+                    MicStartDecision.DENY_AMBIGUOUS_STATE -> {
+                        recoveryJob?.cancel()
+                        stopSentinelStandby()
+                        AlwaysAliveHealthStore.recordEvent(
+                            this,
+                            "MIC_STATE_AMBIGUOUS_BLOCKED",
+                            micError = micSafety.reason ?: "Ambiguous mic-off state"
+                        )
+                        pushTelemetry(running = false)
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    MicStartDecision.DENY_MIC_OFF -> {
+                        recoveryJob?.cancel()
+                        stopSentinelStandby()
+                        AlwaysAliveHealthStore.recordEvent(
+                            this,
+                            "MIC_OFF_BLOCKED_START",
+                            micError = "Microphone is turned off"
+                        )
+                        pushTelemetry(running = false)
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    MicStartDecision.DENY_PERMISSION_MISSING -> {
+                        recoveryJob?.cancel()
+                        stopSentinelStandby()
+                        AlwaysAliveHealthStore.recordEvent(this, "MIC_PERMISSION_MISSING", micError = "RECORD_AUDIO denied")
+                        pushTelemetry(running = false)
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    MicStartDecision.DENY_DISABLED -> {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    MicStartDecision.ALLOW -> Unit
                 }
 
                 if (!ensureForeground()) {
@@ -164,8 +204,9 @@ class AoraSentinelService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val micSafety = AlwaysAliveHealthStore.readMicSafetyState(this)
         val persisted = AlwaysAliveHealthStore.read(this)
-        if (persisted.alwaysAliveEnabled) {
+        if (!micSafety.micOff && !micSafety.ambiguous && persisted.alwaysAliveEnabled) {
             AlwaysAliveHealthStore.recordEvent(this, "TASK_REMOVED_SENTINEL_PERSISTED", incrementRecovery = true)
         }
         super.onTaskRemoved(rootIntent)
@@ -247,7 +288,10 @@ class AoraSentinelService : Service() {
                         micError = reason
                     )
                     pushTelemetry(running = false)
-                    if (!reason.contains("permission", ignoreCase = true) && recoveryAttempt < 5) {
+                    if (SentinelMicStartPolicy.shouldBlockForeverReason(reason)) {
+                        recoveryJob?.cancel()
+                        stopSelf()
+                    } else if (recoveryAttempt < 5) {
                         scheduleMicRecovery()
                     }
                 }
@@ -263,11 +307,20 @@ class AoraSentinelService : Service() {
         recoveryAttempt += 1
         recoveryJob = scope.launch {
             delay(waitMs)
-            val micOk = ContextCompat.checkSelfPermission(
-                this@AoraSentinelService,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (micOk && AlwaysAliveHealthStore.read(this@AoraSentinelService).alwaysAliveEnabled && !standbyActive) {
+            val micSafety = AlwaysAliveHealthStore.readMicSafetyState(this@AoraSentinelService)
+            val micOk = runCatching {
+                ContextCompat.checkSelfPermission(
+                    this@AoraSentinelService,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            val persisted = AlwaysAliveHealthStore.read(this@AoraSentinelService)
+            val decision = SentinelMicStartPolicy.evaluate(
+                micSafety = micSafety,
+                permissionGranted = micOk,
+                alwaysAliveEnabled = persisted.alwaysAliveEnabled
+            )
+            if (decision == MicStartDecision.ALLOW && !standbyActive) {
                 AlwaysAliveHealthStore.recordEvent(
                     this@AoraSentinelService,
                     event = "MIC_RECOVERY_ATTEMPT #$recoveryAttempt (${waitMs}ms)",
@@ -275,6 +328,9 @@ class AoraSentinelService : Service() {
                     clearMicError = true
                 )
                 startOrUpdateStandby(currentConfig, currentSpeakerGuard)
+            } else if (decision != MicStartDecision.ALLOW) {
+                pushTelemetry(running = false)
+                stopSelf()
             }
         }
     }
@@ -289,6 +345,26 @@ class AoraSentinelService : Service() {
     private fun handleWakeFromSentinel(wakeDetector: LocalWakeWordDetector) {
         val tWakeNs = android.os.SystemClock.elapsedRealtimeNanos()
         standbyActive = false
+        val micSafety = AlwaysAliveHealthStore.readMicSafetyState(this)
+        val micOk = runCatching {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (micSafety.micOff || micSafety.ambiguous || !micOk) {
+            wakeDetector.stopListening()
+            wakeDetector.releaseCaptureHardwareSync()
+            AlwaysAliveHealthStore.markHeartbeat(this, standbyActive = false)
+            AlwaysAliveHealthStore.recordEvent(
+                this,
+                event = "WAKE_HANDOFF_BLOCKED_SAFETY",
+                micError = if (!micOk) "RECORD_AUDIO denied" else (micSafety.reason ?: "Microphone is turned off")
+            )
+            pushTelemetry(running = false)
+            stopSelf()
+            return
+        }
         val diag = wakeDetector.diagnostics.value
         val matchedPhrase = diag.lastDetectedPhrase ?: "@Hey_Ameila"
         AlwaysAliveHealthStore.recordActivation(

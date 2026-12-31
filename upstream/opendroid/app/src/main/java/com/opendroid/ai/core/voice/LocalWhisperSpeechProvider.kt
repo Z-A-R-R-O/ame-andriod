@@ -721,12 +721,11 @@ class LocalWhisperSpeechProvider(
                                 val secResult = secDecode.getOrThrow()
                                 val secClean = normalizeWithOptions(secResult.text, optionsSnapshot, wakePreRollSession)
                                 usedSecondary = true
-                                if (secClean.length > primaryClean.length || primaryClean.isBlank()) {
-                                    altHypothesis = primaryClean.takeIf { it.isNotBlank() }
+                                val selection = selectEscalatedTranscript(primaryClean, secClean)
+                                altHypothesis = selection.alternativeHypothesis
+                                if (selection.useSecondary) {
                                     primaryResult = secResult
                                     usedModelId = secondaryModelId
-                                } else {
-                                    altHypothesis = secClean.takeIf { it.isNotBlank() && !it.equals(primaryClean, ignoreCase = true) }
                                 }
                             }
                         }
@@ -1250,5 +1249,35 @@ class LocalWhisperSpeechProvider(
             "namaste", "kya", "kaise", "haan", "nahi", "bhai", "yaar", "kal", "aaj", "subah",
             "kamusta", "kumusta", "salamat", "paki", "magandang"
         )
+
+        internal data class SecondaryTranscriptSelection(
+            val useSecondary: Boolean,
+            val alternativeHypothesis: String?
+        )
+
+        /**
+         * Never choose between competing ASR transcripts by character length.
+         * Prefer the primary transcript whenever it is non-blank and preserve any
+         * distinct non-blank secondary transcript separately as [SecondaryTranscriptSelection.alternativeHypothesis].
+         * Fall back to the secondary transcript only when primary is blank.
+         */
+        internal fun selectEscalatedTranscript(
+            primaryClean: String,
+            secondaryClean: String
+        ): SecondaryTranscriptSelection {
+            return if (primaryClean.isBlank() && secondaryClean.isNotBlank()) {
+                SecondaryTranscriptSelection(
+                    useSecondary = true,
+                    alternativeHypothesis = null
+                )
+            } else {
+                SecondaryTranscriptSelection(
+                    useSecondary = false,
+                    alternativeHypothesis = secondaryClean.takeIf {
+                        it.isNotBlank() && !it.equals(primaryClean, ignoreCase = true)
+                    }
+                )
+            }
+        }
     }
 }

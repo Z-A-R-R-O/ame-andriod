@@ -90,7 +90,9 @@ data class AudioStateTransition(
     val to: AudioSessionState,
     val reason: String,
     val sessionId: Long,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val turnId: String? = null,
+    val sessionEpoch: Long = 0L
 )
 
 /**
@@ -103,6 +105,8 @@ data class AudioSessionSnapshot(
     val micOwner: MicOwner = MicOwner.NONE,
     val listeningMode: ListeningMode? = null,
     val activeSessionId: Long = 0L,
+    val activeTurnId: String? = null,
+    val sessionEpoch: Long = 0L,
     val partialTranscript: String = "",
     val lastError: String? = null,
     val wakeOptInEnabled: Boolean = false,
@@ -176,7 +180,9 @@ data class VoicePlaybackStatus(
     val failureReason: String? = null,
     val lastSpokenMessageId: String? = null,
     val activeClauseText: String? = null,
-    val completedSpokenCharCount: Int = 0
+    val completedSpokenCharCount: Int = 0,
+    val turnId: String? = null,
+    val sessionEpoch: Long = 0L
 ) {
     val isBusy: Boolean
         get() = stage == VoicePlaybackStage.PREPARING || stage == VoicePlaybackStage.SPEAKING

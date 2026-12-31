@@ -10,15 +10,106 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
+import com.opendroid.ai.core.aora.AlwaysAliveHealthStore
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
+
+/**
+ * Active single-owner lease token for microphone hardware capture.
+ */
+data class MicLease(
+    val ownerId: String,
+    val ownerTag: String,
+    val token: Long,
+    val acquiredAtMs: Long
+)
+
+/**
+ * Single-owner microphone capture guard preventing wake standby and turn capture (or concurrent
+ * callers) from double-opening [AudioRecord] within a process.
+ *
+ * Lease releases and transfers require matching monotonic tokens so stale owners can never
+ * release or steal an active owner's capture handle.
+ */
+class MicCaptureLeaseManager(
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) {
+    private val lock = Any()
+    private val nextToken = AtomicLong(1L)
+    private var activeLease: MicLease? = null
+
+    fun acquire(ownerTag: String, ownerId: String = UUID.randomUUID().toString()): MicLease? {
+        synchronized(lock) {
+            if (activeLease != null) {
+                return null
+            }
+            val lease = MicLease(
+                ownerId = ownerId,
+                ownerTag = ownerTag,
+                token = nextToken.getAndIncrement(),
+                acquiredAtMs = clockMs()
+            )
+            activeLease = lease
+            return lease
+        }
+    }
+
+    fun transfer(
+        from: MicLease?,
+        toOwnerTag: String,
+        toOwnerId: String = UUID.randomUUID().toString()
+    ): MicLease? {
+        if (from == null) return null
+        synchronized(lock) {
+            val current = activeLease ?: return null
+            if (current.token != from.token) {
+                return null
+            }
+            val transferred = MicLease(
+                ownerId = toOwnerId,
+                ownerTag = toOwnerTag,
+                token = nextToken.getAndIncrement(),
+                acquiredAtMs = clockMs()
+            )
+            activeLease = transferred
+            return transferred
+        }
+    }
+
+    fun release(lease: MicLease?): Boolean {
+        if (lease == null) return false
+        synchronized(lock) {
+            val current = activeLease ?: return false
+            if (current.token != lease.token) {
+                return false
+            }
+            activeLease = null
+            return true
+        }
+    }
+
+    fun isHeld(): Boolean = synchronized(lock) { activeLease != null }
+
+    fun currentOwnerTag(): String? = synchronized(lock) { activeLease?.ownerTag }
+
+    fun currentToken(): Long? = synchronized(lock) { activeLease?.token }
+}
+
+/**
+ * Process-wide singleton guard ensuring at most one live [AudioRecord] handle exists per process.
+ */
+object ProcessMicOwnershipGuard {
+    val manager = MicCaptureLeaseManager()
+}
 
 /**
  * Lightweight capture quality & hardware-effect telemetry without storing audio data.
@@ -51,6 +142,7 @@ class WakeAudioHandoffBridge {
         val chunkSink: AtomicReference<(FloatArray, Int) -> Unit>,
         val errorSink: AtomicReference<(String) -> Unit>,
         val activeFrames: AtomicInteger,
+        val lease: MicLease? = null,
         val cleanupCallback: () -> Unit
     ) {
         private val lock = Any()
@@ -176,7 +268,16 @@ class AndroidWakeAudioSource(
     private val context: Context,
     private val amplitudeMonitor: AudioAmplitudeMonitor? = null,
     private val handoffBridge: WakeAudioHandoffBridge? = null,
-    private val enableNoiseSuppressor: Boolean = true
+    private val enableNoiseSuppressor: Boolean = true,
+    private val leaseManager: MicCaptureLeaseManager = ProcessMicOwnershipGuard.manager,
+    private val ownerTag: String = "audio_capture",
+    private val isMicOff: () -> Boolean = { AlwaysAliveHealthStore.isMicOff(context) },
+    private val hasMicPermission: () -> Boolean = {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
 ) : WakeAudioCaptureSource {
 
     private val running = AtomicBoolean(false)
@@ -189,6 +290,7 @@ class AndroidWakeAudioSource(
     private var activeChunkSink: AtomicReference<(FloatArray, Int) -> Unit>? = null
     private var activeErrorSink: AtomicReference<(String) -> Unit>? = null
     private var activeParkedCapture: WakeAudioHandoffBridge.ParkedCapture? = null
+    private var activeLease: MicLease? = null
     @Volatile
     private var preferredSourceMode: VoiceInputSourceMode = VoiceInputSourceMode.AUTO
     @Volatile
@@ -197,6 +299,12 @@ class AndroidWakeAudioSource(
     @Volatile
     var captureStats: AudioCaptureStats = AudioCaptureStats()
         private set
+
+    private fun isMicOffFailClosed(): Boolean =
+        runCatching { isMicOff() }.getOrDefault(true)
+
+    private fun hasMicPermissionFailClosed(): Boolean =
+        runCatching { hasMicPermission() }.getOrDefault(false)
 
     fun configureCaptureOptions(
         sourceMode: VoiceInputSourceMode,
@@ -213,11 +321,14 @@ class AndroidWakeAudioSource(
         onChunk: (samples: FloatArray, sampleCount: Int) -> Unit,
         onError: (String) -> Unit
     ): Boolean {
-        if (ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
+        // Fail-closed gate: verify durable cross-process mic-off state BEFORE AudioRecord acquisition.
+        if (isMicOffFailClosed()) {
+            stop()
+            onError("Microphone is turned off")
+            return false
+        }
+        if (!hasMicPermissionFailClosed()) {
+            stop()
             onError("Microphone permission required")
             return false
         }
@@ -226,7 +337,18 @@ class AndroidWakeAudioSource(
         val reclaimed = handoffBridge?.claim(sampleRateHz, onChunk, onError)
         if (reclaimed != null) {
             val (parked, bridgedChunks) = reclaimed
+            val transferredLease = if (parked.lease != null) {
+                leaseManager.transfer(parked.lease, toOwnerTag = ownerTag)
+            } else {
+                leaseManager.acquire(ownerTag)
+            }
+            if (transferredLease == null) {
+                parked.cleanupCallback()
+                onError("Microphone already owned by another active capture")
+                return false
+            }
             stopOwnStateWithoutReleasingReclaimed()
+            activeLease = transferredLease
             activeSampleRateHz = sampleRateHz
             audioRecord = parked.audioRecord
             noiseSuppressor = parked.noiseSuppressor
@@ -244,6 +366,16 @@ class AndroidWakeAudioSource(
             // Deliver the few milliseconds buffered while coordinator transitioned to LISTENING.
             for (chunk in bridgedChunks) {
                 if (!running.get()) break
+                if (isMicOffFailClosed()) {
+                    stop()
+                    onError("Microphone is turned off")
+                    return false
+                }
+                if (!hasMicPermissionFailClosed()) {
+                    stop()
+                    onError("Microphone permission revoked")
+                    return false
+                }
                 amplitudeMonitor?.updateFromNormalizedPcm(chunk, chunk.size)
                 onChunk(chunk, chunk.size)
                 chunk.fill(0f)
@@ -253,12 +385,21 @@ class AndroidWakeAudioSource(
 
         stop()
 
+        val acquiredLease = leaseManager.acquire(ownerTag)
+        if (acquiredLease == null) {
+            val currentOwner = leaseManager.currentOwnerTag() ?: "unknown"
+            onError("Microphone already in use ($currentOwner)")
+            return false
+        }
+        activeLease = acquiredLease
+
         val minBufBytes = AudioRecord.getMinBufferSize(
             sampleRateHz,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBufBytes <= 0) {
+            releaseActiveLease()
             onError("Unsupported audio capture format ($sampleRateHz Hz mono PCM16)")
             return false
         }
@@ -284,12 +425,14 @@ class AndroidWakeAudioSource(
                 bufferBytes
             )
         } catch (e: Exception) {
+            releaseActiveLease()
             onError("AudioRecord initialization failed: ${e.message}")
             return false
         }
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { record.release() }
+            releaseActiveLease()
             onError("AudioRecord failed to reach initialized state")
             return false
         }
@@ -329,6 +472,7 @@ class AndroidWakeAudioSource(
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
                 runCatching { record.release() }
+                releaseActiveLease()
                 onError("AudioRecord failed to enter recording state")
                 return false
             }
@@ -359,11 +503,50 @@ class AndroidWakeAudioSource(
             var agcGain = 1.0f
             var agcInitialized = false
             var totalSamplesTimestamp = 0L
+            var micSafetyCheckCounter = 0
 
             val worker = Thread({
                 try {
                     while (localRunning.get()) {
-                        val read = record.read(pcmShort, 0, chunkSamples, AudioRecord.READ_BLOCKING)
+                        micSafetyCheckCounter += 1
+                        if (micSafetyCheckCounter >= 5) {
+                            micSafetyCheckCounter = 0
+                            if (isMicOffFailClosed()) {
+                                localRunning.set(false)
+                                running.set(false)
+                                runCatching { aec?.release() }
+                                runCatching { ns?.release() }
+                                runCatching { record.stop() }
+                                runCatching { record.release() }
+                                releaseActiveLease()
+                                errRef.get().invoke("Microphone is turned off")
+                                break
+                            }
+                            if (!hasMicPermissionFailClosed()) {
+                                localRunning.set(false)
+                                running.set(false)
+                                runCatching { aec?.release() }
+                                runCatching { ns?.release() }
+                                runCatching { record.stop() }
+                                runCatching { record.release() }
+                                releaseActiveLease()
+                                errRef.get().invoke("Microphone permission revoked")
+                                break
+                            }
+                        }
+                        val read = try {
+                            record.read(pcmShort, 0, chunkSamples, AudioRecord.READ_BLOCKING)
+                        } catch (_: SecurityException) {
+                            localRunning.set(false)
+                            running.set(false)
+                            runCatching { aec?.release() }
+                            runCatching { ns?.release() }
+                            runCatching { record.stop() }
+                            runCatching { record.release() }
+                            releaseActiveLease()
+                            errRef.get().invoke("Microphone permission revoked")
+                            break
+                        }
                         if (!localRunning.get()) break
                         if (read > 0) {
                             totalSamplesTimestamp += read.toLong()
@@ -428,6 +611,13 @@ class AndroidWakeAudioSource(
                             amplitudeMonitor?.updateFromNormalizedPcm(normalizedFloat, read)
                             sinkRef.get().invoke(normalizedFloat, read)
                         } else if (read < 0) {
+                            localRunning.set(false)
+                            running.set(false)
+                            runCatching { aec?.release() }
+                            runCatching { ns?.release() }
+                            runCatching { record.stop() }
+                            runCatching { record.release() }
+                            releaseActiveLease()
                             errRef.get().invoke("AudioRecord read error ($read)")
                             break
                         }
@@ -446,12 +636,15 @@ class AndroidWakeAudioSource(
             runCatching { aec?.release() }
             runCatching { ns?.release() }
             runCatching { record.release() }
+            releaseActiveLease()
             onError("Microphone permission denied")
             false
         } catch (e: Exception) {
             running.set(false)
+            runCatching { aec?.release() }
             runCatching { ns?.release() }
             runCatching { record.release() }
+            releaseActiveLease()
             onError("Audio capture failure: ${e.message}")
             false
         }
@@ -464,12 +657,16 @@ class AndroidWakeAudioSource(
         val errRef = activeErrorSink
         val thread = captureThread
         val sharedRun = workerRunningFlag
-        if (bridge == null || record == null || sinkRef == null || errRef == null || thread == null || sharedRun == null || !sharedRun.get()) {
+        if (isMicOffFailClosed() ||
+            !hasMicPermissionFailClosed() ||
+            bridge == null || record == null || sinkRef == null || errRef == null || thread == null || sharedRun == null || !sharedRun.get()
+        ) {
             stop()
             return
         }
         val ns = noiseSuppressor
         val aec = echoCanceler
+        val parkedLease = activeLease?.let { leaseManager.transfer(it, toOwnerTag = "wake_handoff_parked") }
         val parked = WakeAudioHandoffBridge.ParkedCapture(
             sampleRateHz = activeSampleRateHz,
             audioRecord = record,
@@ -480,6 +677,7 @@ class AndroidWakeAudioSource(
             chunkSink = sinkRef,
             errorSink = errRef,
             activeFrames = AtomicInteger(0),
+            lease = parkedLease,
             cleanupCallback = {
                 sharedRun.set(false)
                 running.set(false)
@@ -487,6 +685,7 @@ class AndroidWakeAudioSource(
                 runCatching { ns?.release() }
                 runCatching { record.stop() }
                 runCatching { record.release() }
+                leaseManager.release(parkedLease)
                 if (thread !== Thread.currentThread()) {
                     runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
                 }
@@ -501,6 +700,7 @@ class AndroidWakeAudioSource(
         workerRunningFlag = null
         activeChunkSink = null
         activeErrorSink = null
+        activeLease = null
         activeParkedCapture = parked
         sinkRef.set { samples, count -> parked.enqueueBridgeChunk(samples, count) }
         bridge.park(parked)
@@ -541,6 +741,13 @@ class AndroidWakeAudioSource(
         if (thread != null && thread !== Thread.currentThread()) {
             runCatching { thread.join(STOP_JOIN_TIMEOUT_MS) }
         }
+        releaseActiveLease()
+    }
+
+    private fun releaseActiveLease() {
+        val lease = activeLease
+        activeLease = null
+        leaseManager.release(lease)
     }
 
     private fun stopOwnStateWithoutReleasingReclaimed() {
@@ -563,6 +770,7 @@ class AndroidWakeAudioSource(
         audioRecord = null
         captureThread = null
         workerRunningFlag = null
+        releaseActiveLease()
     }
 
     private companion object {
