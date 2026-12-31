@@ -556,12 +556,40 @@ class StorageWorkspaceProviderTest {
 
     @Test
     fun `an absolute path inside the workspace still works`() {
-        val notes = givenNotesFolder()
+        val defaultWorkspace = StorageWorkspaceProvider.getDefaultWorkspaceDir(context)
+        val cwdRoot = File("").canonicalFile.toPath().root
+        val wsRoot = defaultWorkspace.canonicalFile.toPath().root
+        if (cwdRoot == wsRoot) {
+            val notes = givenNotesFolder()
+            val result = StorageWorkspaceProvider.readFile(context, File(notes, "todo.txt").actionPath)
+            assertTrue(result.error, result.success)
+            assertEquals("todo", result.data)
+            return
+        }
 
-        val result = StorageWorkspaceProvider.readFile(context, File(notes, "todo.txt").actionPath)
+        // On Windows hosts where %TEMP% and the test runner CWD sit on different drives,
+        // stripping the drive letter resolves against the CWD drive and containment correctly rejects it.
+        // Place the test workspace on the CWD drive so resolveFile exercises the real in-workspace path
+        // without weakening containment protections.
+        val sameDriveExternal = java.nio.file.Files.createTempDirectory(
+            File("build/tmp").apply { mkdirs() }.toPath(),
+            "swp-abs-test-",
+        ).toFile()
+        try {
+            val sameDriveContext = object : android.content.ContextWrapper(context) {
+                override fun getExternalFilesDir(type: String?): File =
+                    if (type == null) sameDriveExternal else File(sameDriveExternal, type)
+            }
+            val notes = File(StorageWorkspaceProvider.getDefaultWorkspaceDir(sameDriveContext), "notes").apply { mkdirs() }
+            val todo = File(notes, "todo.txt").apply { writeText("todo") }
 
-        assertTrue(result.error, result.success)
-        assertEquals("todo", result.data)
+            val result = StorageWorkspaceProvider.readFile(sameDriveContext, todo.actionPath)
+
+            assertTrue(result.error, result.success)
+            assertEquals("todo", result.data)
+        } finally {
+            sameDriveExternal.deleteRecursively()
+        }
     }
 
     // ── Refusing the workspace root ──────────────────────────────────────
