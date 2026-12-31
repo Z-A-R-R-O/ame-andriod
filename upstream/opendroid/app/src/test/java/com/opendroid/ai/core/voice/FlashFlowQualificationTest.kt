@@ -282,7 +282,7 @@ class FlashFlowQualificationTest {
 
     @Test
     fun audioSessionCoordinatorContinuousConversationReArmsAfterTtsReleaseAndDisarmsOnStopOrTimeout() {
-        val scheduledTasks = mutableListOf<() -> Unit>()
+        val reArmTasks = mutableListOf<() -> Unit>()
         var speechSessionsStarted = 0
         var latestErrorCb: ((String) -> Unit)? = null
         var latestResultCb: ((String) -> Unit)? = null
@@ -330,7 +330,13 @@ class FlashFlowQualificationTest {
             audioFocusController = focusCtrl,
             audioRouteMonitor = routeMon,
             micPermissionChecker = object : MicPermissionChecker { override fun hasRecordAudioPermission() = true },
-            delayedTurnScheduler = { _, action -> scheduledTasks += action }
+            delayedTurnScheduler = { delayMs, action ->
+                // M1 schedules long turn deadlines (45s speech / 120s TTS) on the same scheduler;
+                // only capture the short continuous-conversation re-arm callbacks here.
+                if (delayMs < 10_000L) {
+                    reArmTasks += action
+                }
+            }
         )
 
         coordinator.onServiceStarted(
@@ -349,11 +355,11 @@ class FlashFlowQualificationTest {
         val utt1 = coordinator.speak("Hi Zarro!", "utt-1")
         assertEquals("utt-1", utt1)
         coordinator.onTtsPlaybackFinished("utt-1", resourcesReleased = false)
-        assertTrue("Must NOT schedule continuous mic until TTS hardware releases", scheduledTasks.isEmpty())
+        assertTrue("Must NOT schedule continuous mic until TTS hardware releases", reArmTasks.isEmpty())
 
         coordinator.confirmTtsResourcesReleased("utt-1")
-        assertEquals(1, scheduledTasks.size)
-        scheduledTasks.removeAt(0).invoke()
+        assertEquals(1, reArmTasks.size)
+        reArmTasks.removeAt(0).invoke()
         assertEquals("Should auto-open follow-up VOICE_QUERY listening turn", 2, speechSessionsStarted)
         assertEquals(AudioSessionState.LISTENING, coordinator.state.value)
 
@@ -364,7 +370,7 @@ class FlashFlowQualificationTest {
         latestResultCb?.invoke("Tell me more")
         coordinator.speak("Sure!", "utt-2")
         coordinator.stopSpeaking()
-        assertEquals(0, scheduledTasks.size)
+        assertEquals(0, reArmTasks.size)
     }
 
     private fun <T> unused(name: String): Provider<T> =
