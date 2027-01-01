@@ -349,6 +349,7 @@ ALLOWED_DOWNSTREAM_PATHS = frozenset(
         # AME-003 PROJECT SONIC ULTRA (WHISPER TURBO x INSTANT WAKE x INTELLIGENT ENDPOINT)
         "app/src/main/cpp/ame_whisper_jni.cpp",
         "app/src/main/java/com/opendroid/ai/core/voice/WhisperCppDecoder.kt",
+        "app/src/main/java/com/opendroid/ai/core/voice/VoiceSubsystemPolicy.kt",
         "app/src/test/java/com/opendroid/ai/core/voice/SonicUltraEndpointAndModelTest.kt",
         "app/src/androidTest/java/com/opendroid/ai/core/voice/SonicUltraS24QualificationTest.kt",
         # AME M1 daily-use reliability & safety tests

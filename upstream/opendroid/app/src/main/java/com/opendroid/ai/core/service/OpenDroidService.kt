@@ -241,9 +241,10 @@ class OpenDroidService : Service() {
 
     private fun startForegroundCompat(): Boolean {
         val notification = createNotification()
-        val micGranted = androidx.core.content.ContextCompat.checkSelfPermission(
-            this, android.Manifest.permission.RECORD_AUDIO
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val micGranted = com.opendroid.ai.core.voice.VoiceSubsystemPolicy.VOICE_ENABLED &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val types = ForegroundStart.typesFor(android.os.Build.VERSION.SDK_INT, micGranted)
         return ForegroundStart.startFirstAllowed(types) { type ->
             if (type == null) {

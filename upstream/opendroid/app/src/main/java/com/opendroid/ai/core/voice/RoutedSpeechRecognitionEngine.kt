@@ -31,6 +31,7 @@ class RoutedSpeechRecognitionEngine(
     val lastTranscriptResult: StateFlow<SpeechTranscriptResult?> = _lastTranscriptResult.asStateFlow()
 
     override fun prewarm() {
+        if (!VoiceSubsystemPolicy.VOICE_ENABLED) return
         (localProvider as? LocalWhisperSpeechProvider)?.prewarmStreamingCompanion()
     }
 

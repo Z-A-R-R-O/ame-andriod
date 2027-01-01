@@ -17,6 +17,9 @@ import com.opendroid.ai.core.voice.WakeSensitivity
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val act = intent?.action ?: return
+        if (!com.opendroid.ai.core.voice.VoiceSubsystemPolicy.VOICE_ENABLED) {
+            return
+        }
         if (context == null || (act != Intent.ACTION_BOOT_COMPLETED && act != Intent.ACTION_MY_PACKAGE_REPLACED)) {
             return
         }

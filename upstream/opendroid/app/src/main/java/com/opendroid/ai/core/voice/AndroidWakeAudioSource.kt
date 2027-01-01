@@ -321,6 +321,10 @@ class AndroidWakeAudioSource(
         onChunk: (samples: FloatArray, sampleCount: Int) -> Unit,
         onError: (String) -> Unit
     ): Boolean {
+        if (!VoiceSubsystemPolicy.VOICE_ENABLED) {
+            onError(VoiceSubsystemPolicy.DISABLED_REASON)
+            return false
+        }
         // Fail-closed gate: verify durable cross-process mic-off state BEFORE AudioRecord acquisition.
         if (isMicOffFailClosed()) {
             stop()
