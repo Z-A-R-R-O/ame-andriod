@@ -1406,8 +1406,8 @@ class AudioSessionCoordinator(
         val effectiveTimeoutMs = when {
             mode == ListeningMode.APPROVAL_LISTEN && approvalDeadlineMs > 0L ->
                 (approvalDeadlineMs - clockMs()).coerceAtLeast(1L)
-            mode == ListeningMode.DICTATION ->
-                maxOf(speechTurnTimeoutMs, DICTATION_FLOW_DEADLINE_MS)
+            mode == ListeningMode.DICTATION && speechTurnTimeoutMs == DEFAULT_SPEECH_TURN_TIMEOUT_MS ->
+                DICTATION_FLOW_DEADLINE_MS
             speechTurnTimeoutMs > 0L -> speechTurnTimeoutMs
             else -> 0L
         }
