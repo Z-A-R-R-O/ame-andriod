@@ -1406,6 +1406,8 @@ class AudioSessionCoordinator(
         val effectiveTimeoutMs = when {
             mode == ListeningMode.APPROVAL_LISTEN && approvalDeadlineMs > 0L ->
                 (approvalDeadlineMs - clockMs()).coerceAtLeast(1L)
+            mode == ListeningMode.DICTATION ->
+                maxOf(speechTurnTimeoutMs, DICTATION_FLOW_DEADLINE_MS)
             speechTurnTimeoutMs > 0L -> speechTurnTimeoutMs
             else -> 0L
         }
@@ -1437,6 +1439,12 @@ class AudioSessionCoordinator(
             partialTranscript = ""
         )
         pipelineTracer?.markMicActivated()
+
+        val nextPolicy = when (mode) {
+            ListeningMode.DICTATION -> ListeningPolicy.FLOW
+            ListeningMode.VOICE_QUERY, ListeningMode.APPROVAL_LISTEN -> ListeningPolicy.NATURAL
+        }
+        runCatching { speechEngine.setNextListeningPolicy(nextPolicy) }
 
         speechEngine.startListening(
             onPartialResult = { partial ->
@@ -2497,6 +2505,7 @@ class AudioSessionCoordinator(
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 30_000L
         const val DEFAULT_SPEECH_TURN_TIMEOUT_MS = 45_000L
+        const val DICTATION_FLOW_DEADLINE_MS = 190_000L
         const val DEFAULT_TTS_TURN_TIMEOUT_MS = 120_000L
         const val DEFAULT_WAKE_GREETING = ""
         const val POST_TTS_ECHO_GUARD_MS = 240L

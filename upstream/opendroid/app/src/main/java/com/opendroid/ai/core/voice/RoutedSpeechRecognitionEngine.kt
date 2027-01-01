@@ -21,6 +21,7 @@ class RoutedSpeechRecognitionEngine(
     private var activeProvider: SpeechRecognitionProvider? = null
     private var usingSystemProvider = false
     private var pendingWakePreRoll: FloatArray? = null
+    private var pendingListeningPolicy: ListeningPolicy? = null
     private var activeSessionId = 0L
 
     private val _diagnostics = MutableStateFlow(SpeechDiagnostics())
@@ -31,6 +32,15 @@ class RoutedSpeechRecognitionEngine(
 
     override fun prewarm() {
         (localProvider as? LocalWhisperSpeechProvider)?.prewarmStreamingCompanion()
+    }
+
+    override fun setNextListeningPolicy(policy: ListeningPolicy) {
+        lock.lock()
+        try {
+            pendingListeningPolicy = policy
+        } finally {
+            lock.unlock()
+        }
     }
 
     override fun acceptWakePreRoll(pcm16k: FloatArray?) {
@@ -102,12 +112,15 @@ class RoutedSpeechRecognitionEngine(
 
         val chosenBackend = resolution.getOrThrow()
         val preRoll: FloatArray?
+        val policyOverride: ListeningPolicy?
         val sessionId: Long
 
         lock.lock()
         try {
             preRoll = pendingWakePreRoll
             pendingWakePreRoll = null
+            policyOverride = pendingListeningPolicy
+            pendingListeningPolicy = null
             cancelActiveInternalLocked()
             activeSessionId += 1L
             sessionId = activeSessionId
@@ -183,8 +196,13 @@ class RoutedSpeechRecognitionEngine(
             ActiveSpeechBackend.CLOUD_WHISPER -> cloudProvider
             else -> return
         }
+        val effectiveOptions = if (policyOverride != null) {
+            options.copy(listeningPolicy = policyOverride)
+        } else {
+            options
+        }
         provider.startCapture(
-            options = options,
+            options = effectiveOptions,
             preBufferedPcm = preRoll,
             onPartialResult = { partial ->
                 if (sessionId == activeSessionId) onPartialResult(partial)
@@ -265,6 +283,7 @@ class RoutedSpeechRecognitionEngine(
     private fun cancelActiveInternalLocked() {
         pendingWakePreRoll?.fill(0f)
         pendingWakePreRoll = null
+        pendingListeningPolicy = null
         activeProvider?.cancel()
         activeProvider = null
         if (usingSystemProvider) {

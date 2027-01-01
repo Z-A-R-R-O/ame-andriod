@@ -184,8 +184,9 @@ class SonicUltraEndpointAndModelTest {
         repeat(38) {
             capture.push(FloatArray(512) { 0.12f })
         }
-        // Keep vad.speechDetected = true (buggy VAD scenario), feed ~1.0s near-zero room signal.
-        repeat(32) {
+        // Keep vad.speechDetected = true (buggy VAD scenario), feed ~1.34s near-zero room signal
+        // (above the M2 BALANCED acoustic silence ceiling of 0.95s + 0.35s = 1.30s).
+        repeat(42) {
             capture.push(FloatArray(512) { 0.001f })
         }
 

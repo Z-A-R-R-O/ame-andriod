@@ -370,10 +370,24 @@ class LocalWhisperSpeechProvider(
                 val maxSamples = activeMaxBufferSamplesLocked()
                 if (userControlledPolicy) {
                     // FLOW / PRECISION: VAD tracks speech regions ONLY; never closes capture on pauses or segments.
+                    // At the 180s safety cap, emit an explicit recoverable error rather than auto-executing an incomplete command.
                     if (pcmSize >= maxSamples) {
-                        capturedCopyForVadSegment = extractUtteranceWindowLocked()
-                        finalizeReason = "max_session_cap"
-                        shouldFinalize = true
+                        isCapturing = false
+                        lastStopReason = "max_session_cap"
+                        noSpeechWatchdogFuture?.cancel(false)
+                        noSpeechWatchdogFuture = null
+                        val errCb = onErrorCb
+                        clearCallbacksLocked()
+                        clearBufferLocked()
+                        activeSessionId += 1L
+                        lock.unlock()
+                        try {
+                            audioSource.stop()
+                            errCb?.invoke("FLOW_MAX_SESSION_CAP: Recording reached the 180-second limit. Review or retry.")
+                        } finally {
+                            lock.lock()
+                        }
+                        return
                     }
                 } else {
                     val requiredHangover = adaptiveHangoverSamples(
@@ -1265,9 +1279,9 @@ class LocalWhisperSpeechProvider(
         private const val MAX_NOISE_FLOOR_RMS = 0.025f
         private const val MIN_ACOUSTIC_SILENCE_RMS = 0.0075f
         private val KNOWN_NOISE_HALLUCINATIONS = setOf(
-            "you", "bye", "mbc", "subtitles", "subtitle", "amara", "thanks for watching",
-            "thank you", "thanks", "thank you for watching", "please subscribe", "subscribe",
-            "blank_audio", "music", "silence", "applause", "laughter"
+            "mbc", "subtitles", "subtitle", "amara", "thanks for watching",
+            "thank you for watching", "please subscribe", "blank_audio",
+            "music", "silence", "applause", "laughter"
         )
 
         private val CONTINUATION_TRAILING_WORDS = setOf(

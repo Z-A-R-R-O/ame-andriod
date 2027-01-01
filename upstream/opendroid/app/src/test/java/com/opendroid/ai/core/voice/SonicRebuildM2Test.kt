@@ -244,4 +244,97 @@ class SonicRebuildM2Test {
         assertFalse(autoOpts.languageCode.equals("en", ignoreCase = true))
         assertTrue(enOpts.languageCode.equals("en", ignoreCase = true))
     }
+
+    @Test
+    fun routedEnginePropagatesListeningPolicyToLocalProvider() {
+        var capturedPolicy: ListeningPolicy? = null
+        val local = object : SpeechRecognitionProvider {
+            override val backend: ActiveSpeechBackend = ActiveSpeechBackend.LOCAL_WHISPER
+            override fun isAvailable(options: SpeechRecognitionOptions): Boolean = true
+            override fun unavailableReason(options: SpeechRecognitionOptions): String = ""
+            override fun startCapture(
+                options: SpeechRecognitionOptions,
+                preBufferedPcm: FloatArray?,
+                onPartialResult: (String) -> Unit,
+                onEndOfSpeech: () -> Unit,
+                onResult: (SpeechTranscriptResult) -> Unit,
+                onError: (String) -> Unit
+            ) {
+                capturedPolicy = options.listeningPolicy
+            }
+            override fun stopCapture() {}
+            override fun cancel() {}
+            override fun releaseResources() {}
+        }
+        val unused = object : SpeechRecognitionProvider {
+            override val backend: ActiveSpeechBackend = ActiveSpeechBackend.CLOUD_WHISPER
+            override fun isAvailable(options: SpeechRecognitionOptions): Boolean = false
+            override fun unavailableReason(options: SpeechRecognitionOptions): String = "unused"
+            override fun startCapture(
+                options: SpeechRecognitionOptions,
+                preBufferedPcm: FloatArray?,
+                onPartialResult: (String) -> Unit,
+                onEndOfSpeech: () -> Unit,
+                onResult: (SpeechTranscriptResult) -> Unit,
+                onError: (String) -> Unit
+            ) {}
+            override fun stopCapture() {}
+            override fun cancel() {}
+            override fun releaseResources() {}
+        }
+        val sys = object : SpeechRecognitionPort {
+            override fun startListening(
+                onResult: (String) -> Unit,
+                onPartialResult: (String) -> Unit,
+                onEndOfSpeech: () -> Unit,
+                onError: (String) -> Unit
+            ) {}
+            override fun stopListening() {}
+            override fun cancel() {}
+            override fun destroy() {}
+        }
+        val engine = RoutedSpeechRecognitionEngine(local, unused, sys)
+        engine.setNextListeningPolicy(ListeningPolicy.FLOW)
+        engine.startListening(onResult = {}, onError = {})
+        assertEquals(ListeningPolicy.FLOW, capturedPolicy)
+
+        // Override is consumed once; next session reverts to options default (NATURAL).
+        engine.startListening(onResult = {}, onError = {})
+        assertEquals(ListeningPolicy.NATURAL, capturedPolicy)
+    }
+
+    @Test
+    fun flowMaxSessionCapEmitsRecoverableErrorAndNeverAutoExecutes() {
+        val capture = StubCapture()
+        val vad = StubVad()
+        val decoder = StubDecoder()
+        val provider = buildProvider(capture, vad, decoder)
+        var resultCalls = 0
+        var lastError = ""
+
+        provider.startCapture(
+            options = SpeechRecognitionOptions(
+                mode = SpeechProviderMode.LOCAL,
+                selectedModelId = SpeechModelId.WHISPER_SMALL_INT8,
+                listeningPolicy = ListeningPolicy.FLOW
+            ),
+            preBufferedPcm = null,
+            onPartialResult = {},
+            onEndOfSpeech = {},
+            onResult = { resultCalls += 1 },
+            onError = { lastError = it }
+        )
+
+        // Feed just over 180s @ 16kHz in large chunks to hit FLOW_MAX_SESSION_SAMPLES deterministically.
+        vad.speechNow = true
+        val chunk = FloatArray(16_000) { 0.1f }
+        repeat(181) {
+            if (capture.active) capture.emit(chunk)
+        }
+
+        assertFalse(capture.active)
+        assertEquals("max_session_cap", provider.lastStopReason)
+        assertEquals("FLOW max session cap must never invoke onResult", 0, resultCalls)
+        assertTrue("Expected recoverable cap error, got: $lastError", lastError.startsWith("FLOW_MAX_SESSION_CAP"))
+    }
 }

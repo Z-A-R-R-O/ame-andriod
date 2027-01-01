@@ -148,6 +148,7 @@ interface WakeWordEnginePort {
 interface SpeechRecognitionPort {
     fun prewarm() {}
     fun acceptWakePreRoll(pcm16k: FloatArray?) {}
+    fun setNextListeningPolicy(policy: ListeningPolicy) {}
     fun startListening(
         onResult: (String) -> Unit,
         onPartialResult: (String) -> Unit = {},

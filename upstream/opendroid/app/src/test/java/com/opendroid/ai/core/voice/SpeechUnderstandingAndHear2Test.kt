@@ -258,10 +258,10 @@ class SpeechUnderstandingAndHear2Test {
             // Clause 2: "... remind me to study at 8" (~800 ms)
             fakeVad.active = true
             repeat(25) { sink!!.invoke(speechChunk, 512) }
-            // End-of-utterance pause (> 720 ms Balanced hangover)
+            // End-of-utterance pause (> 950 ms M2 Balanced hangover)
             fakeVad.active = false
             fakeVad.segments.addLast(FloatArray(512 * 25))
-            repeat(26) { sink!!.invoke(silentChunk, 512) }
+            repeat(31) { sink!!.invoke(silentChunk, 512) }
 
             assertTrue("Expected capture to finalize cleanly", latch.await(3, TimeUnit.SECONDS))
             assertNull("Unexpected error: $errorMsg", errorMsg)
