@@ -88,7 +88,9 @@ class HomeViewModel @Inject constructor(
         _voiceError.value = null
         audioSessionCoordinator.refreshMicPermission()
         var latestPartial = ""
-        ownedVoiceSessionId = audioSessionCoordinator.startDictation(
+        // Home primary voice button uses NATURAL (adaptive end-of-turn with 0.95-1.80s pause tolerance)
+        // so quick commands/questions finish automatically when the user stops speaking.
+        ownedVoiceSessionId = audioSessionCoordinator.startVoiceQuery(
             onPartialResult = { partial -> latestPartial = partial },
             onResult = { text ->
                 ownedVoiceSessionId = null
@@ -103,6 +105,11 @@ class HomeViewModel @Inject constructor(
                 _voiceError.value = err
             }
         )
+    }
+
+    fun finishVoiceSession(): Boolean {
+        val sessionId = ownedVoiceSessionId ?: audioSessionCoordinator.snapshot.value.activeSessionId
+        return audioSessionCoordinator.finishDictation(sessionId)
     }
 
     fun stopOrCancelVoiceSession(): String {

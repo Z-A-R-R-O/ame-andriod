@@ -741,6 +741,25 @@ class AudioSessionCoordinator(
     }
 
     /**
+     * Explicitly finalizes an active speech session (FLOW/PRECISION/NATURAL) so buffered audio is
+     * decoded instead of discarded. No-op when [expectedSessionId] does not match the active session.
+     */
+    fun finishDictation(expectedSessionId: Long? = null): Boolean {
+        var shouldStop = false
+        runSerialized {
+            val active = speechSessionToken
+            val matches = expectedSessionId == null || expectedSessionId == active
+            shouldStop = matches &&
+                _state.value == AudioSessionState.LISTENING &&
+                _snapshot.value.micOwner == MicOwner.SPEECH_RECOGNITION
+        }
+        if (shouldStop) {
+            runCatching { speechEngine.stopListening() }
+        }
+        return shouldStop
+    }
+
+    /**
      * Cancels active UI dictation if [expectedSessionId] matches (or unconditionally when null),
      * returning any captured partial transcript so callers never lose spoken text.
      */

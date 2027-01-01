@@ -419,6 +419,14 @@ class ChatViewModel private constructor(
     }
 
     /**
+     * Finalizes active UI dictation (FLOW) so the complete buffered audio is decoded instead of discarded.
+     */
+    fun finishVoiceDictation(): Boolean {
+        val sessionId = ownedDictationSessionId
+        return audioSessionCoordinator?.finishDictation(sessionId) == true
+    }
+
+    /**
      * Cancels active UI dictation through [AudioSessionCoordinator] and returns any partial transcript.
      */
     fun cancelVoiceDictation(): String {
